@@ -29,6 +29,8 @@ SOCK=$TMUX_TMPDIR/tmux-$(id -u)/default
 t() { tmux -S "$SOCK" "$@"; }
 case "$SOCK" in "$T"/*) ;; *) echo "refusing: socket $SOCK is outside $T"; exit 2 ;; esac
 export FLEET_CONFIG_DIR=$T/config FLEET_DATA_DIR=$T/data XDG_DATA_HOME=$T/xdg
+# This script tests the in-process path; no fleet server is started or read.
+export FLEET_NO_SERVER=1
 mkdir -p "$TMUX_TMPDIR" "$FLEET_CONFIG_DIR" "$FLEET_DATA_DIR" "$XDG_DATA_HOME" "$T/bin" "$T/merged"
 mkdir -p "$(dirname "$SOCK")"
 chmod 700 "$TMUX_TMPDIR" "$(dirname "$SOCK")"
@@ -191,7 +193,8 @@ echo "5. a failing step rolls back what was done"
 start t5
 f agent stop t5 || die "stop t5"
 f agent rename t5 t5b || die "rename t5"
-t new-session -d -s t5b -c "$WT/t5b"
+# rename moved the tmux session along with the task; make sure one exists either way.
+t has-session -t =t5b 2>/dev/null || t new-session -d -s t5b -c "$WT/t5b"
 # A git hook that refuses exactly one thing: deleting refs/heads/feat/t5b.
 mkdir -p "$REPO/.git/hooks"
 cat >"$REPO/.git/hooks/reference-transaction" <<'HOOK'
