@@ -3,6 +3,7 @@ use anyhow::{bail, Context, Result};
 use clap::{Args, Parser, Subcommand};
 use fleet_core::cmd::{self, close, gc, rename, review, send, start};
 use fleet_core::model::Fleet;
+use fleet_core::server::{self, client as server_client};
 use fleet_core::{Config, Engine};
 use std::io::{IsTerminal, Read, Write};
 use std::path::PathBuf;
@@ -20,6 +21,10 @@ pub struct Cli {
     /// Start scoped to this project (default: the project containing the cwd)
     #[arg(long, global = true)]
     project: Option<String>,
+    /// Read from this fleet server (e.g. one on another machine through an ssh tunnel).
+    /// Reads only; a server that does not answer is an error, not a fallback.
+    #[arg(long, global = true, value_name = "URL")]
+    server: Option<String>,
     #[arg(skip)]
     all_projects: bool,
     #[command(subcommand)]
@@ -30,6 +35,12 @@ pub struct Cli {
 enum Cmd {
     /// Open the TUI (default when no subcommand is given)
     Tui,
+    /// Attach to the fleet server (alias of the TUI, like `tmux attach`)
+    #[command(alias = "a")]
+    Attach,
+    /// The fleet server: start, kill, status, token (lifecycle copies tmux's server)
+    #[command(subcommand)]
+    Server(ServerCmd),
     /// One-shot snapshot for scripts and the tmux status bar
     Status {
         #[arg(long)]
@@ -96,6 +107,37 @@ enum Cmd {
     /// Hook handler run by Claude Code / Codex (reads the event JSON on stdin). Not for humans.
     #[command(hide = true, name = "agent-hook")]
     AgentHook { agent: String },
+}
+
+#[derive(Subcommand)]
+enum ServerCmd {
+    /// Start a persistent server in the background (`--foreground` runs it in this terminal)
+    Start {
+        /// Run in this terminal instead of forking (Ctrl-C stops it)
+        #[arg(long)]
+        foreground: bool,
+        /// Listen address (default: server.listen from config, 127.0.0.1:7788)
+        #[arg(long, value_name = "HOST:PORT")]
+        bind: Option<String>,
+        /// Exit this many seconds after the last attached client leaves (what the TUI's fork uses)
+        #[arg(long, hide = true, value_name = "SECS")]
+        exit_unattached: Option<u64>,
+        /// Pid of the TUI that forked this server
+        #[arg(long, hide = true)]
+        forked_by: Option<u32>,
+        /// Log every tick with its duration
+        #[arg(long)]
+        verbose: bool,
+    },
+    /// Stop the running server (like `tmux kill-server`)
+    Kill,
+    /// Show the running server: pid, URL, how it started, attached clients, last snapshot
+    Status {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print the path of the token a client must present
+    Token,
 }
 
 #[derive(Subcommand)]
@@ -654,13 +696,56 @@ fn cli_config_path(explicit: &Option<PathBuf>) -> PathBuf {
         .unwrap_or_else(fleet_core::config::config_path)
 }
 
-/// A one-shot snapshot without per-branch merged-review lookups: one forge call per project,
-/// not one per worktree (`fleet status` may run every few seconds from a status bar).
-async fn snapshot(cfg: &Config) -> Fleet {
+/// Where read commands get their snapshot from.
+#[derive(Clone)]
+struct Reads {
+    /// `--server` / `$FLEET_SERVER`: that server or an error, never in-process.
+    explicit: Option<String>,
+}
+
+impl Reads {
+    fn uses_server(&self, cfg: &Config) -> bool {
+        cfg.server.enabled && std::env::var_os("FLEET_NO_SERVER").is_none()
+    }
+}
+
+/// The last snapshot of the running fleet server when there is one, else a one-shot
+/// snapshot without per-branch merged-review lookups (one forge call per project, not one
+/// per worktree: `fleet status` may run every few seconds from a status bar).
+async fn snapshot(cfg: &Config, reads: &Reads) -> Fleet {
+    if let Some(f) = server_snapshot(cfg, reads).await {
+        return f;
+    }
     Engine::new(cfg.clone())
         .merged_lookups(false)
         .snapshot(true)
         .await
+}
+
+/// `Some` when a server answered; `None` means snapshot in-process. An explicit `--server`
+/// that does not answer exits with its error.
+async fn server_snapshot(cfg: &Config, reads: &Reads) -> Option<Fleet> {
+    if reads.explicit.is_some() {
+        let c = match server_client::connect_strict(reads.explicit.as_deref()).await {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("fleet: {e:#}");
+                std::process::exit(1);
+            }
+        };
+        match c.fleet_or_explain().await {
+            Ok(f) => return Some(f),
+            Err(e) => {
+                eprintln!("fleet: {e:#}");
+                std::process::exit(1);
+            }
+        }
+    }
+    if !reads.uses_server(cfg) {
+        return None;
+    }
+    let c = server_client::connect(None).await?;
+    c.fleet().await.ok()
 }
 
 /// A snapshot with merged reviews looked up per worktree branch, for the commands that show
@@ -681,15 +766,35 @@ async fn dispatch(cli: Cli, cfg: Config) -> Result<()> {
     } else {
         cli.project.clone().or_else(|| cwd_project_strict(&cfg))
     };
-    match cli.cmd.unwrap_or(Cmd::Tui) {
-        Cmd::Tui => {
+    let reads = Reads {
+        explicit: cli.server.clone().or_else(|| {
+            std::env::var("FLEET_SERVER")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        }),
+    };
+    let cmd = cli.cmd.unwrap_or(Cmd::Tui);
+    if reads.explicit.is_some() && !reads_only(&cmd) {
+        bail!("writes against a remote fleet server are not supported yet (only reads: status, agent list, review list, tmux list, worktree list, project list, the TUI)");
+    }
+    match cmd {
+        Cmd::Tui | Cmd::Attach => {
             if cfg.projects.is_empty() {
                 eprintln!("fleet: no projects configured. Run `fleet config --init` inside a repo, or `fleet project add <path>`.");
             }
-            tui::run(cfg, project).await
+            tui::run(
+                cfg,
+                project,
+                tui::ServerOpt {
+                    explicit: reads.explicit.clone(),
+                    config_path: cli_config.clone(),
+                },
+            )
+            .await
         }
+        Cmd::Server(sc) => server_cmd(sc, cfg, cli_config).await,
         Cmd::Status { json, short } => {
-            let f = snapshot(&cfg).await;
+            let f = snapshot(&cfg, &reads).await;
             if json {
                 return print_json(&f);
             }
@@ -710,8 +815,8 @@ async fn dispatch(cli: Cli, cfg: Config) -> Result<()> {
             }
             Ok(())
         }
-        Cmd::Agent(a) => agent(a, cfg, project).await,
-        Cmd::Start(args) => agent(AgentCmd::Start(args), cfg, project).await,
+        Cmd::Agent(a) => agent(a, cfg, project, &reads).await,
+        Cmd::Start(args) => agent(AgentCmd::Start(args), cfg, project, &reads).await,
         Cmd::Task(t) => {
             let repo_name = t
                 .repo
@@ -763,13 +868,13 @@ async fn dispatch(cli: Cli, cfg: Config) -> Result<()> {
                         machine: t.machine,
                         no_attach: t.no_attach,
                     };
-                    agent(AgentCmd::Start(args), cfg, project).await
+                    agent(AgentCmd::Start(args), cfg, project, &reads).await
                 }
             }
         }
         Cmd::Review(r) => match r {
             ReviewCmd::List { json, source } => {
-                let f = snapshot(&cfg).await;
+                let f = snapshot(&cfg, &reads).await;
                 // --project scopes to that project's source; --source overrides.
                 let source = source.or_else(|| {
                     project
@@ -863,7 +968,10 @@ async fn dispatch(cli: Cli, cfg: Config) -> Result<()> {
         },
         Cmd::Worktree(w) => match w {
             WorktreeCmd::List { json } => {
-                let mut f = snapshot_gc(&Engine::new(cfg.clone())).await;
+                let mut f = match server_snapshot(&cfg, &reads).await {
+                    Some(f) => f,
+                    None => snapshot_gc(&Engine::new(cfg.clone())).await,
+                };
                 if let Some(p) = &project {
                     f.worktrees.retain(|w| w.worktree.repo == *p);
                 }
@@ -956,7 +1064,7 @@ async fn dispatch(cli: Cli, cfg: Config) -> Result<()> {
         },
         Cmd::Tmux(TmuxCmd::Focus { target }) => fleet_core::tmux::focus(&target).await,
         Cmd::Tmux(TmuxCmd::List { json }) => {
-            let f = snapshot(&cfg).await;
+            let f = snapshot(&cfg, &reads).await;
             if json {
                 return print_json(&f.panes);
             }
@@ -1039,7 +1147,7 @@ async fn dispatch(cli: Cli, cfg: Config) -> Result<()> {
         }
         Cmd::Project(pc) => match pc {
             ProjectCmd::List { json } => {
-                let f = snapshot(&cfg).await;
+                let f = snapshot(&cfg, &reads).await;
                 #[derive(serde::Serialize)]
                 struct Row<'a> {
                     name: &'a str,
@@ -1324,7 +1432,7 @@ fn cwd_repo(cfg: &Config) -> Option<String> {
         })
 }
 
-async fn agent(a: AgentCmd, cfg: Config, project: Option<String>) -> Result<()> {
+async fn agent(a: AgentCmd, cfg: Config, project: Option<String>, reads: &Reads) -> Result<()> {
     match a {
         AgentCmd::Start(args) => {
             let repo = args.repo.clone().or_else(|| cwd_repo(&cfg)).context(
@@ -1384,7 +1492,7 @@ async fn agent(a: AgentCmd, cfg: Config, project: Option<String>) -> Result<()> 
             Ok(())
         }
         AgentCmd::List { json } => {
-            let mut f = snapshot(&cfg).await;
+            let mut f = snapshot(&cfg, reads).await;
             if let Some(p) = &project {
                 f.overview.retain(|r| r.repo() == Some(p.as_str()));
             }
@@ -1456,7 +1564,7 @@ async fn agent(a: AgentCmd, cfg: Config, project: Option<String>) -> Result<()> 
             }
             Ok(())
         }
-        AgentCmd::Attach { name } => send::attach(&cfg, &snapshot(&cfg).await, &name).await,
+        AgentCmd::Attach { name } => send::attach(&cfg, &snapshot(&cfg, reads).await, &name).await,
         AgentCmd::Send {
             name,
             text,
@@ -1523,7 +1631,7 @@ async fn agent(a: AgentCmd, cfg: Config, project: Option<String>) -> Result<()> 
             Ok(())
         }
         AgentCmd::Diff { name } => send::diff(&cfg, &name).await,
-        AgentCmd::Stop { name } => send::stop(&cfg, &snapshot(&cfg).await, &name).await,
+        AgentCmd::Stop { name } => send::stop(&cfg, &snapshot(&cfg, reads).await, &name).await,
     }
 }
 
@@ -1566,5 +1674,213 @@ pub fn trunc(s: &str, n: usize) -> String {
         let mut t: String = s.chars().take(n.saturating_sub(1)).collect();
         t.push('…');
         t
+    }
+}
+
+/// Commands that only read the snapshot, so they may run against a remote server.
+fn reads_only(cmd: &Cmd) -> bool {
+    matches!(
+        cmd,
+        Cmd::Tui
+            | Cmd::Attach
+            | Cmd::Status { .. }
+            | Cmd::Agent(AgentCmd::List { .. })
+            | Cmd::Review(ReviewCmd::List { .. })
+            | Cmd::Tmux(TmuxCmd::List { .. })
+            | Cmd::Worktree(WorktreeCmd::List { .. })
+            | Cmd::Project(ProjectCmd::List { .. })
+            | Cmd::Server(ServerCmd::Status { .. })
+            | Cmd::Server(ServerCmd::Token)
+            | Cmd::Config { .. }
+            | Cmd::Keys
+    )
+}
+
+async fn server_cmd(sc: ServerCmd, cfg: Config, config_path: Option<PathBuf>) -> Result<()> {
+    match sc {
+        ServerCmd::Start {
+            foreground,
+            bind,
+            exit_unattached,
+            forked_by,
+            verbose,
+        } => {
+            let listen = server::parse_listen(bind.as_deref().unwrap_or(&cfg.server.listen))?;
+            if foreground {
+                tracing_subscriber::fmt()
+                    .with_env_filter(
+                        tracing_subscriber::EnvFilter::try_from_default_env()
+                            .unwrap_or_else(|_| "info".into()),
+                    )
+                    .with_target(false)
+                    .with_ansi(forked_by.is_none() && std::io::stdout().is_terminal())
+                    .init();
+                let started_by = match forked_by {
+                    Some(pid) => server::StartedBy::Tui { pid },
+                    None => server::StartedBy::Hand,
+                };
+                if forked_by.is_none() && std::io::stdout().is_terminal() {
+                    println!(
+                        "fleet server {} listening on http://{listen} · token {} · Ctrl-C to stop",
+                        server::VERSION,
+                        server::discovery::token_path().display()
+                    );
+                }
+                return server::run(
+                    cfg,
+                    server::Opts {
+                        bind: listen,
+                        exit_unattached: exit_unattached.map(std::time::Duration::from_secs),
+                        started_by,
+                        verbose,
+                    },
+                )
+                .await;
+            }
+            if let server_client::Probe::Ok(c) = server_client::probe(None).await {
+                let h = c.health().await?;
+                bail!(
+                    "a fleet server is already running (pid {}, {}) at {}",
+                    h.pid,
+                    h.started_by.label(),
+                    h.url
+                );
+            }
+            let pid = server::fork(
+                config_path.as_deref(),
+                server::StartedBy::Hand,
+                None,
+                bind.as_deref(),
+            )?;
+            // Wait until it answers, so the user sees the URL or the reason it did not start.
+            for _ in 0..40 {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                if let server_client::Probe::Ok(c) = server_client::probe(None).await {
+                    let h = c.health().await?;
+                    println!("fleet server started (pid {}) at {}", h.pid, h.url);
+                    return Ok(());
+                }
+            }
+            bail!(
+                "fleet server (pid {pid}) did not answer within 4 s; see {}",
+                server::discovery::log_path().display()
+            );
+        }
+        ServerCmd::Kill => {
+            let c = match server_client::probe(None).await {
+                server_client::Probe::Ok(c) => c,
+                server_client::Probe::Absent | server_client::Probe::Unreachable { .. } => {
+                    println!("no fleet server running");
+                    return Ok(());
+                }
+                server_client::Probe::VersionMismatch { url, server: v } => {
+                    // A server of another version still answers health; kill it by pid.
+                    let pid = server_client::health_at(&url)
+                        .await
+                        .map(|h| h.pid)
+                        .or_else(|| server::discovery::read().map(|d| d.pid))
+                        .with_context(|| format!("fleet server {v} at {url}: no pid"))?;
+                    cmd::txn::stop_pid(pid, None).await?;
+                    server::discovery::remove();
+                    println!("fleet server {v} (pid {pid}) stopped");
+                    return Ok(());
+                }
+                server_client::Probe::Unauthorized { url } => bail!(
+                    "fleet server at {url} rejected the token in {}",
+                    server::discovery::token_path().display()
+                ),
+            };
+            let h = c.health().await?;
+            cmd::txn::stop_pid(h.pid, None).await?;
+            server::discovery::remove();
+            println!("fleet server (pid {}) stopped", h.pid);
+            Ok(())
+        }
+        ServerCmd::Status { json } => {
+            let c = match server_client::probe(None).await {
+                server_client::Probe::Ok(c) => c,
+                server_client::Probe::Absent | server_client::Probe::Unreachable { .. } => {
+                    if json {
+                        return print_json(&serde_json::json!({ "running": false }));
+                    }
+                    eprintln!("no fleet server. Start one: fleet server start. Attach: fleet");
+                    std::process::exit(1);
+                }
+                server_client::Probe::VersionMismatch { url, server: v } => bail!(
+                    "fleet server at {url} is {v}, this binary is {}; run: fleet server kill",
+                    server::VERSION
+                ),
+                server_client::Probe::Unauthorized { url } => bail!(
+                    "fleet server at {url} rejected the token in {}",
+                    server::discovery::token_path().display()
+                ),
+            };
+            // `fleet` waits for the first tick; ask health after it so the age is real.
+            let f = c.fleet().await.ok();
+            let h = c.health().await?;
+            if json {
+                let counts = f.as_ref().map(|f| f.counts());
+                return print_json(&serde_json::json!({
+                    "running": true,
+                    "health": h,
+                    "counts": counts,
+                }));
+            }
+            let life = match (h.started_by, h.exit_unattached_secs, h.persist) {
+                (server::StartedBy::Hand, _, _) => "started by hand, persistent".to_string(),
+                (server::StartedBy::Tui { pid }, _, true) => {
+                    format!("forked by fleet TUI pid {pid}, kept by detach, persistent")
+                }
+                (server::StartedBy::Tui { pid }, Some(secs), false) => format!(
+                    "forked by fleet TUI pid {pid}, exit-unattached (exits {secs} s after last client)"
+                ),
+                (server::StartedBy::Tui { pid }, None, false) => {
+                    format!("forked by fleet TUI pid {pid}")
+                }
+            };
+            let up = chrono::Utc::now() - h.started_at;
+            let last = match (h.last_snapshot_at, h.last_snapshot_ms) {
+                (Some(at), Some(ms)) => format!(
+                    "last snapshot {}s ago (took {ms} ms)",
+                    (chrono::Utc::now() - at).num_seconds().max(0)
+                ),
+                _ => "no snapshot yet".to_string(),
+            };
+            let counts = f
+                .map(|f| {
+                    let c = f.counts();
+                    format!(" · {} agents · {} need you", c.agents, c.needs_you)
+                })
+                .unwrap_or_default();
+            println!(
+                "fleet server {} pid {} at {} · {life} · up {} · {} attached · {last} · every {}s ({}s unattached){counts}",
+                h.version,
+                h.pid,
+                h.url,
+                human_duration(up),
+                h.attached,
+                h.refresh_secs,
+                h.unattached_refresh_secs,
+            );
+            Ok(())
+        }
+        ServerCmd::Token => {
+            println!("{}", server::discovery::token_path().display());
+            Ok(())
+        }
+    }
+}
+
+fn human_duration(d: chrono::Duration) -> String {
+    let s = d.num_seconds().max(0);
+    let (dd, h, m) = (s / 86400, (s % 86400) / 3600, (s % 3600) / 60);
+    if dd > 0 {
+        format!("{dd}d {h}h")
+    } else if h > 0 {
+        format!("{h}h {m}m")
+    } else if m > 0 {
+        format!("{m}m")
+    } else {
+        format!("{s}s")
     }
 }

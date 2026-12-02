@@ -9,6 +9,7 @@ use crossterm::{execute, terminal};
 use fleet_core::agents::{Choices, SendMsg, CHOICES_TTL};
 use fleet_core::cmd;
 use fleet_core::model::Fleet;
+use fleet_core::server::{self, client as server_client};
 use fleet_core::{tmux, Config, Engine};
 use futures::StreamExt;
 use ratatui::prelude::*;
@@ -53,6 +54,39 @@ pub struct App {
     choices_loading: HashSet<ChoicesKey>,
     /// Machines already shown once (new ones start unfolded).
     seen_machines: HashSet<String>,
+    /// Where snapshots come from right now (footer word, detach target).
+    pub server: ServerLink,
+}
+
+/// How the TUI is connected to a fleet server.
+#[derive(Clone, Default)]
+pub enum ServerLink {
+    /// No server: this process snapshots by itself.
+    #[default]
+    None,
+    /// Reading from this server.
+    Attached(server_client::Client),
+    /// The server went away; trying again.
+    Reconnecting,
+}
+
+impl ServerLink {
+    pub fn footer_word(&self) -> Option<&'static str> {
+        match self {
+            ServerLink::None => Some("no server"),
+            ServerLink::Attached(_) => Some("attached"),
+            ServerLink::Reconnecting => Some("reconnecting"),
+        }
+    }
+}
+
+/// How `tui::run` finds its server.
+#[derive(Clone, Default)]
+pub struct ServerOpt {
+    /// `--server` / `$FLEET_SERVER`: that server or an error, never in-process.
+    pub explicit: Option<String>,
+    /// `--config`, passed on to a forked server.
+    pub config_path: Option<PathBuf>,
 }
 
 /// `(adapter name, directory)`: what a mode/model list depends on.
@@ -68,29 +102,30 @@ pub enum Msg {
     ClosePlan(Box<cmd::close::ClosePlan>),
     /// A gc plan computed in the background: open the gc popup.
     GcPlan(cmd::gc::GcPlan),
+    /// The link to the fleet server changed.
+    Server(ServerLink),
 }
 
-pub async fn run(cfg: Config, project: Option<String>) -> Result<()> {
+pub async fn run(cfg: Config, project: Option<String>, server_opt: ServerOpt) -> Result<()> {
     let keymap = Keymap::from_config(&cfg, project.as_deref().and_then(|p| cfg.project(p)));
     for e in &keymap.overrides_errors {
         eprintln!("fleet: {e}");
     }
+    // An explicit server that does not answer is an error before the terminal is touched.
+    if server_opt.explicit.is_some() {
+        server_client::connect_strict(server_opt.explicit.as_deref()).await?;
+    }
     let engine = Arc::new(Engine::new(cfg.clone()));
     let (tx, mut rx) = mpsc::unbounded_channel::<Msg>();
 
-    // Background refresh loop.
+    // Background refresh: read from the fleet server (forking one when none runs, like
+    // `tmux` forks its server), else snapshot in-process as before.
     {
         let engine = engine.clone();
         let tx = tx.clone();
-        let every = Duration::from_secs(cfg.defaults.refresh_secs.max(1));
+        let cfg = cfg.clone();
         tokio::spawn(async move {
-            loop {
-                let f = engine.snapshot(false).await;
-                if tx.send(Msg::Snapshot(f)).is_err() {
-                    break;
-                }
-                tokio::time::sleep(every).await;
-            }
+            feed(engine, cfg, server_opt, tx).await;
         });
     }
 
@@ -130,6 +165,7 @@ pub async fn run(cfg: Config, project: Option<String>) -> Result<()> {
         choices: HashMap::new(),
         choices_loading: HashSet::new(),
         seen_machines: HashSet::new(),
+        server: ServerLink::None,
     };
     app.popup = startup_popup;
 
@@ -159,6 +195,7 @@ pub async fn run(cfg: Config, project: Option<String>) -> Result<()> {
                     Some(Msg::Status(s, err)) => app.set_status(s, err),
                     Some(Msg::ClosePlan(p)) => { app.status_line = None; app.popup = Some(Popup::close(p)); }
                     Some(Msg::GcPlan(p)) => { app.status_line = None; app.popup = Some(Popup::gc(p)); }
+                    Some(Msg::Server(link)) => app.server = link,
                     Some(Msg::Choices(key, c)) => {
                         app.choices_loading.remove(&key);
                         app.choices.insert(key, (Instant::now(), c));
@@ -180,6 +217,114 @@ pub async fn run(cfg: Config, project: Option<String>) -> Result<()> {
     };
     leave(&mut term)?;
     res
+}
+
+/// The background snapshot source. Server first: connect, or fork one and connect; then pull
+/// `/v1/fleet` on every `snapshot` event until the stream ends, then reconnect. Without a
+/// server (disabled, `FLEET_NO_SERVER`, fork failed) snapshot in-process at the configured
+/// interval, retrying the server now and then.
+async fn feed(engine: Arc<Engine>, cfg: Config, opt: ServerOpt, tx: mpsc::UnboundedSender<Msg>) {
+    let explicit = opt.explicit.clone();
+    let uses_server = cfg.server.enabled && std::env::var_os("FLEET_NO_SERVER").is_none();
+    let every = Duration::from_secs(cfg.defaults.refresh_secs.max(1));
+    let mut forked = false;
+    let mut was_attached = false;
+    loop {
+        let client = if explicit.is_some() {
+            server_client::connect(explicit.as_deref()).await
+        } else if uses_server {
+            match server_client::connect(None).await {
+                Some(c) => Some(c),
+                None if cfg.server.auto_start && !forked => {
+                    forked = true;
+                    match server::fork(
+                        opt.config_path.as_deref(),
+                        server::StartedBy::Tui {
+                            pid: std::process::id(),
+                        },
+                        Some(Duration::from_secs(cfg.server.exit_unattached_secs.max(1))),
+                        None,
+                    ) {
+                        Ok(_) => {
+                            let mut c = None;
+                            for _ in 0..20 {
+                                tokio::time::sleep(Duration::from_millis(100)).await;
+                                if let Some(x) = server_client::connect(None).await {
+                                    c = Some(x);
+                                    break;
+                                }
+                            }
+                            c
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Msg::Status(format!("fleet server: {e:#}"), true));
+                            None
+                        }
+                    }
+                }
+                None => None,
+            }
+        } else {
+            None
+        };
+
+        match client {
+            Some(c) => {
+                was_attached = true;
+                if tx
+                    .send(Msg::Server(ServerLink::Attached(c.clone())))
+                    .is_err()
+                {
+                    return;
+                }
+                // Attach first so the server ticks at the attached rate, then read.
+                let events = c.events().await;
+                if let Ok(f) = c.fleet().await {
+                    if tx.send(Msg::Snapshot(f)).is_err() {
+                        return;
+                    }
+                }
+                if let Ok(mut events) = events {
+                    while let Some(server::Event::Snapshot { .. }) = events.next().await {
+                        match c.fleet().await {
+                            Ok(f) => {
+                                if tx.send(Msg::Snapshot(f)).is_err() {
+                                    return;
+                                }
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                }
+                // Stream ended: the server is gone or restarting.
+                if tx.send(Msg::Server(ServerLink::Reconnecting)).is_err() {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            None => {
+                if explicit.is_some() {
+                    // The user named a server: never snapshot in-process, keep trying.
+                    let _ = tx.send(Msg::Server(ServerLink::Reconnecting));
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    continue;
+                }
+                let link = if was_attached {
+                    ServerLink::Reconnecting
+                } else {
+                    ServerLink::None
+                };
+                if tx.send(Msg::Server(link)).is_err() {
+                    return;
+                }
+                let f = engine.snapshot(false).await;
+                if tx.send(Msg::Snapshot(f)).is_err() {
+                    return;
+                }
+                tokio::time::sleep(every).await;
+            }
+        }
+    }
 }
 
 type Term = Terminal<CrosstermBackend<std::io::Stdout>>;
@@ -330,6 +475,14 @@ impl App {
         let st = self.tabs.state_mut(self.tab);
         match a {
             Quit => self.quit = true,
+            Detach => {
+                if let ServerLink::Attached(c) = &self.server {
+                    if let Err(e) = c.persist().await {
+                        return Err(e.context("detach: keep the server"));
+                    }
+                }
+                self.quit = true;
+            }
             Help => self.popup = Some(Popup::help(self)),
             Refresh => self.request_refresh(),
             RefreshReviews => {
