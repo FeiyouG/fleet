@@ -1,0 +1,13 @@
+-- The fleet server: one background process per machine that runs the snapshot loop and
+-- serves the result to the TUI, the CLI and anything else that speaks HTTP. It works like
+-- the tmux server: `fleet` starts one when none runs and attaches; `q` quits and a server
+-- the TUI started exits shortly after its last client; `Space q` detaches and keeps it;
+-- `fleet server start` starts a persistent one; `fleet server kill` ends it;
+-- `fleet server status` lists it.
+return {
+  enabled = true,                 -- read from a fleet server when one runs (false = every fleet process snapshots by itself)
+  auto_start = true,              -- `fleet` forks a server when none runs, like `tmux` does
+  exit_unattached_secs = 10,      -- a TUI-forked server exits this long after its last client leaves (tmux: exit-unattached)
+  unattached_refresh_secs = 30,   -- snapshot interval while nobody is attached (the forge keeps its review_ttl_secs cache)
+  listen = "127.0.0.1:7788",      -- loopback. "0.0.0.0:7788" accepts LAN clients (unencrypted; prefer an ssh tunnel)
+}
