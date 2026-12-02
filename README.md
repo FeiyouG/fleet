@@ -77,6 +77,55 @@ fleet                  # the TUI; Space opens the menu for the selected row, Spa
 Everything else — tasks, keys, prompts, modes — has a shipped default you can see with
 `fleet config --default` and override piece by piece (next section).
 
+## The server
+
+Like `tmux`, `fleet` is a client of a server. The **fleet server** is one background process per
+machine that runs the snapshot loop (process table, tmux, git, registry, the forges) and serves
+the result over HTTP on `127.0.0.1:7788` to the TUI, the one-shot CLI and anything else that can
+read JSON. One loop instead of one per TUI plus one cold rebuild per CLI call: `fleet agent list`
+answers in milliseconds instead of seconds.
+
+Its lifecycle is tmux's:
+
+| tmux | fleet | what happens |
+|---|---|---|
+| `tmux` | `fleet` | no server running: forks one in the background and attaches |
+| `tmux attach` / `tmux a` | `fleet attach` / `fleet a` | attach to the running server (start one if none) |
+| `tmux start-server` | `fleet server start` | a persistent server in the background (`--foreground` keeps it in the terminal) |
+| `prefix d` | `Space q` | detach: the TUI exits, the server keeps running |
+| last client gone | `q` | a server the TUI forked exits 10 s later unless someone re-attaches; a server started by hand stays |
+| `tmux kill-server` | `fleet server kill` | stop the server now |
+| `tmux list-clients` | `fleet server status` | pid, URL, how it was started, attached clients, last snapshot and how long it took |
+| `tmux -S path` | `fleet --server URL` | read from a specific server |
+
+While a client is attached the server snapshots every `defaults.refresh_secs` (5 s shipped; set
+it lower in `init.lua` if your repos are small); while nobody is attached, every
+`server.unattached_refresh_secs` (30 s). `fleet server status` shows how long the last snapshot
+took, so you can tune the interval to your machine.
+
+Every request carries a bearer token from `~/.local/share/fleet/server.token` (mode 0600;
+`fleet server token` prints the path). `~/.local/share/fleet/server.json` says where the server
+listens; `server.log` is its log. Without a server (none running and `server.auto_start = false`,
+`server.enabled = false`, or `FLEET_NO_SERVER=1`) every command snapshots by itself exactly as
+before. Writes (`agent start`, `send`, `stop`, `review start`, `close`, `gc`) always run in the
+client process and show up in the next snapshot.
+
+**Remote.** The server binds loopback. To read a server on another machine, tunnel to it and
+name it: `ssh -L 7788:127.0.0.1:7788 box`, then `FLEET_SERVER_TOKEN=<that machine's token>
+fleet --server http://127.0.0.1:7788`. Reads work; writes against a remote server are refused
+for now. (Or do what tmux does: `ssh -t box fleet`.) `server.listen = "0.0.0.0:7788"` accepts LAN
+clients directly, unencrypted; fleet warns when it starts that way.
+
+```lua
+server = {
+  enabled = true,                 -- read from a server when one runs
+  auto_start = true,              -- `fleet` forks one when none runs
+  exit_unattached_secs = 10,      -- a TUI-forked server exits this long after its last client leaves
+  unattached_refresh_secs = 30,   -- snapshot interval while nobody is attached
+  listen = "127.0.0.1:7788",
+}
+```
+
 ### Config: `~/.config/fleet/init.lua`
 
 fleet ships a complete default configuration (`config/default/` in this repo, embedded in the
@@ -237,8 +286,9 @@ passed through). Cached 5 minutes.
 ## Commands
 
 ```
-fleet [--project NAME]                 the TUI (default scope: the project containing the cwd, else all)
-fleet status [--short|--json]          one-shot snapshot (tmux status bar / scripts)
+fleet [--project NAME] [--server URL]  the TUI (default scope: the project containing the cwd, else all); `fleet attach` / `fleet a` = the same
+fleet server start [--foreground] [--bind HOST:PORT] | kill | status [--json] | token
+fleet status [--short|--json]          one-shot snapshot (tmux status bar / scripts), from the server when one runs
 fleet task NAME [SLUG|REVIEW-ID] [-m TEXT|-f FILE] [--repo P] [--agent A] [--mode M] [--model ID] [--skill PATH…|--no-skills]
 fleet agent start [NAME] [-m TEXT|-f FILE] [--repo P] [--task T] [--agent A] [--mode plan|build|yolo] [--model ID] [--skill PATH…] [--left-pane CMD|--no-left-pane]
 fleet agent send NAME TEXT [--mode MODE] [--model MODEL]
@@ -369,6 +419,7 @@ tasks menu. Every key below comes from the config (`fleet keys`, `fleet keys --p
 | `[p` / `]p` | previous / next project scope |
 | `[m` / `]m`, `M` | previous / next machine scope · pin this row's machine |
 | `r`, `R`, `S` | refresh now / refresh reviews / cycle sort |
+| `q` · `Space q` | quit (a TUI-forked server follows 10 s later) · detach: quit and keep the server |
 | `:` | run any `fleet …` subcommand, or `:project X` |
 | `g a/m/w/v` | this row in Agents / Machines / Worktrees / Reviews |
 | `Space` … agent row | `a` attach · `m` message · `s` stop · `n` rename · `p` open plan · `y` copy plan · `d` diff (any machine) |
@@ -376,7 +427,7 @@ tasks menu. Every key below comes from the config (`fleet keys`, `fleet keys --p
 | `Space` … review row | `r` review / re-review · `o` open · `y` copy · `w` worktrees · `a` agents · `f` filter preset |
 | `Space` … session row | `x` kill session · `n` rename |
 | `Space` … machine row | `S` shell · `z` pause · `r` resume · `k` keep awake 1h · `i` idle pause 10m → 30m → off · `s` stop/start · `D` delete |
-| `Space` … any row | `g` gc · `c` columns · `t` tasks → each task's `key` (`s` start, `r` review, `e` explain, yours) |
+| `Space` … any row | `g` gc · `c` columns · `q` detach · `t` tasks → each task's `key` (`s` start, `r` review, `e` explain, yours) |
 
 `?` shows the effective map. A key value that is a chord (`"a s"`) or a modified key (`C-n`) is
 a top-level binding, so old-style overrides keep working.
@@ -396,9 +447,12 @@ joins them local-first:
 
 plus the tmux helper (`list-panes -a`). The join walks pid → tmux pane → cwd →
 worktree → branch → review. Every type in `fleet_core::model` is `Serialize`,
-so `fleet status --json` is the same data the TUI renders; a `fleet serve`
-for other frontends is the planned next step. Status rules live in
-`status.rs` and are unit-tested on fixtures captured from a real machine.
+so `fleet status --json`, `GET /v1/fleet` on the server and the TUI all render
+the same data. The server (`fleet_core::server`) owns the loop; the TUI and the
+CLI read `GET /v1/fleet` and follow `GET /v1/events` (Server-Sent Events, one
+`snapshot` event per tick), falling back to an in-process snapshot when no
+server answers. Status rules live in `status.rs` and are unit-tested on
+fixtures captured from a real machine.
 
 See `DESIGN.md` for the approved design (screens, state model, sequence diagrams).
 

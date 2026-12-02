@@ -1,0 +1,125 @@
+## Purpose
+
+Run the snapshot loop in one long-lived process per machine (the fleet server), let the TUI
+and the read-only CLI read from it, and give that server a tmux-style lifecycle: forked by
+the first client, detachable, killable, listable. Behaviour visible to the user stays the
+same.
+
+## ADDED Requirements
+
+### Requirement: One server per data directory
+Fleet SHALL run at most one server per data directory. The server SHALL write
+`<data dir>/server.json` (`url`, `pid`, `version`, `started_by`, `started_at`, mode 0600)
+when it binds and remove it on clean exit. A second server that fails to bind MUST exit
+with status 1 and a message naming the running server's pid and how it was started.
+
+#### Scenario: Second start refused
+- **WHEN** a server is listening and the user runs `fleet server start`
+- **THEN** the command prints that a server is already running (pid, started by) and exits 1
+
+#### Scenario: Stale discovery file
+- **WHEN** `server.json` exists but `GET /v1/health` at its URL fails
+- **THEN** clients treat the file as absent and a new server overwrites it
+
+### Requirement: HTTP API with a bearer token
+The server SHALL serve `GET /v1/health`, `GET /v1/fleet`, `GET /v1/events` and
+`POST /v1/persist` over HTTP/1.1 on `server.listen` (shipped `127.0.0.1:7788`). Every route
+MUST require `Authorization: Bearer <token>` where the token is the content of
+`<data dir>/server.token` (created on first start, 32 random bytes as hex, mode 0600).
+`GET /v1/fleet` MUST return the same JSON `fleet status --json` prints for the last
+snapshot. `GET /v1/events` MUST be a `text/event-stream` that emits one `snapshot` event per
+tick and a comment ping at least every 15 seconds.
+
+#### Scenario: Missing token
+- **WHEN** a request arrives without a valid bearer token
+- **THEN** the server answers 401 with a JSON error that names the token file
+
+#### Scenario: Snapshot equality
+- **WHEN** a client calls `GET /v1/fleet`
+- **THEN** the body equals the `Fleet` of the server's most recent tick
+
+### Requirement: Snapshot loop with attached and unattached intervals
+The server SHALL run `Engine::snapshot` in a loop. While at least one client holds
+`GET /v1/events` open the interval SHALL be `defaults.refresh_secs` (shipped 5). While no
+client is attached the interval SHALL be `server.unattached_refresh_secs` (shipped 30); the
+forge keeps its normal cache (`defaults.review_ttl_secs`), so one-shot reads such as
+`fleet review list`, which do not attach, still see reviews. When a tick lasts longer than the interval, the next sleep
+SHALL be stretched to twice the tick's duration and a warning logged. `Health` SHALL report
+`last_snapshot_at` and `last_snapshot_ms`.
+
+#### Scenario: First attach after idling
+- **WHEN** a client opens `/v1/events` while the server is in the unattached interval
+- **THEN** a tick runs at once and the interval returns to `defaults.refresh_secs`
+
+#### Scenario: Overrun
+- **WHEN** a tick takes 8 s and the interval is 5 s
+- **THEN** the next sleep is 16 s and the log contains a warning with the tick duration
+
+### Requirement: tmux-style lifecycle
+`fleet` (the TUI) SHALL connect to the running server or, when `server.auto_start` is true
+and none runs, fork `fleet server start --foreground --exit-unattached <secs>` into its own
+process group and connect to it. A server started with `--exit-unattached` SHALL exit that
+many seconds after its last attached client disconnects unless a client attaches again or
+`POST /v1/persist` was called. `fleet server start` (without `--foreground`) SHALL fork a
+persistent server. `fleet server kill` SHALL terminate the running server. `fleet server
+status` SHALL print pid, URL, how it was started, attached client count, last snapshot age
+and duration, and the counts of the last snapshot. `fleet attach` and `fleet a` SHALL be
+aliases of the TUI.
+
+#### Scenario: Quit the last TUI
+- **WHEN** a TUI-forked server has one attached client and that client quits
+- **THEN** the server exits after `exit_unattached_secs` and removes `server.json`
+
+#### Scenario: Re-attach in time
+- **WHEN** a client attaches before `exit_unattached_secs` elapsed
+- **THEN** the server keeps running
+
+#### Scenario: Detach
+- **WHEN** the user presses the `detach` key (shipped `Space q`) in the TUI
+- **THEN** the TUI calls `POST /v1/persist`, exits, and the server keeps running
+
+#### Scenario: Kill
+- **WHEN** the user runs `fleet server kill`
+- **THEN** the server process ends within 5 s and `fleet server status` reports no server
+
+### Requirement: Clients fall back in-process
+The TUI and the read-only commands (`status`, `agent list`, `review list`, `tmux list`,
+`worktree list`, `project list`) SHALL read the snapshot from the server when
+`server.enabled` is true, `FLEET_NO_SERVER` is unset, and a server with the same version
+answers. Otherwise they SHALL compute the snapshot in-process exactly as before this change,
+and the TUI SHALL show `no server` in its footer. When the server's version differs the
+client SHALL print one hint naming both versions. Write commands SHALL run in-process in
+every case.
+
+#### Scenario: Server absent, auto-start off
+- **WHEN** `server.auto_start = false` and no server runs
+- **THEN** `fleet` and `fleet agent list` produce the same output as before this change
+
+#### Scenario: FLEET_NO_SERVER
+- **WHEN** `FLEET_NO_SERVER=1` is set
+- **THEN** no client reads `server.json`, connects, or forks a server
+
+#### Scenario: Version mismatch
+- **WHEN** the server reports a different version than the client binary
+- **THEN** the client prints `fleet: server is X, this binary is Y, run: fleet server kill` once and continues in-process
+
+### Requirement: Explicit server URL
+`fleet --server URL` (or `$FLEET_SERVER`) SHALL make read commands and the TUI use that
+server, with the token from `$FLEET_SERVER_TOKEN` or `<data dir>/server.token`. When that
+server is unreachable the command MUST fail instead of falling back. Write commands MUST
+fail with a message that writes against a remote server are not supported.
+
+#### Scenario: Remote through a tunnel
+- **WHEN** `ssh -L 7788:127.0.0.1:7788 box` is open and the user runs
+  `FLEET_SERVER_TOKEN=<box token> fleet --server http://127.0.0.1:7788 agent list`
+- **THEN** the table shows the box's agents
+
+### Requirement: Server config table
+Config SHALL accept a `server` table with `enabled` (bool, shipped true), `auto_start`
+(bool, true), `exit_unattached_secs` (integer, 10), `unattached_refresh_secs` (integer,
+30) and `listen` (string, `127.0.0.1:7788`). Unknown keys under `server` MUST be reported
+by config validation. `keys.detach` SHALL exist (shipped `q` under the leader).
+
+#### Scenario: Non-loopback listen
+- **WHEN** `server.listen` is not a loopback address
+- **THEN** the server starts and prints a warning that traffic is unencrypted and the token is required
