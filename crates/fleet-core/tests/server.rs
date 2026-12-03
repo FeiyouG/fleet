@@ -33,6 +33,7 @@ fn opts(exit_unattached: Option<Duration>) -> server::Opts {
         exit_unattached,
         started_by: StartedBy::Tui { pid: 1 },
         verbose: false,
+        config_path: None,
     }
 }
 
@@ -121,6 +122,7 @@ async fn server_lifecycle() {
             exit_unattached: None,
             started_by: StartedBy::Hand,
             verbose: false,
+            config_path: None,
         },
     )
     .await;
@@ -178,7 +180,7 @@ async fn server_lifecycle() {
         client::probe(None).await,
         client::Probe::Unreachable { .. }
     ));
-    assert!(client::connect(None).await.is_none());
+    assert!(client::connect(None, None).await.is_none());
     // The strict client (an explicit --server) is an error, never a fallback.
     assert!(client::connect_strict(Some("http://127.0.0.1:1"))
         .await
@@ -213,5 +215,104 @@ async fn server_lifecycle() {
         }
     }
     assert!(ticked, "refresh did not trigger a tick within 4 s");
+    run.abort();
+
+    // 6. Hot reload: a server with a config file picks up an edit within a tick, and keeps
+    // the running config (reporting the error) when the edit does not load.
+    let cfg_dir = tempfile::tempdir().unwrap();
+    let cfg_path = cfg_dir.path().join("init.lua");
+    let repo = cfg_dir.path().join("second");
+    let git = |args: &[&str]| {
+        let ok = std::process::Command::new("git")
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@x")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@x")
+            .output()
+            .unwrap()
+            .status
+            .success();
+        assert!(ok, "git {args:?}");
+    };
+    git(&["init", "-q", "-b", "main", repo.to_str().unwrap()]);
+    git(&[
+        "-C",
+        repo.to_str().unwrap(),
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "init",
+    ]);
+    let lua = |projects: &str| {
+        format!(
+            r#"return {{
+            defaults = {{ agent = "opencode", refresh_secs = 1 }},
+            agents = {{ opencode = {{ harness = "opencode" }} }},
+            server = {{ unattached_refresh_secs = 1 }},
+            projects = {{ {projects} }},
+        }}"#
+        )
+    };
+    std::fs::write(&cfg_path, lua("")).unwrap();
+    discovery::remove();
+    let run = tokio::spawn(server::run(
+        Config::load_from(&cfg_path).unwrap(),
+        server::Opts {
+            config_path: Some(cfg_path.clone()),
+            ..opts(None)
+        },
+    ));
+    wait_for_discovery().await;
+    let c = match client::probe(None).await {
+        client::Probe::Ok(c) => c,
+        other => panic!("expected a usable server, got {other:?}"),
+    };
+    assert_eq!(c.server_config.as_deref(), Some(cfg_path.as_path()));
+    let loaded = c.health().await.unwrap().config_loaded_at;
+    std::fs::write(
+        &cfg_path,
+        lua(&format!(
+            r#"{{ name = "second", repo = "{}" }}"#,
+            repo.display()
+        )),
+    )
+    .unwrap();
+    let mut seen = false;
+    for _ in 0..50 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let f = c.fleet().await.unwrap();
+        if f.worktrees.iter().any(|w| w.worktree.repo == "second") {
+            seen = true;
+            break;
+        }
+    }
+    assert!(seen, "the reloaded config's project never showed up");
+    let h = c.health().await.unwrap();
+    assert!(h.config_loaded_at > loaded);
+    assert!(h.config_error.is_none());
+
+    std::fs::write(&cfg_path, "return {").unwrap();
+    let mut err = None;
+    for _ in 0..50 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if let Some(e) = c.health().await.unwrap().config_error {
+            err = Some(e);
+            break;
+        }
+    }
+    assert!(err.is_some(), "a broken config should be reported");
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let f = c.fleet().await.unwrap();
+    assert!(
+        f.worktrees.iter().any(|w| w.worktree.repo == "second"),
+        "the running config is kept"
+    );
+
+    // A client using another config file does not read this server.
+    let other = cfg_dir.path().join("other.lua");
+    assert!(client::connect(None, Some(&other)).await.is_none());
+    assert!(client::connect(None, Some(&cfg_path)).await.is_some());
     run.abort();
 }

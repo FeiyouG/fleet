@@ -701,6 +701,8 @@ fn cli_config_path(explicit: &Option<PathBuf>) -> PathBuf {
 struct Reads {
     /// `--server` / `$FLEET_SERVER`: that server or an error, never in-process.
     explicit: Option<String>,
+    /// This command's config file: a local server reading another one is not used.
+    config: PathBuf,
 }
 
 impl Reads {
@@ -750,7 +752,7 @@ async fn server_snapshot(cfg: &Config, reads: &Reads) -> Option<Fleet> {
     if !reads.uses_server(cfg) {
         return None;
     }
-    let c = server_client::connect(None).await?;
+    let c = server_client::connect(None, Some(&reads.config)).await?;
     c.fleet().await.ok()
 }
 
@@ -778,6 +780,7 @@ async fn dispatch(cli: Cli, cfg: Config) -> Result<()> {
                 .ok()
                 .filter(|s| !s.trim().is_empty())
         }),
+        config: cli_config_path(&cli_config),
     };
     let cmd = cli.cmd.unwrap_or(Cmd::Tui);
     if reads.explicit.is_some() && !reads_only(&cmd) {
@@ -1739,6 +1742,7 @@ async fn server_cmd(sc: ServerCmd, cfg: Config, config_path: Option<PathBuf>) ->
                         exit_unattached: exit_unattached.map(std::time::Duration::from_secs),
                         started_by,
                         verbose,
+                        config_path: Some(cli_config_path(&config_path)),
                     },
                 )
                 .await;
@@ -1868,6 +1872,12 @@ async fn server_cmd(sc: ServerCmd, cfg: Config, config_path: Option<PathBuf>) ->
                 h.refresh_secs,
                 h.unattached_refresh_secs,
             );
+            if let Some(e) = &h.config_error {
+                println!(
+                    "config error (running the config loaded {} ago): {e}",
+                    human_duration(chrono::Utc::now() - h.config_loaded_at)
+                );
+            }
             Ok(())
         }
         ServerCmd::Token => {

@@ -115,8 +115,11 @@ check "agent list in-process" f agent list
 nocheck "  no server.json written by a read" test -f "$FLEET_DATA_DIR/server.json"
 
 echo "2. fleet server start: persistent, token, 401 without it, discovery file"
+echo 5 >"$T/prnum"
 check "server start" f server start
 check "  prints the URL" out_has "at http://127.0.0.1:"
+check "review list right after start" f review list
+check "  already has the forge's PR (the first tick waits for it)" out_has "pr5"
 check "  server.json exists" test -f "$FLEET_DATA_DIR/server.json"
 check "  token is 0600" [ "$(stat -f %Lp "$FLEET_DATA_DIR/server.token")" = 600 ]
 code=$(curl -s -o /dev/null -w '%{http_code}' "$(url)/v1/health")
@@ -216,8 +219,12 @@ echo 1 >"$T/prnum"
 screen() { t capture-pane -p -t tui3; }
 t new-session -d -s tui3 -x 200 -y 40 "env FLEET_CONFIG_DIR=$FLEET_CONFIG_DIR FLEET_DATA_DIR=$FLEET_DATA_DIR XDG_DATA_HOME=$XDG_DATA_HOME PATH=$PATH TMUX_TMPDIR=$TMUX_TMPDIR $FLEET; sleep 60"
 for _ in $(seq 1 50); do [ -f "$FLEET_DATA_DIR/server.json" ] && break; sleep 0.2; done
-sleep 5
-t send-keys -t tui3 4; sleep 1
+# Keys sent while the TUI is still starting can be lost: retry until the tab is active.
+tab() { for _ in $(seq 1 20); do t send-keys -t tui3 "$1"; sleep 0.5; screen | grep -qF "[$1 $2]" && return 0; done; return 1; }
+for _ in $(seq 1 50); do screen | grep -q attached && break; sleep 0.2; done
+check "TUI attached to the forked server" eval 'screen | grep -q attached'
+check "reviews tab" tab 4 Reviews
+sleep 1
 check "reviews tab shows pr1" eval 'screen | grep -q pr1'
 echo 2 >"$T/prnum"; : >"$T/gh.log"
 t send-keys -t tui3 R
@@ -225,7 +232,7 @@ sleep 6   # several server ticks; the server's review cache would keep pr1 for 6
 check "  after R it shows pr2" eval 'screen | grep -q pr2'
 nocheck "  and pr1 did not come back" eval 'screen | grep -q pr1'
 check "  only the server asked the forge" eval '[ -s "$T/gh.log" ] && ! grep -v "server start" "$T/gh.log"'
-t send-keys -t tui3 3; sleep 1
+check "worktrees tab" tab 3 Worktrees
 t send-keys -t tui3 Space; sleep 0.5; t send-keys -t tui3 g; sleep 3
 check "gc dry run lists both merged worktrees" eval 'screen | grep -q "close g1" && screen | grep -q "close g2"'
 t send-keys -t tui3 Enter

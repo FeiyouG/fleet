@@ -7,6 +7,7 @@ use super::{discovery, Event, Health, VERSION};
 use crate::model::Fleet;
 use anyhow::{anyhow, bail, Context, Result};
 use futures::Stream;
+use std::path::{Path, PathBuf};
 use std::sync::Once;
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -37,6 +38,8 @@ pub struct Client {
     pub base: String,
     token: String,
     http: reqwest::Client,
+    /// The config file the server reads (from its health), when it said.
+    pub server_config: Option<PathBuf>,
 }
 
 fn http(timeout: Option<Duration>) -> reqwest::Client {
@@ -67,6 +70,7 @@ pub async fn health_at(url: &str) -> Option<Health> {
         base: url.trim_end_matches('/').to_string(),
         token,
         http: http(Some(Duration::from_secs(2))),
+        server_config: None,
     };
     c.health().await.ok()
 }
@@ -77,10 +81,11 @@ pub async fn probe(explicit: Option<&str>) -> Probe {
         return Probe::Absent;
     };
     let token = discovery::client_token().unwrap_or_default();
-    let c = Client {
+    let mut c = Client {
         base: url.clone(),
         token,
         http: http(Some(Duration::from_secs(5))),
+        server_config: None,
     };
     let resp = match c
         .http
@@ -123,16 +128,34 @@ pub async fn probe(explicit: Option<&str>) -> Probe {
             server: h.version,
         };
     }
+    c.server_config = h.config_path;
     Probe::Ok(c)
 }
 
 static HINTED: Once = Once::new();
 
 /// A usable server, or `None` so the caller snapshots in-process. Prints one hint on a
-/// version mismatch or a wrong token; says nothing when the server is simply absent.
-pub async fn connect(explicit: Option<&str>) -> Option<Client> {
+/// version mismatch, a wrong token, or a server that reads another config file than
+/// `config` (the caller's); says nothing when the server is simply absent. The config check
+/// is skipped for an explicit `--server` / `$FLEET_SERVER` (a remote has its own paths).
+pub async fn connect(explicit: Option<&str>, config: Option<&Path>) -> Option<Client> {
+    let named = resolve_url(explicit).is_some_and(|(_, e)| e);
     match probe(explicit).await {
-        Probe::Ok(c) => Some(c),
+        Probe::Ok(c) => {
+            if let (false, Some(mine), Some(theirs)) = (named, config, c.server_config.as_deref()) {
+                if !same_file(mine, theirs) {
+                    HINTED.call_once(|| {
+                        eprintln!(
+                            "fleet: the server reads {}, this command uses {}; reading in-process",
+                            theirs.display(),
+                            mine.display()
+                        );
+                    });
+                    return None;
+                }
+            }
+            Some(c)
+        }
         Probe::VersionMismatch { server, .. } => {
             HINTED.call_once(|| {
                 eprintln!(
@@ -168,6 +191,14 @@ pub async fn connect_strict(explicit: Option<&str>) -> Result<Client> {
         Probe::VersionMismatch { url, server } => bail!(
             "fleet server at {url} is {server}, this binary is {VERSION}; run: fleet server kill"
         ),
+    }
+}
+
+/// Same file, comparing canonical paths when both exist (a symlinked config dir).
+pub fn same_file(a: &Path, b: &Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => a == b,
     }
 }
 
@@ -326,6 +357,17 @@ mod tests {
         }
         // Unknown event names are dropped, not errors.
         assert!(p.feed(b"event: other\ndata: 1\n\n").is_empty());
+    }
+
+    #[test]
+    fn same_file_compares_canonical_paths() {
+        let d = std::env::temp_dir().join(format!("fleet-same-file-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("init.lua");
+        std::fs::write(&f, "return {}").unwrap();
+        assert!(same_file(&f, &d.join(".").join("init.lua")));
+        assert!(!same_file(&f, &d.join("other.lua")));
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

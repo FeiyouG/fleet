@@ -225,15 +225,19 @@ pub async fn run(cfg: Config, project: Option<String>, server_opt: ServerOpt) ->
 /// interval, retrying the server now and then.
 async fn feed(engine: Arc<Engine>, cfg: Config, opt: ServerOpt, tx: mpsc::UnboundedSender<Msg>) {
     let explicit = opt.explicit.clone();
+    let config = opt
+        .config_path
+        .clone()
+        .unwrap_or_else(fleet_core::config::config_path);
     let uses_server = cfg.server.enabled && std::env::var_os("FLEET_NO_SERVER").is_none();
     let every = Duration::from_secs(cfg.defaults.refresh_secs.max(1));
     let mut forked = false;
     let mut was_attached = false;
     loop {
         let client = if explicit.is_some() {
-            server_client::connect(explicit.as_deref()).await
+            server_client::connect(explicit.as_deref(), None).await
         } else if uses_server {
-            match server_client::connect(None).await {
+            match server_client::connect(None, Some(&config)).await {
                 Some(c) => Some(c),
                 None if cfg.server.auto_start && !forked => {
                     forked = true;
@@ -249,7 +253,7 @@ async fn feed(engine: Arc<Engine>, cfg: Config, opt: ServerOpt, tx: mpsc::Unboun
                             let mut c = None;
                             for _ in 0..20 {
                                 tokio::time::sleep(Duration::from_millis(100)).await;
-                                if let Some(x) = server_client::connect(None).await {
+                                if let Some(x) = server_client::connect(None, Some(&config)).await {
                                     c = Some(x);
                                     break;
                                 }
