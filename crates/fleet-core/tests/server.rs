@@ -316,4 +316,29 @@ async fn server_lifecycle() {
     assert!(client::connect(None, Some(&other)).await.is_none());
     assert!(client::connect(None, Some(&cfg_path)).await.is_some());
     run.abort();
+
+    // 7. exit-unattached counts from the LAST detach: detach, re-attach, detach does not let
+    // the timer armed by the first detach end the server early. The server notices a client
+    // left on its next write (one per tick, about 1 s here), hence the wide margins.
+    discovery::remove();
+    let run = tokio::spawn(server::run(
+        test_config(),
+        opts(Some(Duration::from_secs(4))),
+    ));
+    wait_for_discovery().await;
+    let c = match client::probe(None).await {
+        client::Probe::Ok(c) => c,
+        other => panic!("expected a usable server, got {other:?}"),
+    };
+    let ev = c.events().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    drop(ev); // t = 0, noticed by 1.5: first timer fires by 5.5
+    tokio::time::sleep(Duration::from_millis(2000)).await;
+    let ev = c.events().await.unwrap(); // t = 2.0
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    drop(ev); // t = 2.5, noticed by 4: second timer fires at 6.5 or later
+    tokio::time::sleep(Duration::from_millis(3200)).await; // t = 5.7
+    assert!(!run.is_finished(), "exited on the first detach's timer");
+    let done = timeout(Duration::from_secs(8), run).await;
+    assert!(done.is_ok(), "server did not exit after the last detach");
 }

@@ -87,7 +87,7 @@ pub struct ServerConfig {
     pub auto_start: bool,
     /// A TUI-forked server exits this long after its last attached client leaves.
     pub exit_unattached_secs: u64,
-    /// Snapshot interval while nobody is attached; the forge is not polled then.
+    /// Snapshot interval while nobody is attached (the forge keeps its `review_ttl_secs` cache).
     pub unattached_refresh_secs: u64,
     /// `host:port` to listen on. Loopback by default.
     pub listen: String,

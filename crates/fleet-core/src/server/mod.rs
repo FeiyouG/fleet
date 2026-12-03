@@ -123,6 +123,9 @@ pub struct State {
     pub latest: watch::Sender<Option<Arc<Fleet>>>,
     pub events: broadcast::Sender<Event>,
     pub attached: AtomicUsize,
+    /// Bumped on every attach and detach: an exit timer only fires when nothing happened
+    /// since it was armed (a detach, re-attach, detach must wait the full time again).
+    pub attach_gen: AtomicU64,
     pub persist: AtomicBool,
     pub last_ms: AtomicU64,
     pub served: AtomicU64,
@@ -208,6 +211,7 @@ impl State {
 
     /// A client opened `/v1/events`: count it and tick now (it was idling at the slow rate).
     pub fn attach(&self) {
+        self.attach_gen.fetch_add(1, Ordering::SeqCst);
         self.attached.fetch_add(1, Ordering::SeqCst);
         self.wake.notify_one();
     }
@@ -215,6 +219,7 @@ impl State {
     /// A client's `/v1/events` stream ended. With exit-unattached on and nobody left, arm
     /// the exit timer.
     pub fn detach(self: &Arc<Self>) {
+        self.attach_gen.fetch_add(1, Ordering::SeqCst);
         let left = self
             .attached
             .fetch_sub(1, Ordering::SeqCst)
@@ -232,9 +237,13 @@ impl State {
             return;
         }
         let st = self.clone();
+        let armed_at = self.attach_gen.load(Ordering::SeqCst);
         tokio::spawn(async move {
             tokio::time::sleep(d).await;
-            if st.attached.load(Ordering::SeqCst) == 0 && !st.persist.load(Ordering::Relaxed) {
+            if st.attach_gen.load(Ordering::SeqCst) == armed_at
+                && st.attached.load(Ordering::SeqCst) == 0
+                && !st.persist.load(Ordering::Relaxed)
+            {
                 tracing::info!("no client attached for {}s, exiting", d.as_secs());
                 st.shutdown.notify_one();
             }
@@ -311,6 +320,7 @@ pub async fn run(cfg: Config, opts: Opts) -> Result<()> {
         latest,
         events,
         attached: AtomicUsize::new(0),
+        attach_gen: AtomicU64::new(0),
         persist: AtomicBool::new(opts.exit_unattached.is_none()),
         last_ms: AtomicU64::new(0),
         served: AtomicU64::new(0),
@@ -507,6 +517,52 @@ pub fn parse_listen(s: &str) -> Result<SocketAddr> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn state(attached: usize, last_ms: u64) -> State {
+        let cfg = Config::from_lua(
+            r#"return {
+                defaults = { agent = "opencode", refresh_secs = 5 },
+                agents = { opencode = { harness = "opencode" } },
+                server = { unattached_refresh_secs = 30 },
+            }"#,
+            "test.lua",
+        )
+        .unwrap();
+        State {
+            engine: RwLock::new(Arc::new(Engine::new(cfg))),
+            config_stamp: Mutex::new(None),
+            config_loaded_at: Mutex::new(Utc::now()),
+            config_error: Mutex::new(None),
+            latest: watch::channel(None).0,
+            events: broadcast::channel(1).0,
+            attached: AtomicUsize::new(attached),
+            attach_gen: AtomicU64::new(0),
+            persist: AtomicBool::new(true),
+            last_ms: AtomicU64::new(last_ms),
+            served: AtomicU64::new(0),
+            started_at: Utc::now(),
+            opts: Opts {
+                bind: "127.0.0.1:0".parse().unwrap(),
+                exit_unattached: None,
+                started_by: StartedBy::Hand,
+                verbose: false,
+                config_path: None,
+            },
+            url: String::new(),
+            token: String::new(),
+            wake: Notify::new(),
+            shutdown: Notify::new(),
+        }
+    }
+
+    #[test]
+    fn interval_attached_unattached_and_overrun() {
+        assert_eq!(state(1, 3600).next_interval(), Duration::from_secs(5));
+        assert_eq!(state(0, 3600).next_interval(), Duration::from_secs(30));
+        // A tick longer than the interval doubles into the next sleep.
+        assert_eq!(state(1, 8000).next_interval(), Duration::from_secs(16));
+        assert_eq!(state(0, 8000).next_interval(), Duration::from_secs(30));
+    }
 
     #[test]
     fn config_stamp_sees_nested_files_and_skips_hidden() {

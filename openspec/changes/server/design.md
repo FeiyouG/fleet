@@ -94,7 +94,14 @@ GET  /v1/fleet    -> Fleet (identical to `fleet status --json`)
 GET  /v1/events   -> text/event-stream: `event: snapshot` + `data: {"taken_at": ...}` per
                      tick, `: ping` every 15 s. Holding it open = attached.
 POST /v1/persist  -> 204, turns exit-unattached off
+POST /v1/refresh  -> 202, body {"reviews": bool, "machines": bool}: drop those caches, tick now
 ```
+
+`/v1/refresh` exists because the TUI's own Engine is cold while a server feeds it (the loop
+runs in the server): `r`, `R` and the refresh after an action snapshotted locally showed no
+reviews and no merged lookups, and `R` refreshed only the TUI's cache, so the server's next
+tick put the old list back. While attached the TUI posts to the server instead. close and gc
+are writes and re-plan on an in-process `snapshot(true)`, like `agent stop` and `agent attach`.
 
 Every route requires `Authorization: Bearer <token>`; otherwise 401 with a JSON error naming
 the token file. The `snapshot` event is small on purpose: clients pull `/v1/fleet` after it,
@@ -110,8 +117,7 @@ server.
 
 ### Version policy
 
-A client whose `CARGO_PKG_VERSION` differs from `Health.version` prints one hint
-(`fleet: server is X, this binary is Y, run: fleet server kill`) and falls back in-process.
+See Q8: a client trusts a local server only of the same build.
 
 ## Q4. One binary
 
@@ -167,6 +173,40 @@ polling.
 | remote management | `--server URL`, ssh tunnel | TLS or Tailscale |
 
 Nothing in this change has to be undone for that version.
+
+## Q7. Config reload (added during review)
+
+The server built its Engine once, so a persistent server kept the projects it started with
+while every client loaded the new `init.lua` (a new project listed with 0 worktrees). Keeping
+the start-up config is expected; picking up edits is wanted.
+
+Decided: before every tick, compare `(path, mtime, size)` of the files under the config file's
+folder (the entry file, everything it `require`s or `read`s; hidden entries skipped), a few
+`stat` calls. On a change, `Config::load_from`: success replaces the Engine and moves
+`config_loaded_at`, and that tick waits for the forge so the new Engine's empty caches do not
+blank the Reviews tab. Failure keeps the running config and sets `config_error`
+(`fleet server status` prints it). `server.listen` cannot change live: logged, restart needed.
+A file watcher (FSEvents) was not chosen: a dependency for what a stat per tick already does.
+
+`Health.config_path`: a local client whose config file differs (`fleet --config other.lua`)
+snapshots in-process with one hint, like a version mismatch. An explicit `--server` skips this
+check (a remote has its own paths).
+
+## Q8. Build identity (added during review)
+
+`CARGO_PKG_VERSION` stays the same across many commits, and fleet is usually built from source,
+so a rebuilt binary trusted a server from an older build: an incompatible `Fleet` JSON left the
+TUI empty and reconnecting, and a compatible change still ran the old collectors.
+
+| | Executable mtime (chosen) | git sha via `build.rs` | version only |
+|---|---|---|---|
+| catches every rebuild | yes | not uncommitted edits | no |
+| false mismatch | two copies of one build do not share a server (hint + in-process, never wrong data) | none | none |
+| new infra | none | `build.rs`, git at build time | none |
+
+`build = "<version>+<exe mtime>"` in `Health` and `server.json`. A local server must be the same
+build; a server named with `--server` (another machine) only the same version. Independently,
+when `GET /v1/fleet` fails right after connecting, the TUI reads in-process for the session.
 
 ## Later
 

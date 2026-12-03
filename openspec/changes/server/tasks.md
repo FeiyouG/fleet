@@ -37,7 +37,7 @@
 
 ## 6. Tests
 
-- [x] 6.1 Unit: SSE parser, token 401, exit-unattached timer, interval choice, stale `server.json`, version mismatch
+- [x] 6.1 Unit: SSE parser, interval choice (`next_interval`), config stamp, same config file; integration: token 401, exit-unattached timer, stale `server.json`; e2e: version mismatch
 - [x] 6.2 Integration `crates/fleet-core/tests/server.rs`
 - [x] 6.3 `scripts/e2e-close.sh` exports `FLEET_NO_SERVER=1`; new `scripts/e2e-server.sh` (48 checks)
 
@@ -45,3 +45,11 @@
 
 - [x] 7.1 README: "The server" section (tmux table), Commands, TUI key
 - [x] 7.2 `openspec validate --all --strict`; `cargo fmt && cargo test`; clippy; both e2e scripts
+
+## 8. Review fixes (PR #4)
+
+- [x] 8.1 `agent stop` / `agent attach` act on an in-process snapshot (e2e 3b)
+- [x] 8.2 `POST /v1/refresh`; TUI `r`, `R` and after-action refresh ask the server while attached; close and gc re-plan on `snapshot(true)` (tests/server.rs, e2e 9)
+- [x] 8.3 Config hot reload, `config_error`, `config_path` check; first tick waits for the forge (tests/server.rs, e2e 2)
+- [x] 8.4 Build identity (`Health.build`), TUI falls back when `/v1/fleet` fails after connecting (e2e 10)
+- [x] 8.5 exit-unattached counts from the last detach (`attach_gen`, tests/server.rs); doc comment on `unattached_refresh_secs`

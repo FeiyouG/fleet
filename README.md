@@ -101,14 +101,25 @@ Its lifecycle is tmux's:
 While a client is attached the server snapshots every `defaults.refresh_secs` (5 s shipped; set
 it lower in `init.lua` if your repos are small); while nobody is attached, every
 `server.unattached_refresh_secs` (30 s). `fleet server status` shows how long the last snapshot
-took, so you can tune the interval to your machine.
+took, so you can tune the interval to your machine. In the TUI, `r`, `R` (refresh reviews) and
+the refresh after an action ask the server to snapshot right away.
+
+**Config edits** apply within one snapshot: the server notices that a file in your config folder
+changed and reloads it. If the edit does not load, the server keeps the config it had and
+`fleet server status` prints the error. A new `server.listen` needs `fleet server kill`. A command
+run with another config (`fleet --config other.lua …`) does not read the server; it snapshots by
+itself.
+
+**Builds.** A client only reads a server started from the same build of fleet (same version and
+the same binary). After you rebuild or upgrade fleet, commands print `the server runs another
+build of fleet …; run: fleet server kill` and snapshot by themselves until you do.
 
 Every request carries a bearer token from `~/.local/share/fleet/server.token` (mode 0600;
 `fleet server token` prints the path). `~/.local/share/fleet/server.json` says where the server
 listens; `server.log` is its log. Without a server (none running and `server.auto_start = false`,
 `server.enabled = false`, or `FLEET_NO_SERVER=1`) every command snapshots by itself exactly as
-before. Writes (`agent start`, `send`, `stop`, `review start`, `close`, `gc`) always run in the
-client process and show up in the next snapshot.
+before. Writes (`agent start`, `send`, `stop`, `attach`, `review start`, `close`, `gc`) always run
+in the client process on a fresh snapshot of their own, and show up in the next snapshot.
 
 **Remote.** The server binds loopback. To read a server on another machine, tunnel to it and
 name it: `ssh -L 7788:127.0.0.1:7788 box`, then `FLEET_SERVER_TOKEN=<that machine's token>

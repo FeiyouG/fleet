@@ -22,17 +22,23 @@ with status 1 and a message naming the running server's pid and how it was start
 - **THEN** clients treat the file as absent and a new server overwrites it
 
 ### Requirement: HTTP API with a bearer token
-The server SHALL serve `GET /v1/health`, `GET /v1/fleet`, `GET /v1/events` and
-`POST /v1/persist` over HTTP/1.1 on `server.listen` (shipped `127.0.0.1:7788`). Every route
+The server SHALL serve `GET /v1/health`, `GET /v1/fleet`, `GET /v1/events`,
+`POST /v1/persist` and `POST /v1/refresh` over HTTP/1.1 on `server.listen` (shipped `127.0.0.1:7788`). Every route
 MUST require `Authorization: Bearer <token>` where the token is the content of
 `<data dir>/server.token` (created on first start, 32 random bytes as hex, mode 0600).
 `GET /v1/fleet` MUST return the same JSON `fleet status --json` prints for the last
 snapshot. `GET /v1/events` MUST be a `text/event-stream` that emits one `snapshot` event per
-tick and a comment ping at least every 15 seconds.
+tick and a comment ping at least every 15 seconds. `POST /v1/refresh` with a JSON body
+`{"reviews": bool, "machines": bool}` (both optional) MUST answer 202, drop the named caches
+and run a tick at once.
 
 #### Scenario: Missing token
 - **WHEN** a request arrives without a valid bearer token
 - **THEN** the server answers 401 with a JSON error that names the token file
+
+#### Scenario: Refresh
+- **WHEN** a client posts `{"reviews": true}` to `/v1/refresh` while the server sleeps in the unattached interval
+- **THEN** the server asks the forge again and a tick runs within seconds, not after the interval
 
 #### Scenario: Snapshot equality
 - **WHEN** a client calls `GET /v1/fleet`
@@ -47,6 +53,10 @@ forge keeps its normal cache (`defaults.review_ttl_secs`), so one-shot reads suc
 SHALL be stretched to twice the tick's duration and a warning logged. `Health` SHALL report
 `last_snapshot_at` and `last_snapshot_ms`.
 
+#### Scenario: First tick waits for the forge
+- **WHEN** a server has just started (or reloaded its config) and runs its first tick
+- **THEN** that tick waits for the review list, so `fleet review list` right after `fleet server start` shows the open reviews
+
 #### Scenario: First attach after idling
 - **WHEN** a client opens `/v1/events` while the server is in the unattached interval
 - **THEN** a tick runs at once and the interval returns to `defaults.refresh_secs`
@@ -54,6 +64,32 @@ SHALL be stretched to twice the tick's duration and a warning logged. `Health` S
 #### Scenario: Overrun
 - **WHEN** a tick takes 8 s and the interval is 5 s
 - **THEN** the next sleep is 16 s and the log contains a warning with the tick duration
+
+### Requirement: Config hot reload
+A server started from a config file SHALL compare, before every tick, the path, modification
+time and size of every file under that file's folder (hidden entries skipped) and reload the
+config when they changed. A config that loads SHALL replace the running one (a new Engine) and
+move `Health.config_loaded_at`. A config that fails to load MUST leave the running config in
+place and SHALL be reported in `Health.config_error` and by `fleet server status`. A changed
+`server.listen` SHALL be logged as needing a restart.
+
+#### Scenario: Edit applied
+- **WHEN** a persistent server runs and the user adds a project to `init.lua`
+- **THEN** within one tick `fleet project list` and the TUI show the project's worktrees
+
+#### Scenario: Broken edit
+- **WHEN** the user saves an `init.lua` that does not load
+- **THEN** the server keeps the previous config and `fleet server status` prints the error
+
+### Requirement: Build identity
+`Health` and `server.json` SHALL carry `build`: the version plus the server executable's
+modification time. A client SHALL use a server it found through `server.json` only when the
+build equals its own, and a server named with `--server` / `$FLEET_SERVER` only when the
+version equals its own.
+
+#### Scenario: Rebuilt binary
+- **WHEN** fleet was rebuilt while a server from the previous build runs
+- **THEN** read commands print `fleet: the server runs another build of fleet (X, this is Y); run: fleet server kill` once and snapshot in-process
 
 ### Requirement: tmux-style lifecycle
 `fleet` (the TUI) SHALL connect to the running server or, when `server.auto_start` is true
@@ -86,10 +122,14 @@ aliases of the TUI.
 The TUI and the read-only commands (`status`, `agent list`, `review list`, `tmux list`,
 `worktree list`, `project list`) SHALL read the snapshot from the server when
 `server.enabled` is true, `FLEET_NO_SERVER` is unset, and a server with the same version
-answers. Otherwise they SHALL compute the snapshot in-process exactly as before this change,
-and the TUI SHALL show `no server` in its footer. When the server's version differs the
-client SHALL print one hint naming both versions. Write commands SHALL run in-process in
-every case.
+answers and reads the same config file. Otherwise they SHALL compute the snapshot in-process
+exactly as before this change, and the TUI SHALL show `no server` in its footer. When the
+server is another build the client SHALL print one hint naming both builds; when it reads
+another config file, one hint naming both paths. When `GET /v1/fleet` fails right after the TUI
+connects, the TUI SHALL say so and snapshot in-process for the rest of the session. Write
+commands (including `agent stop`, `agent attach`, and close and gc from the TUI) SHALL act on an
+in-process snapshot in every case. While attached, the TUI SHALL ask the server for a new
+snapshot (`POST /v1/refresh`) instead of snapshotting with its own caches.
 
 #### Scenario: Server absent, auto-start off
 - **WHEN** `server.auto_start = false` and no server runs
@@ -100,8 +140,20 @@ every case.
 - **THEN** no client reads `server.json`, connects, or forks a server
 
 #### Scenario: Version mismatch
-- **WHEN** the server reports a different version than the client binary
-- **THEN** the client prints `fleet: server is X, this binary is Y, run: fleet server kill` once and continues in-process
+- **WHEN** the server reports a different build than the client binary
+- **THEN** the client prints `fleet: the server runs another build of fleet (X, this is Y); run: fleet server kill` once and continues in-process
+
+#### Scenario: Stop right after start
+- **WHEN** a persistent server runs and the user runs `fleet agent start s1` then `fleet agent stop s1`
+- **THEN** the agent stops, whatever the server's last tick contains
+
+#### Scenario: gc from an attached TUI
+- **WHEN** the gc dry run lists worktrees whose reviews are merged and the user applies it
+- **THEN** those worktrees are closed, not skipped as changed since the dry run
+
+#### Scenario: Another config file
+- **WHEN** a server reads `~/.config/fleet/init.lua` and the user runs `fleet --config other.lua agent list`
+- **THEN** the command prints one hint and snapshots in-process
 
 ### Requirement: Explicit server URL
 `fleet --server URL` (or `$FLEET_SERVER`) SHALL make read commands and the TUI use that
