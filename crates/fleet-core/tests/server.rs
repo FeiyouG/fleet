@@ -172,6 +172,7 @@ async fn server_lifecycle() {
         url: "http://127.0.0.1:1".into(),
         pid: 1,
         version: server::VERSION.into(),
+        build: server::build_id().into(),
         started_by: StartedBy::Hand,
         started_at: chrono::Utc::now(),
     })

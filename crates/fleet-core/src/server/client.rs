@@ -3,7 +3,7 @@
 //! snapshot when [`connect`] returns `None`; an explicit URL that does not answer is an
 //! error instead (the user asked for that server).
 
-use super::{discovery, Event, Health, VERSION};
+use super::{build_id, discovery, Event, Health};
 use crate::model::Fleet;
 use anyhow::{anyhow, bail, Context, Result};
 use futures::Stream;
@@ -27,6 +27,7 @@ pub enum Probe {
     Unauthorized {
         url: String,
     },
+    /// Another build of fleet answers (see [`super::build_id`]); `server` is its build.
     VersionMismatch {
         url: String,
         server: String,
@@ -77,7 +78,7 @@ pub async fn health_at(url: &str) -> Option<Health> {
 
 /// Find and check the server. Never falls back; see [`connect`] for the lenient version.
 pub async fn probe(explicit: Option<&str>) -> Probe {
-    let Some((url, _explicit)) = resolve_url(explicit) else {
+    let Some((url, named)) = resolve_url(explicit) else {
         return Probe::Absent;
     };
     let token = discovery::client_token().unwrap_or_default();
@@ -122,11 +123,20 @@ pub async fn probe(explicit: Option<&str>) -> Probe {
             }
         }
     };
-    if h.version != VERSION {
-        return Probe::VersionMismatch {
-            url,
-            server: h.version,
+    // A local server must be this very build. A named one (`--server`, usually another
+    // machine through a tunnel) is a different binary by nature: the version must match.
+    let same = if named {
+        h.version == super::VERSION
+    } else {
+        h.build == build_id()
+    };
+    if !same {
+        let server = if h.build.is_empty() {
+            h.version
+        } else {
+            h.build
         };
+        return Probe::VersionMismatch { url, server };
     }
     c.server_config = h.config_path;
     Probe::Ok(c)
@@ -158,9 +168,7 @@ pub async fn connect(explicit: Option<&str>, config: Option<&Path>) -> Option<Cl
         }
         Probe::VersionMismatch { server, .. } => {
             HINTED.call_once(|| {
-                eprintln!(
-                    "fleet: server is {server}, this binary is {VERSION}; run: fleet server kill"
-                );
+                eprintln!("fleet: {}", mismatch_hint(&server));
             });
             None
         }
@@ -188,10 +196,18 @@ pub async fn connect_strict(explicit: Option<&str>) -> Result<Client> {
         Probe::Unauthorized { url } => bail!(
             "fleet server at {url} rejected the token (set FLEET_SERVER_TOKEN to that server's token)"
         ),
-        Probe::VersionMismatch { url, server } => bail!(
-            "fleet server at {url} is {server}, this binary is {VERSION}; run: fleet server kill"
-        ),
+        Probe::VersionMismatch { url, server } => {
+            bail!("{} (at {url})", mismatch_hint(&server))
+        }
     }
+}
+
+/// What to say when another build of fleet runs the server (callers add `fleet: `).
+pub fn mismatch_hint(server: &str) -> String {
+    format!(
+        "the server runs another build of fleet ({server}, this is {}); run: fleet server kill",
+        build_id()
+    )
 }
 
 /// Same file, comparing canonical paths when both exist (a symlinked config dir).

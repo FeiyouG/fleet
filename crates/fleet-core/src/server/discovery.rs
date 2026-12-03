@@ -17,6 +17,9 @@ pub struct Discovery {
     pub url: String,
     pub pid: u32,
     pub version: String,
+    /// The server's [`super::build_id`].
+    #[serde(default)]
+    pub build: String,
     pub started_by: StartedBy,
     pub started_at: DateTime<Utc>,
 }

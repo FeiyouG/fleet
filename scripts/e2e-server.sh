@@ -242,6 +242,58 @@ t send-keys -t tui3 q; sleep 1
 t kill-session -t tui3
 sleep 3   # the forked server follows exit_unattached_secs = 1
 
+echo "10. another build of fleet: not trusted, reads fall back in-process"
+check "server start" f server start
+build=$(curl -s -H "Authorization: Bearer $(cat "$FLEET_DATA_DIR/server.token")" "$(url)/v1/health" | python3 -c 'import sys,json;print(json.load(sys.stdin)["build"])')
+cp "$FLEET" "$T/bin/fleet-copy"; touch "$T/bin/fleet-copy"   # a rebuild: same version, new mtime
+check "agent list from a rebuilt binary" sh -c "'$T/bin/fleet-copy' agent list >'$T/out' 2>&1"
+check "  says the server is another build" out_has "another build of fleet"
+check "  still lists s1 (in-process)" out_has "s1"
+nocheck "server status from the rebuilt binary" sh -c "'$T/bin/fleet-copy' server status >'$T/out' 2>&1"
+check "  names the mismatch" out_has "another build of fleet"
+check "server kill" f server kill
+# A server of this very build whose /v1/fleet this binary cannot parse: the TUI must not stay
+# empty reconnecting forever.
+cat >"$T/fake.py" <<'PY'
+import json, os, sys, time
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+build, data = sys.argv[1], sys.argv[2]
+version = build.split("+")[0]
+H = {"version": version, "build": build, "pid": os.getpid(), "url": "x",
+     "started_at": "2026-12-02T00:00:00Z", "started_by": "hand", "exit_unattached_secs": None,
+     "persist": True, "config_loaded_at": "2026-12-02T00:00:00Z", "last_snapshot_at": None,
+     "last_snapshot_ms": 5, "refresh_secs": 1, "unattached_refresh_secs": 1, "attached": 0,
+     "served_requests": 0}
+class R(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_GET(self):
+        try:
+            if self.path == "/v1/events":
+                self.send_response(200); self.send_header("content-type", "text/event-stream"); self.end_headers()
+                while True:
+                    self.wfile.write(b'event: snapshot\ndata: {"taken_at":null}\n\n'); self.wfile.flush(); time.sleep(1)
+            b = b'{"overview": "a shape from another build"}' if self.path == "/v1/fleet" else json.dumps(H).encode()
+            self.send_response(200); self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(b))); self.end_headers(); self.wfile.write(b)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+s = ThreadingHTTPServer(("127.0.0.1", 0), R)
+json.dump({"url": "http://127.0.0.1:%d" % s.server_port, "pid": os.getpid(), "version": version,
+           "build": build, "started_by": "hand", "started_at": "2026-12-02T00:00:00Z"},
+          open(data + "/server.json", "w"))
+s.serve_forever()
+PY
+python3 "$T/fake.py" "$build" "$FLEET_DATA_DIR" & FAKE=$!
+for _ in $(seq 1 25); do [ -f "$FLEET_DATA_DIR/server.json" ] && break; sleep 0.2; done
+t new-session -d -s tui4 -x 200 -y 40 "env FLEET_CONFIG_DIR=$FLEET_CONFIG_DIR FLEET_DATA_DIR=$FLEET_DATA_DIR XDG_DATA_HOME=$XDG_DATA_HOME PATH=$PATH TMUX_TMPDIR=$TMUX_TMPDIR $FLEET; sleep 60"
+for _ in $(seq 1 40); do t capture-pane -p -t tui4 | grep -q "reading in-process" && break; sleep 0.25; done
+check "TUI gives up on it: says reading in-process" eval 't capture-pane -p -t tui4 | grep -q "reading in-process"'
+sleep 2
+check "  and shows s1 from its own snapshot" eval 't capture-pane -p -t tui4 | grep -q " s1 "'
+t send-keys -t tui4 q; sleep 1; t kill-session -t tui4
+kill "$FAKE" 2>/dev/null; wait "$FAKE" 2>/dev/null || true
+rm -f "$FLEET_DATA_DIR/server.json"
+
 f agent stop s1 || true
 check "the scratch tmux server is the only one touched (keep session alive)" t has-session -t =keep
 echo "all $PASS checks passed"

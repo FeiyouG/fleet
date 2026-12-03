@@ -29,6 +29,25 @@ use tokio::sync::{broadcast, watch, Notify};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// This binary's identity: the version plus the executable's modified time, which every
+/// rebuild changes (`CARGO_PKG_VERSION` stays the same across many commits). A client
+/// trusts only a server of the same build: an older one may speak another `Fleet` shape and
+/// runs older collectors. Same idea as the TUI's stale-binary check (`util::exe_mtime`).
+pub fn build_id() -> &'static str {
+    static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ID.get_or_init(|| {
+        let mtime = std::env::current_exe()
+            .and_then(|p| p.canonicalize())
+            .and_then(|p| p.metadata())
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        format!("{VERSION}+{mtime}")
+    })
+}
+
 /// Who started the server: a person (`fleet server start`) or a TUI that found none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -62,6 +81,9 @@ pub struct Opts {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Health {
     pub version: String,
+    /// [`build_id`] of the server binary. Empty from a server older than this field.
+    #[serde(default)]
+    pub build: String,
     pub pid: u32,
     pub url: String,
     pub started_at: DateTime<Utc>,
@@ -162,6 +184,7 @@ impl State {
         let f = self.latest.borrow();
         Health {
             version: VERSION.into(),
+            build: build_id().into(),
             pid: std::process::id(),
             url: self.url.clone(),
             started_at: self.started_at,
@@ -302,6 +325,7 @@ pub async fn run(cfg: Config, opts: Opts) -> Result<()> {
         url: url.clone(),
         pid: std::process::id(),
         version: VERSION.into(),
+        build: build_id().into(),
         started_by: opts.started_by,
         started_at: now,
     })?;

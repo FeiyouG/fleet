@@ -1816,10 +1816,9 @@ async fn server_cmd(sc: ServerCmd, cfg: Config, config_path: Option<PathBuf>) ->
                     eprintln!("no fleet server. Start one: fleet server start. Attach: fleet");
                     std::process::exit(1);
                 }
-                server_client::Probe::VersionMismatch { url, server: v } => bail!(
-                    "fleet server at {url} is {v}, this binary is {}; run: fleet server kill",
-                    server::VERSION
-                ),
+                server_client::Probe::VersionMismatch { url, server: v } => {
+                    bail!("{} (at {url})", server_client::mismatch_hint(&v))
+                }
                 server_client::Probe::Unauthorized { url } => bail!(
                     "fleet server at {url} rejected the token in {}",
                     server::discovery::token_path().display()

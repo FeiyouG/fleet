@@ -229,7 +229,7 @@ async fn feed(engine: Arc<Engine>, cfg: Config, opt: ServerOpt, tx: mpsc::Unboun
         .config_path
         .clone()
         .unwrap_or_else(fleet_core::config::config_path);
-    let uses_server = cfg.server.enabled && std::env::var_os("FLEET_NO_SERVER").is_none();
+    let mut uses_server = cfg.server.enabled && std::env::var_os("FLEET_NO_SERVER").is_none();
     let every = Duration::from_secs(cfg.defaults.refresh_secs.max(1));
     let mut forked = false;
     let mut was_attached = false;
@@ -283,10 +283,25 @@ async fn feed(engine: Arc<Engine>, cfg: Config, opt: ServerOpt, tx: mpsc::Unboun
                 }
                 // Attach first so the server ticks at the attached rate, then read.
                 let events = c.events().await;
-                if let Ok(f) = c.fleet().await {
-                    if tx.send(Msg::Snapshot(f)).is_err() {
-                        return;
+                match c.fleet().await {
+                    Ok(f) => {
+                        if tx.send(Msg::Snapshot(f)).is_err() {
+                            return;
+                        }
                     }
+                    // A server that answers health but not the snapshot (it speaks another
+                    // `Fleet` shape, or never finished a tick): stop using it for this session
+                    // instead of reconnecting to it forever with an empty table.
+                    Err(e) if explicit.is_none() => {
+                        let _ = tx.send(Msg::Status(
+                            format!("fleet server: {e:#}; reading in-process"),
+                            true,
+                        ));
+                        uses_server = false;
+                        was_attached = false;
+                        continue;
+                    }
+                    Err(_) => {}
                 }
                 if let Ok(mut events) = events {
                     while let Some(server::Event::Snapshot { .. }) = events.next().await {
