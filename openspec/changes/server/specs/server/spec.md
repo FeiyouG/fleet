@@ -70,7 +70,8 @@ A server started from a config file SHALL compare, before every tick, the path, 
 time and size of every file under that file's folder (hidden entries skipped) and reload the
 config when they changed. A config that loads SHALL replace the running one (a new Engine) and
 move `Health.config_loaded_at`. A config that fails to load MUST leave the running config in
-place and SHALL be reported in `Health.config_error` and by `fleet server status`. A changed
+place and SHALL be reported in `Health.config_error` (and by `fleet server status` when the
+client's own config loads). A changed
 `server.listen` SHALL be logged as needing a restart.
 
 #### Scenario: Edit applied
@@ -79,7 +80,7 @@ place and SHALL be reported in `Health.config_error` and by `fleet server status
 
 #### Scenario: Broken edit
 - **WHEN** the user saves an `init.lua` that does not load
-- **THEN** the server keeps the previous config and `fleet server status` prints the error
+- **THEN** the server keeps the previous config and `GET /v1/health` reports the error in `config_error`
 
 ### Requirement: Build identity
 `Health` and `server.json` SHALL carry `build`: the version plus the server executable's

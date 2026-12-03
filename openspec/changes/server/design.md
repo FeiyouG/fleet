@@ -184,8 +184,9 @@ Decided: before every tick, compare `(path, mtime, size)` of the files under the
 folder (the entry file, everything it `require`s or `read`s; hidden entries skipped), a few
 `stat` calls. On a change, `Config::load_from`: success replaces the Engine and moves
 `config_loaded_at`, and that tick waits for the forge so the new Engine's empty caches do not
-blank the Reviews tab. Failure keeps the running config and sets `config_error`
-(`fleet server status` prints it). `server.listen` cannot change live: logged, restart needed.
+blank the Reviews tab. Failure keeps the running config and sets `config_error` (`fleet server
+status` prints it when the client's own config loads; with the same broken file every `fleet`
+command already reports the error). `server.listen` cannot change live: logged, restart needed.
 A file watcher (FSEvents) was not chosen: a dependency for what a stat per tick already does.
 
 `Health.config_path`: a local client whose config file differs (`fleet --config other.lua`)

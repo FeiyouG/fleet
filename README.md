@@ -105,8 +105,8 @@ took, so you can tune the interval to your machine. In the TUI, `r`, `R` (refres
 the refresh after an action ask the server to snapshot right away.
 
 **Config edits** apply within one snapshot: the server notices that a file in your config folder
-changed and reloads it. If the edit does not load, the server keeps the config it had and
-`fleet server status` prints the error. A new `server.listen` needs `fleet server kill`. A command
+changed and reloads it. If the edit does not load, the server keeps the config it had (every
+`fleet` command reports the error itself, and `config_error` in `GET /v1/health` says it too). A new `server.listen` needs `fleet server kill`. A command
 run with another config (`fleet --config other.lua …`) does not read the server; it snapshots by
 itself.
 
