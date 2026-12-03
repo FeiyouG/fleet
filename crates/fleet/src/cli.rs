@@ -716,6 +716,12 @@ async fn snapshot(cfg: &Config, reads: &Reads) -> Fleet {
     if let Some(f) = server_snapshot(cfg, reads).await {
         return f;
     }
+    snapshot_local(cfg).await
+}
+
+/// A fresh in-process snapshot, never the server's: what write commands act on (the
+/// server's last tick can be `unattached_refresh_secs` old and miss a just-started agent).
+async fn snapshot_local(cfg: &Config) -> Fleet {
     Engine::new(cfg.clone())
         .merged_lookups(false)
         .snapshot(true)
@@ -1564,7 +1570,7 @@ async fn agent(a: AgentCmd, cfg: Config, project: Option<String>, reads: &Reads)
             }
             Ok(())
         }
-        AgentCmd::Attach { name } => send::attach(&cfg, &snapshot(&cfg, reads).await, &name).await,
+        AgentCmd::Attach { name } => send::attach(&cfg, &snapshot_local(&cfg).await, &name).await,
         AgentCmd::Send {
             name,
             text,
@@ -1631,7 +1637,7 @@ async fn agent(a: AgentCmd, cfg: Config, project: Option<String>, reads: &Reads)
             Ok(())
         }
         AgentCmd::Diff { name } => send::diff(&cfg, &name).await,
-        AgentCmd::Stop { name } => send::stop(&cfg, &snapshot(&cfg, reads).await, &name).await,
+        AgentCmd::Stop { name } => send::stop(&cfg, &snapshot_local(&cfg).await, &name).await,
     }
 }
 

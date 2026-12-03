@@ -122,6 +122,15 @@ check "worktree list" f worktree list
 check "  lists s1" out_has "s1"
 check "review list" f review list
 
+echo "3b. writes act on a fresh in-process snapshot, never the server's last tick"
+start_agent s2   # started after the last tick the server served
+before=$(served)
+check "agent stop right after start" f agent stop s2
+after=$(served)
+check "  served_requests unchanged ($before + 1 = $after)" [ "$after" = "$((before + 1))" ]
+sleep 1
+check "  the agent is gone" [ -z "$(agent_pid s2)" ]
+
 echo "4. --server with a wrong address is an error, not a fallback"
 nocheck "agent list --server unreachable" f --server http://127.0.0.1:1 agent list
 check "  says not reachable" out_has "not reachable"
