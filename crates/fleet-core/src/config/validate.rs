@@ -255,7 +255,15 @@ const TOP: &[&str] = &[
     "keys",
     "projects",
     "machines",
+    "server",
     "agent_args",
+];
+const SERVER: &[&str] = &[
+    "enabled",
+    "auto_start",
+    "exit_unattached_secs",
+    "unattached_refresh_secs",
+    "listen",
 ];
 const DEFAULTS: &[&str] = &[
     "agent",
@@ -335,6 +343,7 @@ pub fn unknown_keys(v: &Value) -> Vec<String> {
     };
     obj(v, "", TOP, &mut out);
     obj(&v["defaults"], "defaults.", DEFAULTS, &mut out);
+    obj(&v["server"], "server.", SERVER, &mut out);
     if let Value::Object(agents) = &v["agents"] {
         for (n, a) in agents {
             obj(a, &format!("agents.{n}."), AGENT, &mut out);

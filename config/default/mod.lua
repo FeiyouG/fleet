@@ -8,6 +8,7 @@ return {
   agents   = require("agents"),
   tasks    = require("tasks"),
   machines = require("machines"),
+  server   = require("server"),
   keys     = require("keys"),
   projects = {},                    -- your init.lua lists them (fleet project add appends)
 }

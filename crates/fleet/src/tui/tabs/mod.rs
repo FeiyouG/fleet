@@ -980,6 +980,9 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
             spans.push(Span::styled(format!(" {label}"), dim()));
         }
         spans.push(Span::styled(" · / filter · ? help", dim()));
+        if let Some(w) = app.server.footer_word() {
+            spans.push(Span::styled(format!(" · {w}"), dim()));
+        }
         if !st.filter.is_empty() {
             spans.push(Span::styled(
                 format!("   filter: {}", st.filter),

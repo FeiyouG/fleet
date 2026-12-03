@@ -11,6 +11,7 @@ pub mod model;
 pub mod procs;
 pub mod registry;
 pub mod reviews;
+pub mod server;
 pub mod slug;
 pub mod snapshot;
 pub mod status;

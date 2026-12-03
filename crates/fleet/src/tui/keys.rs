@@ -85,6 +85,8 @@ pub enum Action {
     MachineIdle,
     MachineStopStart,
     MachineDelete,
+    /// Leave the TUI and keep the fleet server running (tmux: prefix d).
+    Detach,
     /// A task from config (`tasks.<name>`), started on the selected row.
     Task(String),
 }
@@ -200,6 +202,7 @@ impl Action {
         Action::MachineIdle,
         Action::MachineStopStart,
         Action::MachineDelete,
+        Action::Detach,
     ];
 
     /// `(config name, label, scope)`. No default chord: the shipped config carries them.
@@ -286,6 +289,7 @@ impl Action {
             Action::MachineIdle => ("machine.idle", "idle pause: 10m → 30m → off", Machine),
             Action::MachineStopStart => ("machine.stop", "stop / start", Machine),
             Action::MachineDelete => ("machine.delete", "delete machine (confirm)", Machine),
+            Action::Detach => ("detach", "detach: quit, keep the fleet server", Any),
             Action::Task(_) => ("task", "task", Any),
         }
     }

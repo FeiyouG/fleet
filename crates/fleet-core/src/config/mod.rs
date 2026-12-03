@@ -36,6 +36,9 @@ pub struct Config {
     /// Machine profiles by the user's name for them (`laptop`, `ibx`).
     #[serde(default)]
     pub machines: BTreeMap<String, MachineDef>,
+    /// The fleet server (see `config/default/server/mod.lua`).
+    #[serde(default)]
+    pub server: ServerConfig,
     /// action -> key (see `config/default/keys/mod.lua`).
     pub keys: BTreeMap<String, String>,
     #[serde(default, deserialize_with = "lua_project_list")]
@@ -71,6 +74,35 @@ pub struct Defaults {
     /// {branch} {base} {agent} {review_id} {review_url} {review_title} {source_branch}
     /// {target_branch}`.
     pub system: String,
+}
+
+/// The fleet server: one background process per machine that runs the snapshot loop and
+/// serves it over HTTP. Lifecycle copies tmux (see `config/default/server/mod.lua`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ServerConfig {
+    /// Read from a running server (false = every fleet process snapshots by itself).
+    pub enabled: bool,
+    /// The TUI forks a server when none runs.
+    pub auto_start: bool,
+    /// A TUI-forked server exits this long after its last attached client leaves.
+    pub exit_unattached_secs: u64,
+    /// Snapshot interval while nobody is attached (the forge keeps its `review_ttl_secs` cache).
+    pub unattached_refresh_secs: u64,
+    /// `host:port` to listen on. Loopback by default.
+    pub listen: String,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            auto_start: true,
+            exit_unattached_secs: 10,
+            unattached_refresh_secs: 30,
+            listen: "127.0.0.1:7788".into(),
+        }
+    }
 }
 
 /// `defaults` as a project may override it: every field optional.
@@ -1040,7 +1072,7 @@ mod tests {
             }"#;
         let c = Config::from_lua(src, "test.lua").unwrap();
         assert_eq!(c.defaults.mode, "build");
-        assert_eq!(c.defaults.refresh_secs, 2); // shipped
+        assert_eq!(c.defaults.refresh_secs, 5); // shipped
         assert_eq!(c.projects[0].repo, home().join("x"));
         assert_eq!(c.projects[1].worktrees, Some(home().join("wt")));
         assert_eq!(c.projects[1].base, "develop");
