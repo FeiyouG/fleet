@@ -6,6 +6,8 @@
 //! GET  /v1/events   -> text/event-stream: `event: snapshot` per tick, `: ping` every 15 s.
 //!                      Holding it open = attached.
 //! POST /v1/persist  -> 204: turn exit-unattached off (what detach does)
+//! POST /v1/refresh  -> 202: body {"reviews": bool, "machines": bool} (both optional): drop
+//!                      those caches and tick now; the result arrives as the next event
 //! ```
 
 use super::{Event, State};
@@ -16,7 +18,9 @@ use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use bytes::Bytes;
 use futures::Stream;
+use serde::{Deserialize, Serialize};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
@@ -29,6 +33,7 @@ pub fn router(state: Arc<State>) -> Router {
         .route("/v1/fleet", get(fleet))
         .route("/v1/events", get(events))
         .route("/v1/persist", post(persist))
+        .route("/v1/refresh", post(refresh))
         .layer(middleware::from_fn_with_state(state.clone(), auth))
         .with_state(state)
 }
@@ -123,4 +128,32 @@ async fn persist(AxState(st): AxState<Arc<State>>) -> StatusCode {
     st.persist.store(true, Ordering::Relaxed);
     tracing::info!("persist: exit-unattached off");
     StatusCode::NO_CONTENT
+}
+
+/// `POST /v1/refresh`: which caches to drop before the tick it triggers.
+#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Refresh {
+    /// Ask the forge again (the TUI's `R`).
+    pub reviews: bool,
+    /// List the machines again (after a machine action).
+    pub machines: bool,
+}
+
+/// Answers at once; the caches are refreshed and a tick runs in the background, and clients
+/// see the result as the next `snapshot` event. An empty or unparsable body = no cache.
+async fn refresh(AxState(st): AxState<Arc<State>>, body: Bytes) -> StatusCode {
+    let r: Refresh = serde_json::from_slice(&body).unwrap_or_default();
+    tokio::spawn(async move {
+        let engine = st.engine();
+        if r.machines {
+            engine.refresh_machines().await;
+        }
+        if r.reviews {
+            // Awaits the forge, so the tick below already carries the new list.
+            engine.refresh_reviews().await;
+        }
+        st.wake.notify_one();
+    });
+    StatusCode::ACCEPTED
 }

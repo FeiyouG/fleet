@@ -9,7 +9,7 @@ use crossterm::{execute, terminal};
 use fleet_core::agents::{Choices, SendMsg, CHOICES_TTL};
 use fleet_core::cmd;
 use fleet_core::model::Fleet;
-use fleet_core::server::{self, client as server_client};
+use fleet_core::server::{self, api::Refresh as ServerRefresh, client as server_client};
 use fleet_core::{tmux, Config, Engine};
 use futures::StreamExt;
 use ratatui::prelude::*;
@@ -327,6 +327,32 @@ async fn feed(engine: Arc<Engine>, cfg: Config, opt: ServerOpt, tx: mpsc::Unboun
     }
 }
 
+/// Ask for a new snapshot after `r`, `R` or an action. Attached: the server drops the named
+/// caches and ticks, and the result arrives with the next `snapshot` event (returns true).
+/// Otherwise refresh this process's Engine and snapshot here (returns false). Snapshotting
+/// with the TUI's own Engine while attached would show its cold caches (no reviews, no
+/// merged lookups) until the server's next tick overwrote them.
+async fn refresh_now(
+    link: &ServerLink,
+    engine: &Engine,
+    tx: &mpsc::UnboundedSender<Msg>,
+    r: ServerRefresh,
+) -> bool {
+    if let ServerLink::Attached(c) = link {
+        if c.refresh(r).await.is_ok() {
+            return true;
+        }
+    }
+    if r.machines {
+        engine.refresh_machines().await;
+    }
+    if r.reviews {
+        engine.refresh_reviews().await;
+    }
+    let _ = tx.send(Msg::Snapshot(engine.snapshot(false).await));
+    false
+}
+
 type Term = Terminal<CrosstermBackend<std::io::Stdout>>;
 
 fn enter() -> Result<Term> {
@@ -399,11 +425,9 @@ impl App {
     }
 
     pub fn request_refresh(&self) {
-        let engine = self.engine.clone();
-        let tx = self.tx.clone();
+        let (link, engine, tx) = (self.server.clone(), self.engine.clone(), self.tx.clone());
         tokio::spawn(async move {
-            let f = engine.snapshot(false).await;
-            let _ = tx.send(Msg::Snapshot(f));
+            refresh_now(&link, &engine, &tx, ServerRefresh::default()).await;
         });
     }
 
@@ -411,8 +435,7 @@ impl App {
     where
         F: std::future::Future<Output = Result<String>> + Send + 'static,
     {
-        let tx = self.tx.clone();
-        let engine = self.engine.clone();
+        let (link, engine, tx) = (self.server.clone(), self.engine.clone(), self.tx.clone());
         tokio::spawn(async move {
             let _ = tx.send(Msg::Status(format!("{label}…"), false));
             match fut.await {
@@ -423,8 +446,12 @@ impl App {
                     let _ = tx.send(Msg::Status(format!("{label}: {e:#}"), true));
                 }
             }
-            let f = engine.snapshot(false).await;
-            let _ = tx.send(Msg::Snapshot(f));
+            // The action may have changed a machine too; ask for both the list and a tick.
+            let r = ServerRefresh {
+                machines: true,
+                reviews: false,
+            };
+            refresh_now(&link, &engine, &tx, r).await;
         });
     }
 
@@ -486,10 +513,20 @@ impl App {
             Help => self.popup = Some(Popup::help(self)),
             Refresh => self.request_refresh(),
             RefreshReviews => {
-                let engine = self.engine.clone();
-                self.spawn("refresh reviews", async move {
-                    engine.refresh_reviews().await;
-                    Ok("reviews refreshed".into())
+                let (link, engine, tx) =
+                    (self.server.clone(), self.engine.clone(), self.tx.clone());
+                self.set_status("refreshing reviews…".into(), false);
+                tokio::spawn(async move {
+                    let r = ServerRefresh {
+                        reviews: true,
+                        machines: false,
+                    };
+                    let done = if refresh_now(&link, &engine, &tx, r).await {
+                        "reviews: the fleet server is asking the forge"
+                    } else {
+                        "reviews refreshed"
+                    };
+                    let _ = tx.send(Msg::Status(done.into(), false));
                 });
             }
             Filter => self.popup = Some(Popup::filter(st.filter.clone())),
@@ -800,19 +837,17 @@ impl App {
             }
             CloseRemote(slug) => {
                 let cfg = self.cfg.clone();
-                let engine = self.engine.clone();
+                // `spawn` refreshes the machine list afterwards.
                 self.spawn("close", async move {
                     let t = cmd::remote_task::find(&slug)?
                         .ok_or_else(|| anyhow::anyhow!("{slug} is not an open remote task"))?;
                     let r = cmd::remote_task::reach(&cfg, t)?;
                     cmd::remote_task::close(&r, false, &cmd::quiet()).await?;
-                    engine.refresh_machines().await;
                     Ok(format!("closed {slug}"))
                 });
             }
             DeleteMachine(name) => {
                 let cfg = self.cfg.clone();
-                let engine = self.engine.clone();
                 self.spawn("delete", async move {
                     let (_, ad, r) = cmd::machine::find(&cfg, &name).await?;
                     ad.destroy(&r.id).await?;
@@ -823,7 +858,6 @@ impl App {
                             }
                         }
                     }
-                    engine.refresh_machines().await;
                     Ok(format!("deleted {name}"))
                 });
             }
@@ -838,7 +872,9 @@ impl App {
             Close(plan) => {
                 let engine = self.engine.clone();
                 self.spawn("close", async move {
-                    let fresh = engine.snapshot(false).await;
+                    // A write: re-plan on an in-process snapshot that waited for the forge,
+                    // not on whatever this Engine has cached (cold while a server feeds us).
+                    let fresh = engine.snapshot(true).await;
                     let opts = cmd::close::CloseOpts { force: plan.force };
                     let rep = cmd::close::apply_real(&plan, &fresh, &opts, &cmd::quiet()).await?;
                     if !rep.ok() {
@@ -850,7 +886,9 @@ impl App {
             ApplyGc(plan) => {
                 let (engine, cfg) = (self.engine.clone(), self.cfg.clone());
                 self.spawn("gc", async move {
-                    let fresh = engine.snapshot(false).await;
+                    // Wait for reviews and merged lookups: without them every merged verdict
+                    // reads as "in use" and each item is skipped as changed since the dry run.
+                    let fresh = engine.snapshot(true).await;
                     let res = cmd::gc::apply(&plan, &fresh, &cfg, &cmd::quiet()).await;
                     let failed: Vec<_> = res.iter().filter(|r| !r.ok()).collect();
                     if !failed.is_empty() {
@@ -1150,7 +1188,6 @@ impl App {
         };
         let name = m.row.name.clone();
         let cfg = self.cfg.clone();
-        let engine = self.engine.clone();
         match a {
             Action::MachineShell => {
                 let local = m.row.provider == "local";
@@ -1219,7 +1256,6 @@ impl App {
                         }
                         _ => String::new(),
                     };
-                    engine.refresh_machines().await;
                     Ok(msg)
                 });
             }

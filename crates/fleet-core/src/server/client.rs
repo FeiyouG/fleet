@@ -206,6 +206,19 @@ impl Client {
         Ok(())
     }
 
+    /// `POST /v1/refresh`: the server drops the named caches and ticks now. The new snapshot
+    /// arrives as the next `snapshot` event.
+    pub async fn refresh(&self, r: super::api::Refresh) -> Result<()> {
+        self.http
+            .post(format!("{}/v1/refresh", self.base))
+            .bearer_auth(&self.token)
+            .json(&r)
+            .send()
+            .await?
+            .error_for_status()?;
+        Ok(())
+    }
+
     /// Subscribe to `/v1/events`. The stream ends when the server goes away.
     pub async fn events(&self) -> Result<impl Stream<Item = Event>> {
         let resp = http(None)

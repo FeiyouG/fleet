@@ -10,12 +10,18 @@ use std::time::Duration;
 use tokio::time::timeout;
 
 fn test_config() -> Config {
+    config_ticking_every(1)
+}
+
+fn config_ticking_every(secs: u64) -> Config {
     Config::from_lua(
-        r#"return {
-            defaults = { agent = "opencode", refresh_secs = 1 },
-            agents = { opencode = { harness = "opencode" } },
-            server = { unattached_refresh_secs = 1 },
-        }"#,
+        &format!(
+            r#"return {{
+            defaults = {{ agent = "opencode", refresh_secs = {secs} }},
+            agents = {{ opencode = {{ harness = "opencode" }} }},
+            server = {{ unattached_refresh_secs = {secs} }},
+        }}"#
+        ),
         "test.lua",
     )
     .expect("test config")
@@ -177,4 +183,35 @@ async fn server_lifecycle() {
     assert!(client::connect_strict(Some("http://127.0.0.1:1"))
         .await
         .is_err());
+
+    // 5. POST /v1/refresh: a server that would sleep 30 s ticks at once; 401 without token.
+    discovery::remove();
+    let run = tokio::spawn(server::run(config_ticking_every(30), opts(None)));
+    let d = wait_for_discovery().await;
+    let c = match client::probe(None).await {
+        client::Probe::Ok(c) => c,
+        other => panic!("expected a usable server, got {other:?}"),
+    };
+    let first = timeout(Duration::from_secs(30), c.fleet())
+        .await
+        .unwrap()
+        .unwrap()
+        .taken_at;
+    let r = raw
+        .post(format!("{}/v1/refresh", d.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 401);
+    c.refresh(server::api::Refresh::default()).await.unwrap();
+    let mut ticked = false;
+    for _ in 0..40 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if c.health().await.unwrap().last_snapshot_at != first {
+            ticked = true;
+            break;
+        }
+    }
+    assert!(ticked, "refresh did not trigger a tick within 4 s");
+    run.abort();
 }

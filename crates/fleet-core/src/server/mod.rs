@@ -102,6 +102,11 @@ pub struct State {
 }
 
 impl State {
+    /// The Engine the loop snapshots with.
+    pub fn engine(&self) -> Arc<Engine> {
+        self.engine.clone()
+    }
+
     pub fn health(&self) -> Health {
         let f = self.latest.borrow();
         Health {

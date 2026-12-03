@@ -46,7 +46,29 @@ cat >"$T/stub.rs" <<'RS'
 fn main() { loop { std::thread::sleep(std::time::Duration::from_secs(60)); } }
 RS
 rustc -O -o "$T/bin/opencode" "$T/stub.rs" 2>/dev/null
-printf '#!/bin/sh\necho "[]"\n' >"$T/bin/gh"
+# gh: `api graphql` only. Open PRs: one, numbered by $T/prnum (none while it is empty).
+# Merged lookups (`-F branch=feat/X`): merged when X is listed in $T/merged.txt with its head.
+# Every call logs its caller's command line to $T/gh.log.
+: >"$T/prnum"; : >"$T/merged.txt"; : >"$T/gh.log"
+cat >"$T/bin/gh" <<SH
+#!/bin/sh
+echo "\$(ps -o command= -p \$PPID)" >>"$T/gh.log"
+b=\$(printf '%s\n' "\$@" | sed -n 's/^branch=feat\///p')
+if [ -n "\$b" ]; then
+  sha=\$(awk -v n="\$b" '\$1==n{print \$2}' "$T/merged.txt")
+  if [ -n "\$sha" ]; then
+    echo '{"data":{"repository":{"pullRequests":{"nodes":[{"number":70,"title":"m-'\$b'","headRefName":"feat/'\$b'","baseRefName":"main","state":"MERGED","headRefOid":"'\$sha'","url":"http://x/70"}]}}}}'
+  else
+    echo '{"data":{"repository":{"pullRequests":{"nodes":[]}}}}'
+  fi
+  exit 0
+fi
+n=\$(cat "$T/prnum")
+if [ -z "\$n" ]; then nodes=''; else
+  nodes='{"number":'\$n',"title":"pr'\$n'","headRefName":"b'\$n'","baseRefName":"main","state":"OPEN","url":"http://x/'\$n'"}'
+fi
+echo '{"data":{"repository":{"pullRequests":{"pageInfo":{"hasNextPage":false},"nodes":['\$nodes']}}}}'
+SH
 chmod +x "$T/bin/gh"
 export PATH=$T/bin:$PATH
 
@@ -182,6 +204,36 @@ check "server status" f server status
 check "  kept by detach, persistent" out_has "kept by detach"
 check "server kill" f server kill
 t kill-session -t tui2
+
+echo "9. attached TUI: R refreshes on the server, gc applies merged worktrees"
+merged_wt() {   # a branch worktree whose PR the stub forge reports merged
+  git -C "$REPO" worktree add -q -b "feat/$1" "$WT/$1" origin/main
+  git -C "$WT/$1" commit -q --allow-empty -m "$1"
+  echo "$1 $(git -C "$WT/$1" rev-parse HEAD)" >>"$T/merged.txt"
+}
+merged_wt g1; merged_wt g2
+echo 1 >"$T/prnum"
+screen() { t capture-pane -p -t tui3; }
+t new-session -d -s tui3 -x 200 -y 40 "env FLEET_CONFIG_DIR=$FLEET_CONFIG_DIR FLEET_DATA_DIR=$FLEET_DATA_DIR XDG_DATA_HOME=$XDG_DATA_HOME PATH=$PATH TMUX_TMPDIR=$TMUX_TMPDIR $FLEET; sleep 60"
+for _ in $(seq 1 50); do [ -f "$FLEET_DATA_DIR/server.json" ] && break; sleep 0.2; done
+sleep 5
+t send-keys -t tui3 4; sleep 1
+check "reviews tab shows pr1" eval 'screen | grep -q pr1'
+echo 2 >"$T/prnum"; : >"$T/gh.log"
+t send-keys -t tui3 R
+sleep 6   # several server ticks; the server's review cache would keep pr1 for 60 s
+check "  after R it shows pr2" eval 'screen | grep -q pr2'
+nocheck "  and pr1 did not come back" eval 'screen | grep -q pr1'
+check "  only the server asked the forge" eval '[ -s "$T/gh.log" ] && ! grep -v "server start" "$T/gh.log"'
+t send-keys -t tui3 3; sleep 1
+t send-keys -t tui3 Space; sleep 0.5; t send-keys -t tui3 g; sleep 3
+check "gc dry run lists both merged worktrees" eval 'screen | grep -q "close g1" && screen | grep -q "close g2"'
+t send-keys -t tui3 Enter
+for _ in $(seq 1 40); do [ -d "$WT/g1" ] || [ -d "$WT/g2" ] || break; sleep 0.5; done
+nocheck "  gc removed g1 and g2" eval '[ -d "$WT/g1" ] || [ -d "$WT/g2" ]'
+t send-keys -t tui3 q; sleep 1
+t kill-session -t tui3
+sleep 3   # the forked server follows exit_unattached_secs = 1
 
 f agent stop s1 || true
 check "the scratch tmux server is the only one touched (keep session alive)" t has-session -t =keep
