@@ -86,7 +86,8 @@ what ships.
 
 ## 4. Docs and archive
 
-- [ ] 4.1 README: the model in one minute, addresses, the grammar and old-command table,
+- [x] 4.1 README: the model in one minute, addresses, the grammar and old-command table,
   migration and downgrade (`fleet.db.bak-0.3`, and what a downgrade leaves behind); release
   notes for the number keys.
-- [ ] 4.2 `openspec validate --all --strict`; archive this change.
+- [ ] 4.2 `openspec validate --all --strict`; archive this change. (Validation passes; the
+  archive happens once the PR merges.)

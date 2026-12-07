@@ -1,26 +1,48 @@
 # fleet
 
 A terminal UI (and a macOS app, see [Desktop app](#desktop-app)) that tracks and launches your
-local coding agents across tmux, git worktrees and code reviews. Built for one workflow: many `opencode`
-sessions in tmux, one worktree each, GitLab merge requests, Plannotator plan
-reviews in the browser.
+coding agents across machines, git worktrees and code reviews. Built for one workflow: several
+agents per task, each in its own checkout, GitLab/GitHub merge requests, Plannotator plan reviews.
 
 ```
- fleet [1 Agents] 2 Machines  3 Worktrees  4 Reviews   project: all  machine: all ▸ 25 agents · 7 need you · 4 working · 14 idle
- AGENT              STATE         TITLE                         TASK              WHERE                          WORKTREE                REVIEW
-▸▾ monid-services                 18 agents · 5 need you · 3 working
-   ↳ opencode build ◆ WAIT:plan   Admin users paging            admin-users       󰌢 laptop › admin-users ○       admin-users ↕5/4 *      !537 open – 👍0 💬5 ✘3
-   ↳ opencode plan  ? WAIT:quest… Firecrawl monitor             firecrawl-monitor 󰅟 instabox-firecrawl › f… ○   firecrawl-monitor =     !482 open – 👍1 💬0
-   ↳ opencode build ⏸● WORKING    Signup credit codes           signup-credits    󰅟 instabox-signup › sign… ○   signup-credits = *      !534 open – 👍0 💬15 ✘5
+ fleet [1 Tasks] 2 Agents  3 Machines  4 Reviews   project: all  machine: all ▸ 9 tasks · 3 need you · 4 working
+ TASK                              STATE         TITLE / AGENT                 REVIEW / MODEL       AGENTS / MACHINE
+▸▾ monid-services                                6 tasks · 2 need you · 3 working
+   ▾ admin-users                   ◆ WAIT:plan   Admin users paging            !537 open – 💬5 ✘3   2 agents
+       ↳ build                     ◆ WAIT:plan   opencode                      claude-opus-5-5      󰌢 laptop
+       ↳ tester                    ● WORKING     claude                        sonnet               󰅟 instabox-admin-users
+     signup-credits                ● WORKING     Signup credit codes           !534 open – 💬15     1 agent
 ```
+
 What it answers, without opening anything:
 
 - which agent is **waiting for me** (a plan to approve, a question, a permission prompt), and the Plannotator URL to reopen it — even after the tab was closed;
-- which worktree is **unsynced / dirty**, and which MR it belongs to;
-- which open MR is **approved / failed / has unresolved threads**, and whether I have a local worktree and agent on it;
-- which machine (this laptop or a cloud machine) and tmux session hosts which agent, and how to jump there.
+- what each **task** is doing: its agents, where they run, their models, the terminals next to them;
+- which checkout is **unpushed / dirty**, and which MR it belongs to;
+- which open MR is **approved / failed / has unresolved threads**, and whether a task works on it;
+- which machine (this laptop or a cloud machine) hosts which agent, and how to jump there.
 
-It also starts work: one command creates branch + worktree + tmux session + agent, and one command starts a review agent for a teammate's MR.
+It also starts work: `fleet new "fix the limiter"` creates a branch, a checkout, an agent and a
+terminal; `fleet agent add` puts a second agent (a tester, a reviewer) on the same task, on this
+machine or a cloud one; `fleet new review 512` starts a review of a teammate's MR.
+
+## The model in one minute
+
+- A **task** is a goal with one branch and at most one MR: `fix-limiter`.
+- A task has **workspaces**: one checkout on one machine, each with at most one **agent** and any
+  number of **terminals**. Agents of one task never share a checkout. Every workspace pushes to
+  the task branch; a second workspace on the same machine works on a local branch
+  `<branch>+<workspace>` (a hook refuses to push `+` branches and force pushes).
+- An **agent** is one conversation on one harness (opencode, Claude Code, Codex). Changing its
+  model resumes that conversation on the new model.
+- **Addresses** name things: `fix-limiter` (the task), `fix-limiter/tester` (a workspace and its
+  agent), `fix-limiter/tester/term-1` (a terminal). Where a task has one agent, the task name
+  is enough.
+- **Stop** ends what runs and keeps everything; **close** removes it (after showing the plan).
+  Closing a task's last workspace parks the task (`fleet task reopen` brings it back); closing
+  the task deletes its local branch, never the remote one.
+- A **preset** is a named way to start a task (`start`, `review`, `explain`, yours); the config
+  key is `presets` (`tasks` still works for one release).
 
 ## Install
 
@@ -70,11 +92,12 @@ Then:
 ```bash
 fleet config --check   # validates it: fatal problems stop fleet, warnings are listed
 fleet setup            # installs the hook/plugin for each agent you defined (permission prompts)
-fleet                  # the TUI; Space opens the menu for the selected row, Space t the tasks
+fleet                  # the TUI; Space opens the menu for the selected row, Space t the presets
+fleet new "fix the flaky login test"   # or start a task from the shell
 ```
 
 `fleet config --init` writes this file for you with the current repo as the first project.
-Everything else — tasks, keys, prompts, modes — has a shipped default you can see with
+Everything else — presets, keys, prompts, modes — has a shipped default you can see with
 `fleet config --default` and override piece by piece (next section).
 
 ## The server
@@ -115,12 +138,13 @@ the same binary). After you rebuild or upgrade fleet, commands print `the server
 build of fleet …; run: fleet server kill` and snapshot by themselves until you do.
 
 **API.** The server serves the snapshot as lists, one per kind of thing, each row once and
-pointing at the others by `key` (`agent:local:4242`, `wt:local:/path`, `github:owner/repo!12`):
+pointing at the others by `key` (`task:t_8f3k2m1q`, `ws:w_…`, `agent:a_…`, `term:x_…`,
+`wt:local:/path`, `github:owner/repo!12`). Ids never change, so a rename keeps every key:
 
 | route | what |
 |---|---|
 | `GET /v1/meta` | when the snapshot was taken, collector warnings |
-| `GET /v1/agents`, `/v1/panes`, `/v1/worktrees`, `/v1/reviews`, `/v1/machines`, `/v1/tasks` | `{"items": [...]}`, each with an ETag (`If-None-Match` → `304`) |
+| `GET /v1/tasks`, `/v1/workspaces`, `/v1/terminals`, `/v1/agents`, `/v1/panes`, `/v1/worktrees`, `/v1/reviews`, `/v1/machines` | `{"items": [...]}`, each with an ETag (`If-None-Match` → `304`) |
 | `GET /v1/reviews/{key}` | one MR/PR in detail: description, CI jobs, threads with comments (the PR conversation too), changed files with diffs (up to 500 files and threads, each diff cut at 2,000 lines), fetched with your `glab`/`gh` login and kept for `review_ttl_secs` (at most `server.review_detail_cache`, 50) |
 | `GET /v1/events` | Server-Sent Events: `changed` after each snapshot, naming the lists that changed |
 | `GET /v1/health`, `POST /v1/refresh`, `POST /v1/persist` | status, snapshot now, keep running after the last client |
@@ -133,7 +157,7 @@ Every request carries a bearer token from `~/.local/share/fleet/server.token` (m
 `fleet server token` prints the path). `~/.local/share/fleet/server.json` says where the server
 listens; `server.log` is its log. Without a server (none running and `server.auto_start = false`,
 `server.enabled = false`, or `FLEET_NO_SERVER=1`) every command snapshots by itself exactly as
-before. Writes (`agent start`, `send`, `stop`, `attach`, `review start`, `close`, `gc`) always run
+before. Writes (`new`, `agent add`, `send`, `stop`, `restart`, `model`, `close`, `task gc`) always run
 in the client process on a fresh snapshot of their own, and show up in the next snapshot.
 
 **Remote.** The server binds loopback. To read a server on another machine, tunnel to it and
@@ -158,17 +182,23 @@ server = {
 `apps/desktop` is fleet in a window (macOS first; Tauri 2 + React, so Windows, Linux and a
 browser can follow). It shows what the TUI shows and does what the TUI does:
 
-- the same four views (Agents, Machines, Worktrees, Reviews; `⌘1`…`⌘4`), organised the same way
+- the same four views (Tasks, Agents, Machines, Reviews; `⌘1`…`⌘4`), organised the same way
   as the TUI (group, sort, status filter, pinned projects; see [Organising views](#organising-views));
-- a task's **plan**, live: the agent's Plannotator page inside the app, so you read, annotate and
-  approve it there;
-- its **MR/PR**, drawn by the app: description, CI jobs, threads with comments, diffs. It comes
+- a task's **Overview**: its goal and context, each workspace with its agent's state, model and
+  the last line on its screen, the branch and whether it is pushed; **Plan** per agent (the live
+  Plannotator page, to read, annotate and approve); **Agents** (each agent's terminal, with a
+  terminal split next to it); **Terminals**; **Changes** (what each workspace changed); **Review**;
+- the **MR/PR**, drawn by the app: description, CI jobs, threads with comments, diffs. It comes
   from the server through the `glab`/`gh` login fleet already uses, so there is nothing to log in to;
-- a **terminal** attached to the agent's tmux pane (closing it only detaches), or a shell in the
-  worktree;
-- the actions: new task, message the agent, stop, rename, close (shows what goes and refuses to
-  lose work), gc, push, pull, review agents, machine pause/resume/…, and `⌘K` for all of them;
-- a notification when an agent starts waiting on you or a task turns failed or ready.
+- terminals attached by address, each view through its own viewer, so two views of one task
+  never fight over its size; closing a view only detaches;
+- the actions: `⌘N` new task, `⇧⌘A` add an agent, `⌘T` new terminal, `⌘M` change the model,
+  `⌘W` close the view (what runs keeps running), `⌘⌫` close a terminal, message, stop, restart,
+  rename, edit the context, push, pull, close (shows the plan and refuses to lose work), open in
+  your editor, machine pause/resume/…, and `⌘K` for all of them. A paused sandbox wakes only
+  when you click to view it;
+- a notification naming the agent (`fix-limiter/tester`) when it starts waiting on you or
+  crashes, and when a task turns failed or ready.
 
 It follows the macOS appearance (light or dark). Drag the window by its header; `⌘+`, `⌘−` and
 `⌘0` scale everything and the size is remembered. Review-bot comments render as on the forge
@@ -209,9 +239,10 @@ Lua 5.4, sandboxed: `string`, `table`, `math`, `os.getenv`, plus `require("name"
 next to the calling file). Each section can be its own folder with a `mod.lua`, and a prompt
 lives beside the Lua that reads it — no `[[ … ]]` long strings.
 
-Three layers: a **harness** is an adapter in code (`opencode`, `claude`, `codex`); an **agent**
-is your named configuration of a harness (`agents.<name>`); a **task** is a preset for starting
-an agent (`tasks.<name>`). Every section can be overridden per project.
+Three layers: a **harness** is an adapter in code (`opencode`, `claude`, `codex`); an **agent
+profile** is your named configuration of a harness (`agents.<name>`); a **preset** is a way to
+start a task (`presets.<name>`; `tasks.<name>` still works for one release). Every section can be
+overridden per project.
 
 ```lua
 -- ~/.config/fleet/init.lua
@@ -223,7 +254,7 @@ return {
     -- fast = { harness = "opencode", model = "anthropic/claude-sonnet-4-5" },
     -- per agent: harness, enabled, bin, args, model, skills = { "/abs/SKILL.md" }, system = "…"
   },
-  tasks = require("tasks"),                                     -- ~/.config/fleet/tasks/mod.lua, see below
+  presets = require("presets"),                                 -- ~/.config/fleet/presets/mod.lua, see below
   projects = {
     { name = "monid-services",
       repo = home .. "/Projects/monid/monid-services",
@@ -233,7 +264,7 @@ return {
       -- any section, for this project only:
       -- defaults = { agent = "claude", mode = "build" },
       -- agents = { opencode = { model = "anthropic/claude-sonnet-4-5" } },
-      -- tasks = { review = { skills = { … } }, release = { key = "R", skills = { … } } },
+      -- presets = { review = { skills = { … } }, release = { key = "R", skills = { … } } },
       -- keys = { ["tab.reviews"] = "5" },
     },
   },
@@ -242,7 +273,7 @@ return {
 ```
 
 ```lua
--- ~/.config/fleet/tasks/mod.lua
+-- ~/.config/fleet/presets/mod.lua
 local skills = os.getenv("HOME") .. "/.config/opencode/skills"
 return {
   start  = { skills = { skills .. "/implement-change/SKILL.md" } },
@@ -254,34 +285,40 @@ return {
 
 Discovery lists every worktree git knows for a project's repo wherever it lives; `worktrees`
 only decides where new ones go. A project without `reviews` has no Reviews section and
-review tasks are greyed out for it.
+review presets are greyed out for it.
 
-### Tasks
+### Presets
 
-A task is what `Space t <key>` in the TUI and `fleet task <name>` on the CLI start. Fields:
-`key` (the key after `Space t`), `on` (`project` → a new worktree from `base`; `review` → the
-selected MR/PR head, detached), `agent`, `mode`, `model`, `skills` (absolute `SKILL.md` paths),
-`instructions` (text after fleet's system text; keep it in a `.md` and `read()` it), `prompt`
-(preset, editable in the popup), `label`. Three ship: `start` (`s`), `review` (`r`, plan mode,
-with review instructions), `explain` (`e`, plan mode: explain a part of the codebase to a
-newcomer with diagrams and `file:line` excerpts).
+A preset is what `Space t <key>` in the TUI and `fleet new <preset>` on the CLI start. Fields:
+`key` (the key after `Space t`), `on` (`project` → a new branch from `base`; `review` → the
+selected MR/PR head, detached), `agent`, `mode`, `model`, `machine`, `skills` (absolute
+`SKILL.md` paths), `instructions` (text after fleet's system text; keep it in a `.md` and
+`read()` it), `prompt` (preset, editable in the popup), `label`. Three ship: `start` (`s`, the
+default: `defaults.preset`), `review` (`r`, plan mode, with review instructions), `explain` (`e`,
+plan mode: explain a part of the codebase to a newcomer with diagrams and `file:line`
+excerpts). `edit`, `rename`, `reopen`, `gc` and `adopt` are reserved names.
 
-Resolution for every field: CLI flag / popup edit → project task → global task → project
+Resolution for every field: CLI flag / popup edit → project preset → global preset → project
 agent → global agent → project defaults → global defaults (your file over the shipped one at
-each level). Skills accumulate (agent + task); everything else: first one wins.
+each level). Skills accumulate (agent + preset); everything else: first one wins. With no
+`defaults.agent`, fleet uses the first harness it finds installed.
 
 What the agent receives: fleet's system text (`defaults.system`, placeholders `{slug} {repo}
 {branch} {base} {agent} {review_id} {review_url} {review_title} {source_branch}
-{target_branch}`), the rename line for a `wip-*` slug, the review line for review tasks,
-`Skills to read and follow first: …`, the agent's `system`, the task's `instructions`, then the
-prompt. Claude Code gets the system part through `--append-system-prompt`; opencode and
-Codex get it prepended to the first message. A skill outside the harness's own skill folders
-is symlinked into them so the agent can load it by name.
+{target_branch}`), the rename line for a `wip-*` name (`fleet task rename wip-xxxx <name>`), the
+review line for reviews, `Skills to read and follow first: …`, the agent's `system`, the preset's
+`instructions`, then the prompt. Then the **brief** (`defaults.brief`, `defaults.brief_review`):
+the goal and context, who this agent is and on which machine, its local branch, how push and pull
+work, and its coworkers on the task, so agents know about each other. Coworkers get a note when
+an agent joins, leaves or pushes. Claude Code gets the system part through
+`--append-system-prompt`; opencode and Codex get it prepended to the first message. A skill
+outside the harness's own skill folders is symlinked into them so the agent can load it by name.
+`defaults.terminal` (was `left_pane`) is typed into `term-1` of every new workspace.
 
 ### Machines (laptop and cloud)
 
 A **machine profile** says where a task runs: `machines.<name> = { provider = …, … }`, picked
-like agents (`--machine` → project task → task → project defaults → `defaults.machine`). Two
+like agents (`--machine` → project preset → preset → project defaults → `defaults.machine`). Two
 providers are built in: `local` (this computer; the shipped `laptop` profile and default) and
 `instabox` ([InstaBox](https://instabox.sh) cloud machines, over its HTTP API — no CLI needed).
 
@@ -292,18 +329,21 @@ machines = {
     api_key = "instabox",                  -- the API key is credentials.instabox (else $INSTABOX_API_KEY)
     snapshot = "fleet-monid-services",     -- or template = "agent-browser"
     size = { vcpus = 4, mem_mib = 8192 },
-    per_task = true,                       -- one machine per agent (default); false = shared
+    per_task = true,                       -- one machine per task, shared by its workspaces (default); false = shared
     idle_min = 30, max_run_min = -1,       -- paid plans only; leave out on the free plan
     credentials = { "gitlab", "opencode" }, -- pushed by fleet, see Credentials below
   },
 },
-tasks = { review = { machine = "instabox" } },
+presets = { review = { machine = "instabox" } },
 ```
 
-On a cloud machine, a start creates (or reuses) the machine, installs tmux if missing, sets
-git credentials to read `GITLAB_TOKEN` / `GITHUB_TOKEN`, clones the project over HTTPS into
-`workdir` (default `/data/home/src`), then makes the same worktree, tmux layout and agent as
-on the laptop. tmux is required on every machine. Agent names are unique across all machines.
+On a cloud machine, a new workspace creates (or reuses) the machine, installs tmux if missing,
+sets git credentials to read `GITLAB_TOKEN` / `GITHUB_TOKEN`, clones the project over HTTPS into
+`workdir` (default `/data/home/src`), then makes the same checkout, host session and agent as on
+the laptop. With `per_task`, a task gets one sandbox, tagged with the task's id and found by it:
+all its workspaces on that profile share it (a rename keeps it; its name is fixed when it is
+created), and it is deleted with the task's last workspace there. tmux is required on every
+machine. Task names are unique across all machines.
 InstaBox pauses an idle machine itself (memory kept, so tmux and the agent survive); attaching
 or `fleet machine shell` wakes it. Fleet never pauses or stops a machine on its own.
 
@@ -368,9 +408,11 @@ comes from `INSTABOX_API_KEY` in your shell (`api_key_env`), never from the conf
 idle M 10m|off | max-run M 4h|off | shell M [--print] [-- CMD…] | doctor M | url M PORT`.
 Attach uses the system `ssh` (or `mosh`) with a short-lived certificate fleet requests for its
 own key in `~/.local/share/fleet/instabox/`, and checks the gateway's host CA strictly.
-Re-reviews, `fleet agent attach|send|stop|diff|rename` and `fleet close` work on cloud tasks
-too. Each machine publishes its agents' state into its InstaBox metadata, so the TUI shows remote
-agents without waking a paused machine (their state is shown frozen, `⏸`).
+Every verb works on cloud workspaces too. Each machine publishes the state of its workspaces
+(agent activity, the last screen line, which terminals run, a rename asked inside it) into its
+InstaBox metadata, so the TUI and the app show them without running anything on the machine or
+waking a paused one (their state is shown frozen, `⏸`). `fleet task rename` run by an agent inside
+a sandbox is applied by the laptop's server.
 
 `fleet machine snapshot PROFILE` builds the profile's snapshot (tmux, fleet, the repo clone,
 the agent config, `setup` commands); it never contains pushed credentials.
@@ -401,85 +443,132 @@ passed through). Cached 5 minutes.
 
 ```
 fleet [--project NAME] [--server URL]  the TUI (default scope: the project containing the cwd, else all); `fleet attach` / `fleet a` = the same
+fleet new [PRESET] [PROMPT…] [-p PRESET] [-m TEXT|-f FILE] [--name N] [--context TEXT] [--agent A] [--model M] [--mode M] [--machine P] [--base B] [--skill PATH…|--no-skills] [--no-attach]
+fleet new review ID|URL                 a review task on that MR/PR (re-review when it exists)
+fleet ls [TASK] [--agents|--workspaces|--host] [-j] · fleet show ADDRESS
+fleet attach ADDRESS [--print]          view an agent or a terminal
+fleet send ADDRESS TEXT [--mode M] [--model M]           (for that message only)
+fleet model ADDRESS MODEL | --list      change the model: the agent resumes its conversation on it
+fleet stop ADDRESS · fleet restart ADDRESS [--mode M]    end what runs, keep everything · start it again
+fleet close ADDRESS [--force] [--yes] [--json]           remove a terminal, a workspace or a task (plan first)
+fleet diff ADDRESS · fleet pull ADDRESS [--from ADDRESS] · fleet push ADDRESS
+fleet agent add TASK [--name N] [--agent A] [--model M] [--mode M] [--machine P] [--prompt TEXT]
+fleet term add ADDRESS [--mine] [--machine P] [--name N] [--cmd CMD]
+fleet task edit TASK [--title T] [--context C] | rename OLD NEW | reopen TASK [--mine] | gc [--yes] | adopt PATH
+fleet review list [--source S]
 fleet server start [--foreground] [--bind HOST:PORT] | kill | status [--json] | token
-fleet status [--short|--json]          one-shot snapshot (tmux status bar / scripts), from the server when one runs
-fleet task NAME [SLUG|REVIEW-ID] [-m TEXT|-f FILE] [--repo P] [--agent A] [--mode M] [--model ID] [--skill PATH…|--no-skills]
-fleet agent start [NAME] [-m TEXT|-f FILE] [--repo P] [--task T] [--agent A] [--mode plan|build|yolo] [--model ID] [--skill PATH…] [--left-pane CMD|--no-left-pane]
-fleet agent send NAME TEXT [--mode MODE] [--model MODEL]
-fleet agent list | choices [--repo P] [--agent A] | attach NAME | rename OLD NEW | stop NAME
-fleet review list [--source S] | review start ID|URL [--task T] [--agent A] [--skill PATH…]   (re-review when it already exists)
-fleet worktree list | worktree gc [--yes]                   (dry run first)
-fleet worktree close TARGET [--force] [--yes] [--json]      (alias: fleet close; TARGET = task, folder, branch, session or path)
-fleet project list | project add [PATH] [--name N] [--reviews S] [--worktrees DIR] [--base B]
-fleet tmux list
-fleet machine ls | create | pause | resume | stop | start | rm | keep | release | idle | max-run | shell | snapshot | doctor | url   (and --machine P on start/task/review)
-fleet agent diff NAME                  nvim diff against the base, on the task's machine
+fleet status [--short|--json]          one-shot snapshot (tmux status bar / scripts)
+fleet machine ls | create | pause | resume | stop | start | rm | keep | release | idle | max-run | shell | snapshot | doctor | url
 fleet creds ls [--json] | push [MACHINE] | sync [--profile P] [--watch]
+fleet project list | project add [PATH] [--name N] [--reviews S] [--worktrees DIR] [--base B]
 fleet setup [--remove|--check] | config [--init|--default|--effective|--check] | keys [--project P]
 ```
 
-`fleet start …` = `agent start` = `fleet task start …`; `fleet review 514` = `review start 514` = `fleet task review 514`. `--project` scopes every list command.
+`fleet new` treats its first word as a preset only when it is exactly a preset's name (`-p`
+forces it): `fleet new "fix the limiter"` uses `defaults.preset`, `fleet new bugfix …` the
+`bugfix` preset. With no prompt it opens `$EDITOR`; in a terminal it attaches. `--project`
+scopes every list command.
+
+The 0.3 commands still work and print the new one:
+
+| 0.3 | 0.4 |
+|---|---|
+| `fleet task PRESET [name] …`, `fleet start [name] …`, `fleet agent start [name] …` | `fleet new PRESET --name NAME …` |
+| `fleet review start ID` | `fleet new review ID` (both work) |
+| `fleet agent list` / `fleet worktree list` / `fleet tmux list` | `fleet ls --agents` / `--workspaces` / `--host` |
+| `fleet agent attach\|send\|stop\|diff NAME` | `fleet attach\|send\|stop\|diff ADDRESS` |
+| `fleet agent rename OLD NEW` | `fleet task rename OLD NEW` |
+| `fleet agent choices` | `fleet model ADDRESS --list` |
+| `fleet worktree close X` | `fleet close X` |
+| `fleet worktree gc` | `fleet task gc` |
 
 ### Start a task
 
-`fleet agent start -m "Fix the SFS content-type header"` (no name) creates
-`wip-xxxx`; the prompt header tells the agent to pick a name and run
-`fleet agent rename wip-xxxx fix-sfs-content-type`, which renames the branch
-(`fix/sfs-content-type`), moves the worktree, leaves a symlink at the old path
-while the agent is alive (opencode keeps absolute paths), renames the tmux
-session and updates the registry. With a name, everything is named up front.
+`fleet new -m "Fix the SFS content-type header"` (no name) creates `wip-xxxx`; the agent is told
+to pick a name and run `fleet task rename wip-xxxx fix-sfs-content-type`, which renames the
+branch (while it is not pushed), moves the checkouts (leaving a symlink at the old path while
+the agent is alive), renames the host sessions and updates the registry. A machine that is
+offline gets the rename when it is next reachable (`fleet show` lists it as pending). With
+`--name`, everything is named up front.
+
+A second agent on the same task: `fleet agent add fix-sfs --name tester --agent claude`. It gets
+its own checkout (on this machine, a local branch `fix/sfs+tester`; `--machine instabox` puts it
+in the task's sandbox), the brief, and a note to the other agent. Plain `git push`/`git pull`
+work in every workspace; `fleet pull fix-sfs --from fix-sfs/tester` takes the tester's commits
+into the first workspace (asking first when the target's agent is working, and offering to push
+a workspace on another machine). `fleet term add fix-sfs --mine` opens your own terminal in your
+own workspace.
 
 In the TUI (`Space t s`) the prompt box takes multi-line text: paste as much as you like (bracketed
 paste, every line kept; the title shows the line count), type Enter for a new line, `C-e` to
 write it in `$EDITOR`, `C-s` to start. `-f FILE` (`-` = stdin) does the same on the CLI.
 
-### Close a task
+### Stop and close
 
-`fleet worktree close feat-x` (alias `fleet close feat-x`; `w x` on any row of that task in the
-TUI) finishes a task and removes
-everything that belonged to it, in this order: close the registry task, remove rename symlinks,
-stop its agents, `git worktree remove`, delete the **local** branch, kill its tmux panes/sessions
-(a session that also has panes elsewhere loses only the task's panes). Remote branches are not
-touched. It works on any worktree, fleet-started or not; the target is a task name, folder name,
-branch, tmux session or path.
+`fleet stop ADDRESS` ends what runs at an address (an agent, a terminal, or everything of a task)
+and keeps every record, checkout and conversation; `fleet restart` starts them again on the same
+conversations (opencode `--session`, Claude `--resume`). An agent that crashed shows as
+`exited`; `Space R` / `fleet restart` brings it back.
+
+`fleet close ADDRESS` (`Space x` in the TUI) removes: a terminal; a workspace (its agent,
+terminals, checkout and local `+` branch); or a task (every workspace, then the local task
+branch; remote branches are never touched). It shows the plan first. Closing a task's last
+workspace **parks** the task: it keeps its name and branch, and `fleet task reopen` gives it a new
+workspace. It works on any worktree too, fleet-started or not: a folder name, branch or path.
 
 It **refuses** (exit 1, nothing changed) and lists exactly what would be lost when:
-- the worktree has uncommitted or untracked files;
+- a checkout has uncommitted or untracked files;
 - the branch is **not merged**: it has commits that are neither in the base branch (`main`:
-  local, `origin/main`, or the live remote tip) nor in a merged MR/PR of this branch. Squash
-  merges are recognised by asking the forge (`glab`/`gh`), and only when the PR's head commit
-  is really on this branch, so an old merged PR of a reused branch name does not count. A
-  commit added after the merge still blocks. Pushed is not enough;
+  local, `origin/main`, or the live remote tip) nor in a merged MR/PR of this branch, nor held
+  by another workspace that stays open. Squash merges are recognised by asking the forge
+  (`glab`/`gh`), and only when the PR's head commit is really on this branch, so an old merged PR
+  of a reused branch name does not count. A commit added after the merge still blocks. Pushed is
+  not enough;
 - an agent in it is **busy** (working, or waiting on a plan, question or permission). An
-  **idle** agent is just stopped, and fleet prints the command that resumes its conversation;
+  **idle** agent is just stopped;
 - it is locked (`git worktree lock`).
 
-A detached checkout (`fleet review start` makes `review-N` that way) has no branch: it only
-blocks for commits that exist on no remote branch, tag or other local branch. `--force`
-closes anyway (TUI: `F` shows in red what will be lost, a second `F` closes; `Enter` does not).
-The main clone is never closed. Without `--yes` it asks; without a terminal it is a dry run.
+A detached checkout (review tasks make them that way) has no branch: it only blocks for commits
+that exist on no remote branch, tag or other local branch. `--force` closes anyway (TUI: `F`
+shows in red what will be lost, a second `F` closes; `Enter` does not). The main clone is never
+closed. Without `--yes` it asks; without a terminal it is a dry run.
 
-Leftovers close too: when the worktree folder is already gone (deleted by hand, or a close
-interrupted half-way), `fleet close <folder name | branch | tmux session>` finds the branch
-(registry, else the branch named like the folder that is checked out nowhere), the tmux sessions
-whose panes still sit in the vanished folder, and the registry task, and removes what is left.
+Leftovers close too: when a checkout folder is already gone (deleted by hand, or a close
+interrupted half-way), `fleet close <folder name | branch | session>` finds what is left (the
+branch, host sessions in the vanished folder, the registry rows) and removes it.
 
 All-or-nothing: if a step fails, the steps already done are undone in reverse (task reopened,
-symlink re-created, worktree re-added from its branch, branch re-created at its old commit) and
-fleet says what it could not restore: a stopped agent (its conversation resumes with
-`opencode -s` / `claude --resume` / `codex resume <session>`), killed tmux panes, and with
-`--force` the uncommitted files. Ignored files (build output) go with the folder. Run inside the
-task's own tmux session (or by the task's own agent), fleet kills that session last and the
-agent running it after that.
+symlink re-created, checkout re-added from its branch, branch re-created at its old commit) and
+fleet says what it could not restore: a stopped agent (`fleet restart` resumes its
+conversation), killed host sessions, and with `--force` the uncommitted files. Ignored files
+(build output) go with the folder. Run inside the task's own session (or by its own agent),
+fleet ends that session last.
 
-`fleet worktree gc` (TUI `w g`) lists everything that can be cleaned and cleans it in one go
-(`--yes`, or `Enter` in the popup): finished worktrees (`merged` MR/PR, `in base` with no
-agent, folder missing, stale detached `$TMPDIR` checkout, review gone), each closed exactly
-like `fleet worktree close` without `--force` (a blocked one is listed as blocked, with the
-reason), plus tmux sessions in deleted folders and registry rows / rename links left behind.
-Before applying, gc plans again and skips an item that changed since the dry run (an agent
-started there meanwhile). Only `worktree list` and `worktree gc` ask the forge about merged
-MRs/PRs per branch; `fleet status` (status bar) makes one call per project.
+`fleet task gc` (TUI `Space g`) lists the tasks that can be cleaned and closes them in one go
+(`--yes`, or `Enter` in the popup): merged MR/PR, `in base` with no agent, folder missing,
+stale detached checkouts, review gone, plus host sessions in deleted folders and rows left
+behind. Before applying, gc plans again and skips an item that changed since the dry run. An
+agent you started by hand in a checkout shows as **untracked**; `fleet task adopt PATH` makes it
+a task.
+
+### Upgrading from 0.3
+
+- The first 0.4 command migrates the registry in one transaction: it stops a running 0.3 server,
+  copies the database to `~/.local/share/fleet/fleet.db.bak-0.3`, and turns every 0.3 task into a
+  task with one workspace, agent and terminal (the old table stays, renamed `task_v03`). Running
+  agents and tmux sessions keep running; old two-pane sessions are read as `term-1` and `agent`.
+- **TUI number keys changed:** `1` Tasks, `2` Agents, `3` Machines, `4` Reviews (0.3: `1`
+  Agents, `3` Worktrees). The Worktrees tab is gone; `tab.worktrees` and `goto.worktree` in your
+  keys still work and open Tasks (`g t`).
+- `tasks` in your config is now `presets`; `tasks` is read as an alias for this release.
+  `left_pane` is now `defaults.terminal` (the old name still works).
+- `views.json` gets `tasks` settings, copied from your `worktrees` ones.
+- **Downgrade:** 0.3 does not read the new tables. Run by itself it sees no fleet-started
+  tasks (it still shows agents, worktrees and reviews it discovers). To go back, stop fleet and
+  copy `fleet.db.bak-0.3` over `fleet.db`: tasks started under 0.4 are then unknown to 0.3, their
+  checkouts and `+` branches stay on disk (`git worktree list`), and the pre-push hook fleet
+  installed in each clone stays (it only refuses `+` branches and force pushes;
+  `FLEET_ALLOW_FORCE=1` overrides it).
 
 ### tmux status bar and a key to reach fleet
 
@@ -495,15 +584,16 @@ bind-key f run-shell 'tmux has-session -t fleet: 2>/dev/null || tmux new-session
 
 ## TUI
 
-Four tabs: **Agents** (project section → agent, default), **Machines** (provider → machine →
-tmux session → panes), **Worktrees** (project section → worktree), **Reviews** (project section →
-MR/PR → agents, plus local worktrees with no agent). A level hides only when the scope pins it
-(a project scope hides project sections; a machine scope hides providers and machines), never
-because of the data. Every tab is a tree: `j/k` walk every visible node, `l`/`h` unfold/fold the
-selected parent or step into/out of it, `z o`/`z c` all. `Enter` acts on the selected node: attach
-for an agent/pane/session/worktree (on its machine, waking it if paused), a shell for a machine or
-a worktree with no agent, unfold a review with local worktrees, start a review agent for one
-without. The detail panel describes the selected node.
+Four tabs: **Tasks** (project section → task → workspace with its agent and terminals,
+default), **Agents** (project section → agent), **Machines** (provider → machine → session →
+panes), **Reviews** (project section → MR/PR → agents, plus local worktrees with no agent). A
+level hides only when the scope pins it (a project scope hides project sections; a machine scope
+hides providers and machines), never because of the data. Parked tasks show `parked`; agents
+started by hand show `untracked`. Every tab is a tree: `j/k` walk every visible node, `l`/`h`
+unfold/fold the selected parent or step into/out of it, `z o`/`z c` all. `Enter` acts on the
+selected node: view an agent or terminal (on its machine, waking it if paused), a shell for a
+machine or a worktree with no agent, unfold a review with local worktrees, start a review agent
+for one without. The detail panel describes the selected node.
 
 **State:** one icon and one colour per meaning in every tab: `●` running/working (cyan), `◌` in
 progress (dim cyan), `◆` plan / `?` question / `!` permission = needs you (yellow), `○` idle
@@ -514,12 +604,12 @@ branch, pull request) need a [Nerd Font](https://www.nerdfonts.com) in the termi
 **Machines:** `]m`/`[m` cycle the machine scope `all → each provider → all`; `M` pins the
 selected row's machine. The header shows both scopes: `project: … machine: …`.
 
-**Projects:** `p`/`P` cycle `project1 → project2 → all`; under `all`, Worktrees and Reviews get one
+**Projects:** `p`/`P` cycle `project1 → project2 → all`; under `all`, Tasks and Reviews get one
 foldable section per project plus "outside projects". `:project [name|all]` and `--project` set it.
 
 ### Organising views
 
-Agents, Worktrees and Reviews can each be organised your way, and the desktop app shows the same
+Tasks, Agents and Reviews can each be organised your way, and the desktop app shows the same
 (both read and write `~/.local/share/fleet/views.json`):
 
 - **group** by project (default), status (needs you, working, idle, ready, failed, merged),
@@ -537,11 +627,11 @@ The header shows the current `group: … sort: … status: …`.
 
 A Vim user should be able to drive fleet blind. Motions are Vim's; `Space` is the **leader**
 and opens a menu for the selected row showing only what applies to it; `Space t` opens the
-tasks menu. Every key below comes from the config (`fleet keys`, `fleet keys --project P`).
+presets menu. Every key below comes from the config (`fleet keys`, `fleet keys --project P`).
 
 | key | |
 |---|---|
-| `1`–`4`, `Tab`/`S-Tab` | tabs |
+| `1`–`4`, `Tab`/`S-Tab` | tabs: Tasks, Agents, Machines, Reviews |
 | `j`/`k`, `g g`/`G`, `C-u`/`C-d` | move |
 | `l`/`h`, `z o`/`z c` | unfold/fold one · all |
 | `/` · `f`/`F` · `*` | filter (`Esc` clears) · next/previous match (no filter: next row that needs you) · scope to the row's project |
@@ -553,18 +643,18 @@ tasks menu. Every key below comes from the config (`fleet keys`, `fleet keys --p
 | `r`, `R`, `S` | refresh now / refresh reviews / cycle sort (status → updated → created → name) |
 | `q` · `Space q` | quit (a TUI-forked server follows 10 s later) · detach: quit and keep the server |
 | `:` | run any `fleet …` subcommand, or `:project X` |
-| `g a/m/w/v` | this row in Agents / Machines / Worktrees / Reviews |
+| `g t/a/m/v` | this row in Tasks / Agents / Machines / Reviews |
 | `Space` … agent row | `a` attach · `m` message · `s` stop · `n` rename · `p` open plan · `y` copy plan · `d` diff (any machine) |
-| `Space` … worktree row (and agent rows) | `S` shell · `x` close task · `u`/`U` push -u / pull --ff-only · `o` open review |
+| `Space` … task or workspace row | `A` add agent · `R` restart · `M` model · `e` edit context · `S` new terminal · `x` close (plan first) · `u`/`U` push / pull · `o` open review |
 | `Space` … review row | `r` review / re-review · `o` open · `y` copy · `w` worktrees · `a` agents · `f` filter preset |
 | `Space` … session row | `x` kill session · `n` rename |
 | `Space` … machine row | `S` shell · `z` pause · `r` resume · `k` keep awake 1h · `i` idle pause 10m → 30m → off · `s` stop/start · `D` delete |
-| `Space` … any row | `g` gc · `c` columns · `q` detach · `t` tasks → each task's `key` (`s` start, `r` review, `e` explain, yours) · `v` view → `g` group · `s` status filter · `p` pin project · `K`/`J` move project · `r` reset |
+| `Space` … any row | `g` gc · `c` columns · `q` detach · `t` presets → each preset's `key` (`s` start, `r` review, `e` explain, yours) · `v` view → `g` group · `s` status filter · `p` pin project · `K`/`J` move project · `r` reset |
 
 `?` shows the effective map. A key value that is a chord (`"a s"`) or a modified key (`C-n`) is
 a top-level binding, so old-style overrides keep working.
 
-**Start popup** (`Space t s`, or any project task): the title names the task and its skills; name, repo, agent (opencode/claude/codex), mode (`←`/`→` through that agent's modes), model (`Enter` opens a filterable picker: type `opus` or `gpt 5.4`; for claude/codex type the name; `Backspace` = default), prompt. **Message popup** (`Space m`): `Tab` cycles the mode (`unchanged` → each mode), `C-o` picks a model; both default to unchanged, so a plain `Enter` sends as before.
+**Start popup** (`Space t s`, or any preset): the title names the preset and its skills; name, repo, agent (opencode/claude/codex), mode (`←`/`→` through that agent's modes), model (`Enter` opens a filterable picker: type `opus` or `gpt 5.4`; for claude/codex type the name; `Backspace` = default), prompt. **Message popup** (`Space m`): `Tab` cycles the mode (`unchanged` → each mode), `C-o` picks a model; both default to unchanged, so a plain `Enter` sends as before.
 
 ## How it works
 
@@ -577,8 +667,10 @@ joins them local-first:
 | reviews | gitlab, github | `glab api` / `gh pr list` + GraphQL threads: open MRs/PRs, approvals, resolved/unresolved threads (cached 60 s, refreshed in the background) |
 | worktrees | git | `git worktree list --porcelain`, status, ahead/behind |
 
-plus the tmux helper (`list-panes -a`). The join walks pid → tmux pane → cwd →
-worktree → branch → review. Every type in `fleet_core::model` is `Serialize`,
+plus the process host (tmux today, behind `fleet_core::hosts`: one session per workspace with
+windows `agent` and `term-N`, grouped viewer sessions for every view) and the registry of tasks,
+workspaces, agents and terminals. The join walks pid → host window → workspace → task → branch
+→ review; an agent nobody registered is shown untracked. Every type in `fleet_core::model` is `Serialize`,
 so `fleet status --json`, the server's lists and the TUI all render the same
 data. The server (`fleet_core::server`) owns the loop and serves the snapshot
 as lists (`fleet_core::lists`: `split` a snapshot into lists, `assemble` them
@@ -592,7 +684,7 @@ See `DESIGN.md` for the approved design (screens, state model, sequence diagrams
 
 ## Status
 
-v0.3, built for one person's workflow (opencode + tmux + GitLab/GitHub). Issues and PRs welcome at
+v0.4, built for one person's workflow (opencode + tmux + GitLab/GitHub). Issues and PRs welcome at
 [github.com/FeiyouG/fleet](https://github.com/FeiyouG/fleet).
 
 ## License
