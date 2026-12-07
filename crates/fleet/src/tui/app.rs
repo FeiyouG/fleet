@@ -10,6 +10,7 @@ use fleet_core::agents::{Choices, SendMsg, CHOICES_TTL};
 use fleet_core::cmd;
 use fleet_core::model::Fleet;
 use fleet_core::server::{self, api::Refresh as ServerRefresh, client as server_client};
+use fleet_core::views::{StatusFilter, ViewPrefs};
 use fleet_core::{tmux, Config, Engine};
 use futures::StreamExt;
 use ratatui::prelude::*;
@@ -19,13 +20,6 @@ use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
 use tokio::sync::mpsc;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SortMode {
-    Severity,
-    Activity,
-    Name,
-}
 
 pub struct App {
     pub cfg: Config,
@@ -39,7 +33,11 @@ pub struct App {
     pub popup: Option<Popup>,
     pub status_line: Option<(String, bool)>,
     pub show_detail: bool,
-    pub sort: SortMode,
+    /// Group, sort, status filter and folds per view, plus project order and pins. Shared
+    /// with the desktop app through `<data dir>/views.json`.
+    pub views: fleet_core::views::Views,
+    /// `views.json`'s mtime when last read: another frontend's write shows here within a tick.
+    views_seen: Option<std::time::SystemTime>,
     pub loading: bool,
     pub quit: bool,
     /// mtime of this process's binary at startup; the header warns when a newer one lands.
@@ -129,7 +127,7 @@ pub async fn run(cfg: Config, project: Option<String>, server_opt: ServerOpt) ->
         });
     }
 
-    let project_names: Vec<String> = cfg.projects.iter().map(|p| p.name.clone()).collect();
+    let (views_loaded, views_error) = fleet_core::views::load();
     let startup_popup = if cfg.warnings.is_empty() && keymap.overrides_errors.is_empty() {
         None
     } else {
@@ -149,7 +147,7 @@ pub async fn run(cfg: Config, project: Option<String>, server_opt: ServerOpt) ->
                 project,
                 ..Default::default()
             };
-            t.unfold_projects(&project_names);
+            t.unfold_providers();
             t
         },
         pending: vec![],
@@ -157,7 +155,8 @@ pub async fn run(cfg: Config, project: Option<String>, server_opt: ServerOpt) ->
         popup: None,
         status_line: None,
         show_detail: true,
-        sort: SortMode::Severity,
+        views: views_loaded,
+        views_seen: fleet_core::views::modified(),
         loading: true,
         quit: false,
         started_exe: util::exe_mtime(),
@@ -168,6 +167,9 @@ pub async fn run(cfg: Config, project: Option<String>, server_opt: ServerOpt) ->
         server: ServerLink::None,
     };
     app.popup = startup_popup;
+    if let Some(e) = views_error {
+        app.set_status(e, true);
+    }
 
     let mut term = enter()?;
     let mut events = EventStream::new();
@@ -191,7 +193,7 @@ pub async fn run(cfg: Config, project: Option<String>, server_opt: ServerOpt) ->
             }
             msg = rx.recv() => {
                 match msg {
-                    Some(Msg::Snapshot(f)) => { app.notifier.observe(&f); app.unfold_new_machines(&f); app.fleet = f; app.loading = false; }
+                    Some(Msg::Snapshot(f)) => { app.notifier.observe(&f); app.unfold_new_machines(&f); app.fleet = f; app.reload_views(); app.loading = false; }
                     Some(Msg::Status(s, err)) => app.set_status(s, err),
                     Some(Msg::ClosePlan(p)) => { app.status_line = None; app.popup = Some(Popup::close(p)); }
                     Some(Msg::GcPlan(p)) => { app.status_line = None; app.popup = Some(Popup::gc(p)); }
@@ -220,7 +222,8 @@ pub async fn run(cfg: Config, project: Option<String>, server_opt: ServerOpt) ->
 }
 
 /// The background snapshot source. Server first: connect, or fork one and connect; then pull
-/// `/v1/fleet` on every `snapshot` event until the stream ends, then reconnect. Without a
+/// the lists a `changed` event names (the rest is unchanged, see `Client::fleet_with`) until
+/// the stream ends, then reconnect. Without a
 /// server (disabled, `FLEET_NO_SERVER`, fork failed) snapshot in-process at the configured
 /// interval, retrying the server now and then.
 async fn feed(engine: Arc<Engine>, cfg: Config, opt: ServerOpt, tx: mpsc::UnboundedSender<Msg>) {
@@ -304,8 +307,8 @@ async fn feed(engine: Arc<Engine>, cfg: Config, opt: ServerOpt, tx: mpsc::Unboun
                     Err(_) => {}
                 }
                 if let Ok(mut events) = events {
-                    while let Some(server::Event::Snapshot { .. }) = events.next().await {
-                        match c.fleet().await {
+                    while let Some(server::Event::Changed { resources, .. }) = events.next().await {
+                        match c.fleet_with(&resources).await {
                             Ok(f) => {
                                 if tx.send(Msg::Snapshot(f)).is_err() {
                                     return;
@@ -347,7 +350,7 @@ async fn feed(engine: Arc<Engine>, cfg: Config, opt: ServerOpt, tx: mpsc::Unboun
 }
 
 /// Ask for a new snapshot after `r`, `R` or an action. Attached: the server drops the named
-/// caches and ticks, and the result arrives with the next `snapshot` event (returns true).
+/// caches and ticks, and the result arrives with the next `changed` event (returns true).
 /// Otherwise refresh this process's Engine and snapshot here (returns false). Snapshotting
 /// with the TUI's own Engine while attached would show its cold caches (no reviews, no
 /// merged lookups) until the server's next tick overwrote them.
@@ -402,6 +405,61 @@ fn leave(term: &mut Term) -> Result<()> {
 impl App {
     pub fn set_status(&mut self, s: String, err: bool) {
         self.status_line = Some((s, err));
+    }
+
+    /// The organise settings of a tab.
+    pub fn prefs(&self, tab: Tab) -> &ViewPrefs {
+        self.views
+            .view(tabs::view_name(tab))
+            .unwrap_or(&self.views.agents)
+    }
+
+    /// Change the current tab's settings and save them (shared with the desktop app).
+    /// Change the current tab's settings. Only this change is written (`views::update`
+    /// re-reads the file first), so the desktop app's changes to the same file survive.
+    pub fn update_prefs(&mut self, f: impl FnOnce(&mut ViewPrefs)) {
+        let name = tabs::view_name(self.tab);
+        self.update_views(|v| {
+            if let Some(p) = v.view_mut(name) {
+                f(p);
+            }
+        });
+    }
+
+    /// Change the saved views (see [`App::update_prefs`]) and keep the cursor on its row.
+    pub fn update_views(&mut self, f: impl FnOnce(&mut fleet_core::views::Views)) {
+        self.keep_selection(|app| match fleet_core::views::update(f) {
+            Ok(v) => {
+                app.views = v;
+                app.views_seen = fleet_core::views::modified();
+            }
+            Err(e) => app.set_status(format!("views: {e:#}"), true),
+        });
+    }
+
+    /// Pick up another frontend's changes to `views.json` (one `stat` per snapshot).
+    fn reload_views(&mut self) {
+        let m = fleet_core::views::modified();
+        if m == self.views_seen {
+            return;
+        }
+        self.views_seen = m;
+        let (v, err) = fleet_core::views::load();
+        match err {
+            // Keep what we had; the file is reported, never overwritten.
+            Some(e) => self.set_status(e, true),
+            None => self.views = v,
+        }
+    }
+
+    /// Run `f`, which may reorder, filter or fold the rows, then put the cursor back on the
+    /// row it was on (by key), or on the last row when that one is gone.
+    pub fn keep_selection(&mut self, f: impl FnOnce(&mut Self)) {
+        let key = tabs::selected(self).map(|n| n.key);
+        f(self);
+        let ns = tabs::nodes(self);
+        let st = self.tabs.state_mut(self.tab);
+        st.selected = tabs::reselect(&ns, key.as_ref(), st.selected);
     }
 
     /// A paste goes to the open popup's text field; outside a popup it means nothing.
@@ -570,12 +628,45 @@ impl App {
             ProjectNext => self.cycle_project(1),
             ProjectPrev => self.cycle_project(-1),
             Sort => {
-                self.sort = match self.sort {
-                    SortMode::Severity => SortMode::Activity,
-                    SortMode::Activity => SortMode::Name,
-                    SortMode::Name => SortMode::Severity,
-                };
-                self.set_status(format!("sort: {:?}", self.sort), false);
+                self.update_prefs(|p| p.sort = p.sort.next());
+                let s = self.prefs(self.tab).sort.label();
+                self.set_status(format!("sort: {s}"), false);
+            }
+            ViewGroup => {
+                self.update_prefs(|p| p.group = p.group.next());
+                let g = self.prefs(self.tab).group.label();
+                self.set_status(format!("group: {g}"), false);
+            }
+            ViewStatus => {
+                self.update_prefs(|p| p.status = StatusFilter::cycle(p.status));
+                let s = self
+                    .prefs(self.tab)
+                    .status
+                    .map(|s| s.label())
+                    .unwrap_or("all");
+                self.set_status(format!("status: {s}"), false);
+            }
+            ViewPin => match self.selected_project_name() {
+                Some(p) => {
+                    let mut on = false;
+                    self.update_views(|v| on = v.projects.toggle_pin(&p));
+                    let what = if on { "pinned" } else { "unpinned" };
+                    self.set_status(format!("{what} {p}"), false);
+                }
+                None => self.set_status("no project on this row".into(), true),
+            },
+            ViewProjectUp | ViewProjectDown => match self.selected_project_name() {
+                Some(p) => {
+                    let names: Vec<String> =
+                        self.cfg.projects.iter().map(|p| p.name.clone()).collect();
+                    let d = if matches!(a, ViewProjectUp) { -1 } else { 1 };
+                    self.update_views(|v| v.projects.shift(&names, &p, d));
+                }
+                None => self.set_status("no project on this row".into(), true),
+            },
+            ViewReset => {
+                self.update_prefs(|p| *p = Default::default());
+                self.set_status("view reset".into(), false);
             }
             Primary => self.primary().await?,
             Open | AgentOpenPlan | ReviewOpen | WorktreeOpenReview => {
@@ -629,6 +720,8 @@ impl App {
             MachineShell | MachinePause | MachineResume | MachineKeep | MachineIdle
             | MachineStopStart | MachineDelete => self.machine_action(a),
             Task(name) => self.run_task(&name).await?,
+            // Only the label of the view submenu in the leader menu.
+            ViewMenu => {}
             FindNext => self.find(1),
             FindPrev => self.find(-1),
             FilterProject => match self.selected_project_name() {

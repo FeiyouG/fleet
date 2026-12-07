@@ -1,0 +1,27 @@
+[package]
+name = "fleet-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The fleet desktop app: the TUI's views and actions in a window (Tauri shell)."
+
+[lib]
+name = "fleet_desktop"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+fleet-core = { path = "../../../crates/fleet-core" }
+tauri = { version = "2", features = [] }
+tauri-plugin-notification = "2"
+tauri-plugin-opener = "2"
+portable-pty = "0.9"
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+futures = "0.3"
+base64 = "0.22"

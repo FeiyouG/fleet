@@ -9,6 +9,7 @@ use super::keys::Key;
 use super::popups;
 use super::util::{self, dim};
 use fleet_core::model::{Activity, Overall, ReviewRow, WorktreeRow};
+use fleet_core::views::{Group, StatusFilter};
 use ratatui::prelude::*;
 use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 use std::collections::HashSet;
@@ -48,6 +49,8 @@ pub struct TabState {
     pub selected: usize,
     pub filter: String,
     pub unfolded: HashSet<RowKey>,
+    /// Folded sections a cross-tab jump opened for this session only (not saved).
+    pub revealed: HashSet<String>,
     /// Reviews: preset filter index.
     pub preset: usize,
 }
@@ -162,19 +165,9 @@ impl TabStates {
             Tab::Reviews => &self.reviews,
         }
     }
-    /// Project sections start unfolded.
-    pub fn unfold_projects(&mut self, names: &[String]) {
-        for n in names {
-            self.worktrees.unfolded.insert(RowKey::Project(n.clone()));
-            self.reviews.unfolded.insert(RowKey::Project(n.clone()));
-        }
-        self.worktrees
-            .unfolded
-            .insert(RowKey::Project(OUTSIDE.into()));
-        for n in names {
-            self.agents.unfolded.insert(RowKey::Project(n.clone()));
-        }
-        self.agents.unfolded.insert(RowKey::Project(OUTSIDE.into()));
+    /// Provider sections start unfolded. (Sections of the other tabs fold by label, see
+    /// [`sections`].)
+    pub fn unfold_providers(&mut self) {
         for p in fleet_core::machines::PROVIDERS {
             self.machines
                 .unfolded
@@ -184,6 +177,204 @@ impl TabStates {
 }
 
 pub const OUTSIDE: &str = "outside projects";
+
+// ───────────────────────── organising (group, sort, status filter) ─────────────────────────
+
+/// The `views.json` name of a tab.
+pub fn view_name(tab: Tab) -> &'static str {
+    match tab {
+        Tab::Agents => "agents",
+        Tab::Machines => "machines",
+        Tab::Worktrees => "worktrees",
+        Tab::Reviews => "reviews",
+    }
+}
+
+/// One row of a view with what grouping needs: its project, its status bucket, its machine.
+pub struct Item {
+    pub project: Option<String>,
+    pub status: StatusFilter,
+    pub machine: String,
+    pub node: TreeNode,
+}
+
+/// What a section stands for, for its summary line.
+pub enum Section<'a> {
+    Project(&'a str),
+    Outside,
+    Label(&'a str),
+}
+
+/// The status bucket of a worktree (or an outside-repo group).
+pub fn bucket_overall(o: Overall) -> StatusFilter {
+    match o {
+        Overall::NeedsYou => StatusFilter::NeedsYou,
+        Overall::Failed => StatusFilter::Failed,
+        Overall::Ready => StatusFilter::Ready,
+        Overall::Merged => StatusFilter::Merged,
+        Overall::Working => StatusFilter::Working,
+        Overall::Idle | Overall::Dead => StatusFilter::Idle,
+    }
+}
+
+/// An agent's own state first (waiting, working), else its worktree's.
+pub fn bucket_agent(a: Activity, overall: Overall) -> StatusFilter {
+    if a.is_waiting() {
+        StatusFilter::NeedsYou
+    } else if a == Activity::Working {
+        StatusFilter::Working
+    } else {
+        match bucket_overall(overall) {
+            StatusFilter::NeedsYou | StatusFilter::Working => StatusFilter::Idle,
+            b => b,
+        }
+    }
+}
+
+/// When fleet created the task living in `path` (sort by created).
+pub fn created_at(app: &App, path: Option<&std::path::Path>) -> i64 {
+    path.and_then(|p| app.fleet.tasks.iter().find(|t| t.path == p))
+        .and_then(|t| t.created_at)
+        .map(|t| t.timestamp())
+        .unwrap_or(0)
+}
+
+/// Filter `items` to the view's status and group them into sections (`group`): one per
+/// project (pinned first, then your order, then config order; `include` drops a project),
+/// per status, per machine, or none. Sections fold by label (`views.json` `collapsed`).
+pub fn sections(
+    app: &App,
+    tab: Tab,
+    items: Vec<Item>,
+    include: &dyn Fn(&fleet_core::config::Project) -> bool,
+    summary: &dyn Fn(&Section, &[TreeNode]) -> String,
+) -> Vec<TreeNode> {
+    let prefs = app.prefs(tab);
+    let group = match (prefs.group, &app.tabs.project) {
+        // A project scope already pins the project level.
+        (Group::Project, Some(_)) => Group::None,
+        (g, _) => g,
+    };
+    let names: Vec<String> = app.cfg.projects.iter().map(|p| p.name.clone()).collect();
+    let projects: Vec<(String, bool)> = app
+        .views
+        .projects
+        .arrange(&names)
+        .into_iter()
+        .filter(|n| app.cfg.project(n).is_some_and(include))
+        .map(|n| {
+            let pinned = app.views.projects.pinned.contains(&n);
+            (n, pinned)
+        })
+        .collect();
+    group_items(
+        items,
+        group,
+        prefs.status,
+        &projects,
+        &local_name(app),
+        summary,
+    )
+}
+
+/// [`sections`] without the app: `projects` are the project sections in display order with
+/// their pin, `local` this computer's machine name (its section comes first).
+pub fn group_items(
+    items: Vec<Item>,
+    group: Group,
+    status: Option<StatusFilter>,
+    projects: &[(String, bool)],
+    local: &str,
+    summary: &dyn Fn(&Section, &[TreeNode]) -> String,
+) -> Vec<TreeNode> {
+    let mut items: Vec<Item> = items
+        .into_iter()
+        .filter(|i| status.is_none_or(|s| s == i.status))
+        .collect();
+    fn take(items: &mut Vec<Item>, f: &dyn Fn(&Item) -> bool) -> Vec<TreeNode> {
+        let (mine, rest): (Vec<Item>, Vec<Item>) = std::mem::take(items).into_iter().partition(f);
+        *items = rest;
+        mine.into_iter().map(|i| i.node).collect()
+    }
+    let mut out = vec![];
+    match group {
+        Group::None => return take(&mut items, &|_| true),
+        Group::Project => {
+            for (name, pinned) in projects {
+                let mine = take(&mut items, &|i| i.project.as_deref() == Some(name.as_str()));
+                let mut sum = summary(&Section::Project(name), &mine);
+                if *pinned {
+                    sum = format!("★ {sum}");
+                }
+                out.push(TreeNode::new(
+                    RowKey::Project(name.clone()),
+                    NodeData::Project {
+                        name: name.clone(),
+                        summary: sum,
+                    },
+                    mine,
+                ));
+            }
+            let rest = take(&mut items, &|_| true);
+            if !rest.is_empty() {
+                out.push(TreeNode::new(
+                    RowKey::Project(OUTSIDE.into()),
+                    NodeData::Project {
+                        name: OUTSIDE.into(),
+                        summary: summary(&Section::Outside, &rest),
+                    },
+                    rest,
+                ));
+            }
+        }
+        Group::Status => {
+            for b in StatusFilter::ALL {
+                let mine = take(&mut items, &|i| i.status == b);
+                if mine.is_empty() {
+                    continue;
+                }
+                let label = b.label().to_uppercase();
+                out.push(TreeNode::new(
+                    RowKey::Group(label.clone()),
+                    NodeData::Project {
+                        summary: summary(&Section::Label(&label), &mine),
+                        name: label,
+                    },
+                    mine,
+                ));
+            }
+        }
+        Group::Machine => {
+            let mut machines: Vec<String> = items.iter().map(|i| i.machine.clone()).collect();
+            machines.sort_by_key(|m| (m != local, m.clone()));
+            machines.dedup();
+            for m in machines {
+                let mine = take(&mut items, &|i| i.machine == m);
+                out.push(TreeNode::new(
+                    RowKey::Group(m.clone()),
+                    NodeData::Project {
+                        summary: summary(&Section::Label(&m), &mine),
+                        name: m,
+                    },
+                    mine,
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// A top-level section node (folds by label, remembered in `views.json`).
+pub fn is_section(tab: Tab, n: &Node) -> bool {
+    tab != Tab::Machines && n.depth == 0 && matches!(n.key, RowKey::Project(_) | RowKey::Group(_))
+}
+
+fn section_label(k: &RowKey) -> Option<&str> {
+    match k {
+        RowKey::Project(s) | RowKey::Group(s) => Some(s),
+        _ => None,
+    }
+}
 
 // ───────────────────────── building + navigation ─────────────────────────
 
@@ -196,7 +387,21 @@ pub fn nodes(app: &App) -> Vec<Node> {
         Tab::Worktrees => worktrees::build(app),
         Tab::Reviews => reviews::build(app),
     };
-    tree::flatten(tree, &st.unfolded, &st.filter)
+    if app.tab == Tab::Machines {
+        return tree::flatten(tree, &st.unfolded, &st.filter);
+    }
+    let collapsed = &app.prefs(app.tab).collapsed;
+    let mut unfolded = st.unfolded.clone();
+    for t in &tree {
+        if let Some(l) = section_label(&t.key) {
+            if section_open(l, collapsed, &st.revealed) {
+                unfolded.insert(t.key.clone());
+            } else {
+                unfolded.remove(&t.key);
+            }
+        }
+    }
+    tree::flatten(tree, &unfolded, &st.filter)
 }
 
 pub fn row_count(app: &App) -> usize {
@@ -214,30 +419,63 @@ pub fn node_at(app: &App, i: usize) -> Option<Node> {
 /// `l` / Right.
 pub fn expand(app: &mut App) {
     let ns = nodes(app);
-    let st = app.tabs.state_mut(app.tab);
-    let Some(n) = ns.get(st.selected) else { return };
+    let tab = app.tab;
+    let sel = app.tabs.state(tab).selected;
+    let Some(n) = ns.get(sel) else { return };
     if n.has_children && !n.unfolded {
-        st.unfolded.insert(n.key.clone());
+        if is_section(tab, n) {
+            let l = section_label(&n.key).unwrap_or_default().to_string();
+            app.tabs.state_mut(tab).revealed.remove(&l);
+            app.update_prefs(|p| p.collapsed.retain(|c| *c != l));
+        } else {
+            app.tabs.state_mut(tab).unfolded.insert(n.key.clone());
+        }
     } else if n.has_children {
-        st.selected += 1;
+        app.tabs.state_mut(tab).selected += 1;
     }
 }
 
 /// `h` / Left.
 pub fn collapse(app: &mut App) {
     let ns = nodes(app);
-    let st = app.tabs.state_mut(app.tab);
-    let Some(n) = ns.get(st.selected) else { return };
+    let tab = app.tab;
+    let sel = app.tabs.state(tab).selected;
+    let Some(n) = ns.get(sel) else { return };
     if n.has_children && n.unfolded {
-        st.unfolded.remove(&n.key);
-    } else if let Some(p) = tree::parent_index(&ns, st.selected) {
-        st.selected = p;
+        if is_section(tab, n) {
+            let l = section_label(&n.key).unwrap_or_default().to_string();
+            app.tabs.state_mut(tab).revealed.remove(&l);
+            app.update_prefs(|p| {
+                if !p.collapsed.contains(&l) {
+                    p.collapsed.push(l)
+                }
+            });
+        } else {
+            app.tabs.state_mut(tab).unfolded.remove(&n.key);
+        }
+    } else if let Some(p) = tree::parent_index(&ns, sel) {
+        app.tabs.state_mut(tab).selected = p;
     }
 }
 
 pub fn fold_all(app: &mut App) {
     let tab = app.tab;
     app.tabs.state_mut(tab).unfolded.clear();
+    app.tabs.state_mut(tab).revealed.clear();
+    if tab != Tab::Machines {
+        let labels: Vec<String> = nodes(app)
+            .iter()
+            .filter(|n| is_section(tab, n))
+            .filter_map(|n| section_label(&n.key).map(String::from))
+            .collect();
+        app.update_prefs(|p| {
+            for l in labels {
+                if !p.collapsed.contains(&l) {
+                    p.collapsed.push(l);
+                }
+            }
+        });
+    }
     let sel = app.tabs.state(tab).selected;
     let ns = nodes(app);
     // keep the selection on a top-level node
@@ -267,6 +505,10 @@ pub fn unfold_all(app: &mut App) {
     let mut all = HashSet::new();
     collect(&tree, &mut all);
     app.tabs.state_mut(tab).unfolded.extend(all);
+    app.tabs.state_mut(tab).revealed.clear();
+    if tab != Tab::Machines {
+        app.update_prefs(|p| p.collapsed.clear());
+    }
 }
 
 /// Keys of the selected node and its ancestors, for cross-tab jumps.
@@ -296,9 +538,8 @@ pub fn selected_keys(app: &App) -> Vec<RowKey> {
 /// Select the first node (unfolding ancestors) that relates to any of `keys`.
 pub fn select_by_keys(app: &mut App, keys: &[RowKey]) {
     let tab = app.tab;
-    let before = app.tabs.state(tab).unfolded.clone();
-    unfold_all(app);
-    let ns = nodes(app);
+    // Search everything, open; the saved folds are not touched.
+    let ns = all_open(app);
     let related = |n: &Node| -> bool {
         let mut mine = vec![n.key.clone()];
         if let Some(w) = n.worktree() {
@@ -325,23 +566,65 @@ pub fn select_by_keys(app: &mut App, keys: &[RowKey]) {
         .filter(|(_, n)| related(n))
         .max_by_key(|(i, n)| (n.depth, usize::MAX - i))
         .map(|(i, _)| i);
-    if let Some(i) = best {
-        // Re-fold everything except the ancestors of the match.
-        let mut keep = HashSet::new();
-        let mut j = i;
-        while let Some(p) = tree::parent_index(&ns, j) {
+    // Nothing related here: leave the tab as the user left it.
+    let Some(i) = best else { return };
+    // Open only the match's ancestors: a folded section is shown for this session
+    // (`revealed`), never unfolded in views.json; nested parents fold as before.
+    let mut keep = HashSet::new();
+    let mut revealed = vec![];
+    let mut j = i;
+    while let Some(p) = tree::parent_index(&ns, j) {
+        if is_section(tab, &ns[p]) {
+            revealed.extend(section_label(&ns[p].key).map(String::from));
+        } else {
             keep.insert(ns[p].key.clone());
-            j = p;
         }
-        let st = app.tabs.state_mut(tab);
-        st.unfolded = keep;
-        let ns2 = nodes(app);
-        let st = app.tabs.state_mut(tab);
-        st.selected = ns2.iter().position(|n| n.key == ns[i].key).unwrap_or(0);
-    } else {
-        // Nothing related here: leave the tab as the user left it.
-        app.tabs.state_mut(tab).unfolded = before;
+        j = p;
     }
+    let st = app.tabs.state_mut(tab);
+    st.unfolded = keep;
+    st.revealed.extend(revealed);
+    let ns2 = nodes(app);
+    let st = app.tabs.state_mut(tab);
+    st.selected = ns2.iter().position(|n| n.key == ns[i].key).unwrap_or(0);
+}
+
+/// The current tab with every node open, sections included (what a search walks).
+fn all_open(app: &App) -> Vec<Node> {
+    fn collect(t: &[TreeNode], out: &mut HashSet<RowKey>) {
+        for n in t {
+            if !n.children.is_empty() {
+                out.insert(n.key.clone());
+                collect(&n.children, out);
+            }
+        }
+    }
+    let tree = build(app, app.tab);
+    let mut all = HashSet::new();
+    collect(&tree, &mut all);
+    tree::flatten(tree, &all, &app.tabs.state(app.tab).filter)
+}
+
+fn build(app: &App, tab: Tab) -> Vec<TreeNode> {
+    match tab {
+        Tab::Agents => agents::build(app),
+        Tab::Machines => machines::build(app),
+        Tab::Worktrees => worktrees::build(app),
+        Tab::Reviews => reviews::build(app),
+    }
+}
+
+/// Where the cursor goes after the rows changed: back on `key` if it is still there, else
+/// the old index clamped to the last row.
+pub fn reselect(ns: &[Node], key: Option<&RowKey>, old: usize) -> usize {
+    key.and_then(|k| ns.iter().position(|n| n.key == *k))
+        .unwrap_or_else(|| old.min(ns.len().saturating_sub(1)))
+}
+
+/// A top-level section is open unless folded in views.json; a section a jump revealed
+/// (`TabState.revealed`) stays open for the session.
+fn section_open(label: &str, collapsed: &[String], revealed: &HashSet<String>) -> bool {
+    !collapsed.iter().any(|c| c == label) || revealed.contains(label)
 }
 
 // ───────────────────────── selection helpers used by app.rs ─────────────────────────
@@ -800,9 +1083,22 @@ fn draw_header(f: &mut Frame, area: Rect, app: &App) {
             spans.push(Span::styled(format!(" {label} "), dim()));
         }
     }
+    let view = if app.tab == Tab::Machines {
+        String::new()
+    } else {
+        let p = app.prefs(app.tab);
+        format!(
+            "  group: {}  sort: {}{}",
+            p.group.label(),
+            p.sort.label(),
+            p.status
+                .map(|s| format!("  status: {}", s.label()))
+                .unwrap_or_default()
+        )
+    };
     spans.push(Span::styled(
         format!(
-            "  project: {}  machine: {} ▸ ",
+            "  project: {}  machine: {}{view} ▸ ",
             app.tabs.project.as_deref().unwrap_or("all"),
             app.tabs.machine.label()
         ),
@@ -810,7 +1106,7 @@ fn draw_header(f: &mut Frame, area: Rect, app: &App) {
     ));
     let summary = match app.tab {
         Tab::Agents => {
-            let ns = agents::build(app);
+            let ns: Vec<TreeNode> = agents::items(app).into_iter().map(|i| i.node).collect();
             let waiting = ns.iter().filter(|n| matches!(&n.data, NodeData::Agent { agent, .. } if agent.activity.is_waiting())).count();
             let working = ns.iter().filter(|n| matches!(&n.data, NodeData::Agent { agent, .. } if agent.activity == Activity::Working)).count();
             format!(
@@ -1196,4 +1492,111 @@ pub fn overall_cell(
         ));
     }
     ratatui::widgets::Cell::from(Line::from(spans))
+}
+
+#[cfg(test)]
+mod organise_tests {
+    use super::*;
+
+    fn item(name: &str, project: Option<&str>, status: StatusFilter, machine: &str) -> Item {
+        Item {
+            project: project.map(String::from),
+            status,
+            machine: machine.into(),
+            node: TreeNode::leaf(
+                RowKey::Session(name.into()),
+                NodeData::Project {
+                    name: name.into(),
+                    summary: String::new(),
+                },
+            ),
+        }
+    }
+
+    fn items() -> Vec<Item> {
+        vec![
+            item("a1", Some("fleet"), StatusFilter::Working, "laptop"),
+            item("a2", Some("monid"), StatusFilter::NeedsYou, "box1"),
+            item("a3", None, StatusFilter::Working, "laptop"),
+            item("a4", Some("fleet"), StatusFilter::Merged, "box1"),
+        ]
+    }
+
+    fn shape(t: &[TreeNode]) -> Vec<(String, Vec<String>)> {
+        let label = |n: &TreeNode| match &n.data {
+            NodeData::Project { name, summary } if summary.starts_with('★') => format!("★{name}"),
+            NodeData::Project { name, .. } => name.clone(),
+            _ => "?".into(),
+        };
+        t.iter()
+            .map(|n| (label(n), n.children.iter().map(label).collect()))
+            .collect()
+    }
+
+    #[test]
+    fn a_revealed_section_shows_without_unfolding_it() {
+        let collapsed = vec!["monid".to_string()];
+        let mut revealed = HashSet::new();
+        assert!(!section_open("monid", &collapsed, &revealed));
+        assert!(section_open("fleet", &collapsed, &revealed));
+        revealed.insert("monid".to_string());
+        assert!(section_open("monid", &collapsed, &revealed));
+    }
+
+    #[test]
+    fn reselect_follows_the_row_or_clamps() {
+        let node = |k: &str| Node {
+            key: RowKey::Project(k.into()),
+            depth: 0,
+            has_children: false,
+            unfolded: false,
+            data: NodeData::Project {
+                name: k.into(),
+                summary: String::new(),
+            },
+        };
+        // a, b, c with the cursor on b; `Space v J` makes it a, c, b.
+        let after = vec![node("a"), node("c"), node("b")];
+        let b = RowKey::Project("b".into());
+        assert_eq!(reselect(&after, Some(&b), 1), 2);
+        // A status filter left two rows and the cursor's row is gone: clamp.
+        let gone = RowKey::Project("z".into());
+        assert_eq!(reselect(&after[..2], Some(&gone), 5), 1);
+        assert_eq!(reselect(&[], None, 3), 0);
+    }
+
+    #[test]
+    fn groups_by_project_status_machine_none() {
+        let sum = |_: &Section, _: &[TreeNode]| String::new();
+        let projects = vec![("monid".to_string(), true), ("fleet".to_string(), false)];
+        let t = group_items(items(), Group::Project, None, &projects, "laptop", &sum);
+        assert_eq!(
+            shape(&t),
+            vec![
+                ("★monid".into(), vec!["a2".into()]),
+                ("fleet".into(), vec!["a1".into(), "a4".into()]),
+                (OUTSIDE.into(), vec!["a3".into()]),
+            ]
+        );
+        let t = group_items(items(), Group::Status, None, &projects, "laptop", &sum);
+        let names: Vec<String> = shape(&t).into_iter().map(|(n, _)| n).collect();
+        assert_eq!(names, vec!["NEEDS YOU", "WORKING", "MERGED"]);
+        let t = group_items(items(), Group::Machine, None, &projects, "laptop", &sum);
+        assert_eq!(
+            shape(&t),
+            vec![
+                ("laptop".into(), vec!["a1".into(), "a3".into()]),
+                ("box1".into(), vec!["a2".into(), "a4".into()]),
+            ]
+        );
+        let t = group_items(
+            items(),
+            Group::None,
+            Some(StatusFilter::Working),
+            &projects,
+            "laptop",
+            &sum,
+        );
+        assert_eq!(t.len(), 2, "status filter keeps the two working rows");
+    }
 }

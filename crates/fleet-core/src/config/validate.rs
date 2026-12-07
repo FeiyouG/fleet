@@ -264,6 +264,7 @@ const SERVER: &[&str] = &[
     "exit_unattached_secs",
     "unattached_refresh_secs",
     "listen",
+    "review_detail_cache",
 ];
 const DEFAULTS: &[&str] = &[
     "agent",

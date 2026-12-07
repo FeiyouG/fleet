@@ -4,10 +4,13 @@
 //! error instead (the user asked for that server).
 
 use super::{build_id, discovery, Event, Health};
+use crate::lists::{self, Lists};
 use crate::model::Fleet;
 use anyhow::{anyhow, bail, Context, Result};
 use futures::Stream;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::Once;
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -41,6 +44,15 @@ pub struct Client {
     http: reqwest::Client,
     /// The config file the server reads (from its health), when it said.
     pub server_config: Option<PathBuf>,
+    /// The last copy of each list with its ETag, shared by the clones of this client. Only
+    /// the newest copy is kept.
+    lists: Arc<tokio::sync::Mutex<ListCache>>,
+}
+
+#[derive(Debug, Default)]
+struct ListCache {
+    etags: HashMap<&'static str, String>,
+    lists: Lists,
 }
 
 fn http(timeout: Option<Duration>) -> reqwest::Client {
@@ -72,6 +84,7 @@ pub async fn health_at(url: &str) -> Option<Health> {
         token,
         http: http(Some(Duration::from_secs(2))),
         server_config: None,
+        lists: Default::default(),
     };
     c.health().await.ok()
 }
@@ -87,6 +100,7 @@ pub async fn probe(explicit: Option<&str>) -> Probe {
         token,
         http: http(Some(Duration::from_secs(5))),
         server_config: None,
+        lists: Default::default(),
     };
     let resp = match c
         .http
@@ -230,17 +244,64 @@ impl Client {
         Ok(r.json().await?)
     }
 
+    /// The snapshot, joined from the server's lists ([`lists::assemble`]). Each list is asked
+    /// for with the ETag of the copy this client already has, so an unchanged list costs a
+    /// `304` and no body.
     pub async fn fleet(&self) -> Result<Fleet> {
-        let r = self
+        self.fleet_with(&lists::RESOURCES).await
+    }
+
+    /// Like [`Client::fleet`], asking the server only for `names` (the lists a `changed`
+    /// event named); the others are taken from this client's last copy.
+    pub async fn fleet_with(&self, names: &[impl AsRef<str>]) -> Result<Fleet> {
+        let mut cache = self.lists.lock().await;
+        // A list never fetched yet is fetched whatever the caller asked.
+        let wanted: Vec<&'static str> = lists::RESOURCES
+            .iter()
+            .copied()
+            .filter(|n| names.iter().any(|x| x.as_ref() == *n) || !cache.etags.contains_key(n))
+            .collect();
+        let fetches = wanted.iter().map(|name| {
+            let etag = cache.etags.get(name).cloned();
+            async move { (*name, self.list(name, etag.as_deref()).await) }
+        });
+        for (name, got) in futures::future::join_all(fetches).await {
+            if let Some((etag, body)) = got? {
+                cache
+                    .lists
+                    .set(name, &body)
+                    .with_context(|| format!("parsing GET /v1/{name}"))?;
+                cache.etags.insert(name, etag);
+            }
+        }
+        Ok(lists::assemble(&cache.lists))
+    }
+
+    /// `GET /v1/<name>`: `None` when the server answered 304 (the copy with `etag` is current).
+    async fn list(&self, name: &str, etag: Option<&str>) -> Result<Option<(String, Vec<u8>)>> {
+        let mut req = self
             .http
-            .get(format!("{}/v1/fleet", self.base))
+            .get(format!("{}/v1/{name}", self.base))
             .bearer_auth(&self.token)
-            .timeout(Duration::from_secs(70))
+            .timeout(Duration::from_secs(70));
+        if let Some(e) = etag {
+            req = req.header(reqwest::header::IF_NONE_MATCH, e);
+        }
+        let r = req
             .send()
             .await
-            .context("GET /v1/fleet")?
-            .error_for_status()?;
-        Ok(r.json().await?)
+            .with_context(|| format!("GET /v1/{name}"))?;
+        if r.status() == reqwest::StatusCode::NOT_MODIFIED {
+            return Ok(None);
+        }
+        let r = r.error_for_status()?;
+        let etag = r
+            .headers()
+            .get(reqwest::header::ETAG)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_string();
+        Ok(Some((etag, r.bytes().await?.to_vec())))
     }
 
     pub async fn persist(&self) -> Result<()> {
@@ -254,7 +315,7 @@ impl Client {
     }
 
     /// `POST /v1/refresh`: the server drops the named caches and ticks now. The new snapshot
-    /// arrives as the next `snapshot` event.
+    /// arrives as the next `changed` event.
     pub async fn refresh(&self, r: super::api::Refresh) -> Result<()> {
         self.http
             .post(format!("{}/v1/refresh", self.base))
@@ -292,7 +353,7 @@ impl Client {
         Ok(ReceiverStream::new(rx))
     }
 
-    /// `GET /v1/fleet` with the error text a user can read.
+    /// [`Client::fleet`] with the error text a user can read.
     pub async fn fleet_or_explain(&self) -> Result<Fleet> {
         self.fleet()
             .await
@@ -339,12 +400,19 @@ impl SseParser {
         let name = self.event.take();
         let data = std::mem::take(&mut self.data);
         match name.as_deref() {
-            Some("snapshot") => {
+            Some("changed") => {
                 let v: serde_json::Value = serde_json::from_str(&data).ok()?;
                 let taken_at = v
                     .get("taken_at")
                     .and_then(|t| serde_json::from_value(t.clone()).ok());
-                Some(Event::Snapshot { taken_at })
+                let resources = v
+                    .get("resources")
+                    .and_then(|r| serde_json::from_value(r.clone()).ok())
+                    .unwrap_or_default();
+                Some(Event::Changed {
+                    taken_at,
+                    resources,
+                })
             }
             _ => None,
         }
@@ -359,16 +427,20 @@ mod tests {
     fn sse_parser_handles_split_chunks_and_pings() {
         let mut p = SseParser::default();
         let mut got = vec![];
-        got.extend(p.feed(b": ping\n\nevent: snap"));
-        got.extend(p.feed(b"shot\ndata: {\"taken_at\":"));
-        got.extend(p.feed(b"\"2026-12-02T10:00:00Z\"}\n\n"));
+        got.extend(p.feed(b": ping\n\nevent: chan"));
+        got.extend(p.feed(b"ged\ndata: {\"taken_at\":"));
+        got.extend(p.feed(b"\"2026-12-02T10:00:00Z\",\"resources\":[\"agents\"]}\n\n"));
         assert_eq!(got.len(), 1);
         match &got[0] {
-            Event::Snapshot { taken_at } => {
+            Event::Changed {
+                taken_at,
+                resources,
+            } => {
                 assert_eq!(
                     taken_at.map(|t| t.to_rfc3339()),
                     Some("2026-12-02T10:00:00+00:00".to_string())
                 );
+                assert_eq!(resources, &vec!["agents".to_string()]);
             }
         }
         // Unknown event names are dropped, not errors.

@@ -303,6 +303,7 @@ impl Engine {
                 machine_id: t.machine_id,
                 path: t.path,
                 tmux_session: t.tmux_session,
+                created_at: Some(t.created_at),
             })
             .collect();
         fleet.warnings = warnings;

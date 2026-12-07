@@ -1,0 +1,311 @@
+//! Finding the fleet server and reading from it. The window never talks HTTP itself: the
+//! shell holds the token, fetches lists with their ETags, and turns `/v1/events` into window
+//! events (`fleet://changed`, `fleet://link`). Same discovery as the TUI (`server.json`,
+//! `server.token`); the version must match, like an explicit `--server`.
+
+use anyhow::{anyhow, bail, Context, Result};
+use fleet_core::server::{self, client, discovery, Event, Health};
+use futures::StreamExt;
+use serde::Serialize;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, State};
+use tokio::sync::Mutex;
+
+#[derive(Default)]
+pub struct Link {
+    conn: Mutex<Option<Conn>>,
+    events_running: AtomicBool,
+}
+
+#[derive(Clone)]
+struct Conn {
+    url: String,
+    token: String,
+    http: reqwest::Client,
+}
+
+#[derive(Serialize)]
+pub struct ConnectInfo {
+    pub url: String,
+    pub server_version: String,
+    pub app_version: String,
+    /// True when this call started the server.
+    pub started: bool,
+    pub config_path: Option<PathBuf>,
+    pub config_error: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct ListBody {
+    /// 200 with a body, or 304 (the copy with the sent ETag is current).
+    pub status: u16,
+    pub etag: String,
+    pub body: String,
+}
+
+/// macOS starts apps from Finder with a bare PATH (`/usr/bin:/bin:…`), so `fleet`, `tmux`,
+/// `git`, `gh` and `glab` would not be found. Take the PATH a login shell has.
+pub fn fix_path() {
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+    let out = std::process::Command::new(&shell)
+        .args(["-ilc", "printf '__FLEET_PATH__%s' \"$PATH\""])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output();
+    if let Ok(o) = out {
+        let s = String::from_utf8_lossy(&o.stdout);
+        if let Some(p) = s.rsplit("__FLEET_PATH__").next() {
+            let p = p.trim();
+            if !p.is_empty() {
+                // What the app was started with comes first (a terminal's PATH, a test's stubs).
+                let mine = std::env::var("PATH").unwrap_or_default();
+                std::env::set_var("PATH", format!("{mine}:{p}"));
+            }
+        }
+    }
+    // A window started from a terminal inside tmux must still attach as its own client.
+    std::env::remove_var("TMUX");
+    std::env::remove_var("TMUX_PANE");
+}
+
+/// The `fleet` binary: `$FLEET_BIN`, else the first `fleet` on PATH.
+pub fn fleet_bin() -> Result<PathBuf> {
+    if let Ok(p) = std::env::var("FLEET_BIN") {
+        return Ok(p.into());
+    }
+    let path = std::env::var("PATH").unwrap_or_default();
+    std::env::split_paths(&path)
+        .map(|d| d.join("fleet"))
+        .find(|p| p.is_file())
+        .ok_or_else(|| anyhow!("no `fleet` on PATH; install fleet or set FLEET_BIN"))
+}
+
+async fn run_fleet(args: &[&str]) -> Result<()> {
+    let st = tokio::process::Command::new(fleet_bin()?)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .await
+        .with_context(|| format!("fleet {}", args.join(" ")))?;
+    if !st.status.success() {
+        bail!(
+            "fleet {}: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&st.stderr).trim()
+        );
+    }
+    Ok(())
+}
+
+async fn health(http: &reqwest::Client, url: &str, token: &str) -> Result<Health> {
+    let r = http
+        .get(format!("{url}/v1/health"))
+        .bearer_auth(token)
+        .timeout(Duration::from_secs(3))
+        .send()
+        .await?;
+    if r.status() == reqwest::StatusCode::UNAUTHORIZED {
+        bail!(
+            "the fleet server rejected the token in {}",
+            discovery::token_path().display()
+        );
+    }
+    Ok(r.error_for_status()?.json().await?)
+}
+
+/// The running server, or `None` when nothing answers.
+async fn find(http: &reqwest::Client) -> Option<(String, String, Result<Health>)> {
+    let (url, _) = client::resolve_url(None)?;
+    let token = discovery::client_token()?;
+    let h = health(http, &url, &token).await;
+    if let Err(e) = &h {
+        if e.is::<reqwest::Error>() {
+            return None; // stale server.json
+        }
+    }
+    Some((url, token, h))
+}
+
+#[tauri::command]
+pub async fn connect(app: AppHandle, link: State<'_, Link>) -> Result<ConnectInfo, String> {
+    connect_inner(app, &link)
+        .await
+        .map_err(|e| format!("{e:#}"))
+}
+
+async fn connect_inner(app: AppHandle, link: &Link) -> Result<ConnectInfo> {
+    let http = reqwest::Client::builder()
+        .connect_timeout(Duration::from_millis(800))
+        .build()?;
+    let mut started = false;
+    let mut found = find(&http).await;
+    if found.is_none() {
+        // A persistent server, like `fleet server start`: it outlives the window.
+        run_fleet(&["server", "start"]).await?;
+        started = true;
+        for _ in 0..50 {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            found = find(&http).await;
+            if found.is_some() {
+                break;
+            }
+        }
+    }
+    let (url, token, h) =
+        found.context("the fleet server did not start; see `fleet server status`")?;
+    let h = h?;
+    if h.version != server::VERSION {
+        bail!(
+            "The fleet server runs version {}, this app is {}. Restart the server.",
+            h.version,
+            server::VERSION
+        );
+    }
+    *link.conn.lock().await = Some(Conn {
+        url: url.clone(),
+        token,
+        http,
+    });
+    if !link.events_running.swap(true, Ordering::SeqCst) {
+        tauri::async_runtime::spawn(follow(app));
+    }
+    Ok(ConnectInfo {
+        url,
+        server_version: h.version,
+        app_version: server::VERSION.into(),
+        started,
+        config_path: h.config_path,
+        config_error: h.config_error,
+    })
+}
+
+/// Follow `/v1/events` for as long as the app runs: `fleet://changed` per tick with the lists
+/// that changed, `fleet://link` when the link drops or comes back. Holding the stream open
+/// makes the server tick at the attached rate, as for the TUI.
+async fn follow(app: AppHandle) {
+    loop {
+        if let Some((u, _)) = client::resolve_url(None) {
+            match client::probe(Some(&u)).await {
+                client::Probe::Ok(c) => {
+                    if let Ok(mut ev) = c.events().await {
+                        let _ = app.emit("fleet://link", "attached");
+                        // A reconnect may have missed ticks: ask for everything once.
+                        let _ = app.emit("fleet://changed", fleet_core::lists::RESOURCES.to_vec());
+                        while let Some(Event::Changed { resources, .. }) = ev.next().await {
+                            let _ = app.emit("fleet://changed", resources);
+                        }
+                    }
+                }
+                client::Probe::VersionMismatch { server, .. } => {
+                    let _ = app.emit("fleet://link", format!("mismatch:{server}"));
+                }
+                _ => {}
+            }
+        }
+        let _ = app.emit("fleet://link", "reconnecting");
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+async fn conn(link: &Link) -> Result<Conn, String> {
+    link.conn
+        .lock()
+        .await
+        .clone()
+        .ok_or_else(|| "not connected to a fleet server".to_string())
+}
+
+/// `GET /v1/<name>` with the ETag of the copy the window has.
+#[tauri::command]
+pub async fn fetch_list(
+    link: State<'_, Link>,
+    name: String,
+    etag: Option<String>,
+) -> Result<ListBody, String> {
+    let c = conn(&link).await?;
+    let mut req = c
+        .http
+        .get(format!("{}/v1/{name}", c.url))
+        .bearer_auth(&c.token)
+        .timeout(Duration::from_secs(70));
+    if let Some(e) = &etag {
+        req = req.header(reqwest::header::IF_NONE_MATCH, e);
+    }
+    let r = req
+        .send()
+        .await
+        .map_err(|e| format!("GET /v1/{name}: {e}"))?;
+    let status = r.status().as_u16();
+    let etag = r
+        .headers()
+        .get(reqwest::header::ETAG)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
+    if status == 304 {
+        return Ok(ListBody {
+            status,
+            etag,
+            body: String::new(),
+        });
+    }
+    let body = r.text().await.map_err(|e| e.to_string())?;
+    if !(200..300).contains(&status) {
+        return Err(format!("GET /v1/{name}: {status} {body}"));
+    }
+    Ok(ListBody { status, etag, body })
+}
+
+/// `GET /v1/reviews/{key}`: one MR/PR in detail (JSON text).
+#[tauri::command]
+pub async fn fetch_review(link: State<'_, Link>, key: String) -> Result<String, String> {
+    let c = conn(&link).await?;
+    let enc = key
+        .replace('%', "%25")
+        .replace('/', "%2F")
+        .replace('#', "%23");
+    let r = c
+        .http
+        .get(format!("{}/v1/reviews/{enc}", c.url))
+        .bearer_auth(&c.token)
+        .timeout(Duration::from_secs(120))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let ok = r.status().is_success();
+    let body = r.text().await.map_err(|e| e.to_string())?;
+    if !ok {
+        let msg = serde_json::from_str::<serde_json::Value>(&body)
+            .ok()
+            .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(String::from))
+            .unwrap_or(body);
+        return Err(msg);
+    }
+    Ok(body)
+}
+
+/// `POST /v1/refresh`: the server drops the named caches and ticks now.
+#[tauri::command]
+pub async fn refresh(link: State<'_, Link>, reviews: bool, machines: bool) -> Result<(), String> {
+    let c = conn(&link).await?;
+    c.http
+        .post(format!("{}/v1/refresh", c.url))
+        .bearer_auth(&c.token)
+        .json(&serde_json::json!({ "reviews": reviews, "machines": machines }))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// `fleet server kill`, then connect again (which starts a server of this version).
+#[tauri::command]
+pub async fn server_restart(app: AppHandle, link: State<'_, Link>) -> Result<ConnectInfo, String> {
+    run_fleet(&["server", "kill"]).await.ok();
+    *link.conn.lock().await = None;
+    connect_inner(app, &link)
+        .await
+        .map_err(|e| format!("{e:#}"))
+}

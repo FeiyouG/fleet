@@ -1,0 +1,32 @@
+{
+  "mr": {
+    "iid": 514, "title": "Fix the login redirect loop", "state": "opened", "draft": false,
+    "author": {"username": "alice"}, "source_branch": "fix/login", "target_branch": "main",
+    "sha": "abc1234def", "web_url": "https://gitlab.com/g/p/-/merge_requests/514",
+    "updated_at": "2026-12-06T10:00:00Z", "detailed_merge_status": "ci_must_pass",
+    "head_pipeline": {"id": 99, "status": "failed"},
+    "description": "Fixes the loop.\n\n- [x] tests"
+  },
+  "discussions": [
+    {"notes": [
+      {"system": false, "resolvable": true, "resolved": false, "body": "Should this handle the expired token case?",
+       "author": {"username": "alice"}, "created_at": "2026-12-06T09:00:00Z",
+       "position": {"new_path": "src/auth.ts", "old_path": "src/auth.ts", "new_line": 42, "old_line": null}},
+      {"system": false, "resolvable": true, "resolved": false, "body": "Yes, added.",
+       "author": {"username": "bob"}, "created_at": "2026-12-06T09:30:00Z"}
+    ]},
+    {"notes": [{"system": true, "body": "added 1 commit", "author": {"username": "bob"}}]},
+    {"notes": [{"system": false, "resolvable": false, "resolved": false, "body": "LGTM overall",
+       "author": {"username": "carol"}, "created_at": "2026-12-06T09:45:00Z"}]}
+  ],
+  "diffs": [
+    {"old_path": "src/auth.ts", "new_path": "src/auth.ts", "new_file": false, "renamed_file": false,
+     "deleted_file": false, "diff": "@@ -40,3 +40,4 @@\n const a = 1\n-redirect()\n+if (!expired) redirect()\n+log()\n"},
+    {"old_path": "src/redirect.test.ts", "new_path": "src/redirect.test.ts", "new_file": true,
+     "renamed_file": false, "deleted_file": false, "diff": "@@ -0,0 +1,2 @@\n+test('x')\n+test('y')\n"}
+  ],
+  "jobs": [
+    {"name": "lint", "stage": "test", "status": "success", "web_url": "https://gitlab.com/g/p/-/jobs/1"},
+    {"name": "unit", "stage": "test", "status": "failed", "web_url": "https://gitlab.com/g/p/-/jobs/2"}
+  ]
+}

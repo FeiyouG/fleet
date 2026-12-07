@@ -2,12 +2,13 @@
 //! Project level hides only when the project scope pins it).
 
 use super::{
-    in_machine_scope, render_table, review_cell, state_cell, task_of, tree_label, where_cell, Node,
-    NodeData, RowKey, TreeNode, OUTSIDE,
+    bucket_agent, created_at, in_machine_scope, machine_of, render_table, review_cell, sections,
+    state_cell, task_of, tree_label, where_cell, Item, Node, NodeData, RowKey, Tab, TreeNode,
 };
-use crate::tui::app::{App, SortMode};
+use crate::tui::app::App;
 use crate::tui::util::{self, dim, trunc};
 use fleet_core::model::{Activity, OverviewRow};
+use fleet_core::views::Sort;
 use ratatui::prelude::*;
 use ratatui::widgets::{Cell, Row};
 
@@ -18,12 +19,10 @@ fn in_project(app: &App, r: &OverviewRow) -> bool {
     }
 }
 
-/// (project, row, sort key)
-type Sorted = (Option<String>, TreeNode, (u8, i64, String));
-
-/// Every agent in scope, sorted, with the project it belongs to.
-fn agents(app: &App) -> Vec<(Option<String>, TreeNode)> {
-    let mut rows: Vec<Sorted> = vec![];
+/// Every agent in scope, filtered by nothing but the scopes, sorted by the view's sort.
+pub fn items(app: &App) -> Vec<Item> {
+    let sort = app.prefs(Tab::Agents).sort;
+    let mut rows: Vec<(Item, (u8, i64, String))> = vec![];
     for r in app.fleet.overview.iter().filter(|r| in_project(app, r)) {
         let review = r
             .reviews
@@ -42,30 +41,39 @@ fn agents(app: &App) -> Vec<(Option<String>, TreeNode)> {
                 .and_then(|t| r.panes.iter().find(|p| p.target() == *t))
                 .cloned();
             let age = -a.last_activity.map(|t| t.timestamp()).unwrap_or(0);
-            let sort = match app.sort {
-                SortMode::Severity => (a.activity as u8, age, String::new()),
-                SortMode::Activity => (0, age, String::new()),
-                SortMode::Name => (0, 0, r.name()),
+            let key = match sort {
+                Sort::Status => (a.activity as u8, age, String::new()),
+                Sort::Updated => (0, age, String::new()),
+                Sort::Created => (
+                    0,
+                    -created_at(app, r.worktree.as_ref().map(|w| w.path.as_path())),
+                    String::new(),
+                ),
+                Sort::Name => (0, 0, r.name()),
             };
             let project = r.repo().map(String::from);
             rows.push((
-                project.clone(),
-                TreeNode::leaf(
-                    RowKey::Agent(a.pid),
-                    NodeData::Agent {
-                        agent: a.clone(),
-                        worktree: r.worktree.clone(),
-                        review: review.clone(),
-                        pane,
-                        project,
-                    },
-                ),
-                sort,
+                Item {
+                    project: project.clone(),
+                    status: bucket_agent(a.activity, r.overall),
+                    machine: machine_of(app, a.machine.as_deref()).1,
+                    node: TreeNode::leaf(
+                        RowKey::Agent(a.pid),
+                        NodeData::Agent {
+                            agent: a.clone(),
+                            worktree: r.worktree.clone(),
+                            review: review.clone(),
+                            pane,
+                            project,
+                        },
+                    ),
+                },
+                key,
             ));
         }
     }
-    rows.sort_by(|a, b| a.2.cmp(&b.2));
-    rows.into_iter().map(|(p, n, _)| (p, n)).collect()
+    rows.sort_by(|a, b| a.1.cmp(&b.1));
+    rows.into_iter().map(|(i, _)| i).collect()
 }
 
 fn summary(nodes: &[TreeNode]) -> String {
@@ -85,39 +93,9 @@ fn summary(nodes: &[TreeNode]) -> String {
 }
 
 pub fn build(app: &App) -> Vec<TreeNode> {
-    let mut all = agents(app);
-    if app.tabs.project.is_some() {
-        return all.into_iter().map(|(_, n)| n).collect();
-    }
-    let mut out = vec![];
-    for p in &app.cfg.projects {
-        let (mine, rest): (Vec<_>, Vec<_>) = all
-            .into_iter()
-            .partition(|(proj, _)| proj.as_deref() == Some(p.name.as_str()));
-        all = rest;
-        let mine: Vec<TreeNode> = mine.into_iter().map(|(_, n)| n).collect();
-        out.push(TreeNode::new(
-            RowKey::Project(p.name.clone()),
-            NodeData::Project {
-                name: p.name.clone(),
-                summary: summary(&mine),
-            },
-            mine,
-        ));
-    }
-    // What is left: agents in no configured project.
-    if !all.is_empty() {
-        let rest: Vec<TreeNode> = all.into_iter().map(|(_, n)| n).collect();
-        out.push(TreeNode::new(
-            RowKey::Project(OUTSIDE.into()),
-            NodeData::Project {
-                name: OUTSIDE.into(),
-                summary: summary(&rest),
-            },
-            rest,
-        ));
-    }
-    out
+    sections(app, Tab::Agents, items(app), &|_| true, &|_, nodes| {
+        summary(nodes)
+    })
 }
 
 pub fn draw(f: &mut Frame, area: Rect, app: &mut App, nodes: &[Node], selected: usize) {

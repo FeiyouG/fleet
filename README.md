@@ -1,7 +1,7 @@
 # fleet
 
-A terminal UI that tracks and launches your local coding agents across tmux,
-git worktrees and code reviews. Built for one workflow: many `opencode`
+A terminal UI (and a macOS app, see [Desktop app](#desktop-app)) that tracks and launches your
+local coding agents across tmux, git worktrees and code reviews. Built for one workflow: many `opencode`
 sessions in tmux, one worktree each, GitLab merge requests, Plannotator plan
 reviews in the browser.
 
@@ -114,6 +114,21 @@ itself.
 the same binary). After you rebuild or upgrade fleet, commands print `the server runs another
 build of fleet …; run: fleet server kill` and snapshot by themselves until you do.
 
+**API.** The server serves the snapshot as lists, one per kind of thing, each row once and
+pointing at the others by `key` (`agent:local:4242`, `wt:local:/path`, `github:owner/repo!12`):
+
+| route | what |
+|---|---|
+| `GET /v1/meta` | when the snapshot was taken, collector warnings |
+| `GET /v1/agents`, `/v1/panes`, `/v1/worktrees`, `/v1/reviews`, `/v1/machines`, `/v1/tasks` | `{"items": [...]}`, each with an ETag (`If-None-Match` → `304`) |
+| `GET /v1/reviews/{key}` | one MR/PR in detail: description, CI jobs, threads with comments (the PR conversation too), changed files with diffs (up to 500 files and threads, each diff cut at 2,000 lines), fetched with your `glab`/`gh` login and kept for `review_ttl_secs` (at most `server.review_detail_cache`, 50) |
+| `GET /v1/events` | Server-Sent Events: `changed` after each snapshot, naming the lists that changed |
+| `GET /v1/health`, `POST /v1/refresh`, `POST /v1/persist` | status, snapshot now, keep running after the last client |
+
+Responses are gzip-compressed. A client fetches only what a `changed` event names, with the ETag
+of the copy it has; joined back, the lists are exactly what `fleet status --json` prints. The
+server keeps only its newest snapshot, in memory.
+
 Every request carries a bearer token from `~/.local/share/fleet/server.token` (mode 0600;
 `fleet server token` prints the path). `~/.local/share/fleet/server.json` says where the server
 listens; `server.log` is its log. Without a server (none running and `server.auto_start = false`,
@@ -134,8 +149,46 @@ server = {
   exit_unattached_secs = 10,      -- a TUI-forked server exits this long after its last client leaves
   unattached_refresh_secs = 30,   -- snapshot interval while nobody is attached
   listen = "127.0.0.1:7788",
+  review_detail_cache = 50,       -- MR/PR details kept in memory for the desktop app
 }
 ```
+
+## Desktop app
+
+`apps/desktop` is fleet in a window (macOS first; Tauri 2 + React, so Windows, Linux and a
+browser can follow). It shows what the TUI shows and does what the TUI does:
+
+- the same four views (Agents, Machines, Worktrees, Reviews; `⌘1`…`⌘4`), organised the same way
+  as the TUI (group, sort, status filter, pinned projects; see [Organising views](#organising-views));
+- a task's **plan**, live: the agent's Plannotator page inside the app, so you read, annotate and
+  approve it there;
+- its **MR/PR**, drawn by the app: description, CI jobs, threads with comments, diffs. It comes
+  from the server through the `glab`/`gh` login fleet already uses, so there is nothing to log in to;
+- a **terminal** attached to the agent's tmux pane (closing it only detaches), or a shell in the
+  worktree;
+- the actions: new task, message the agent, stop, rename, close (shows what goes and refuses to
+  lose work), gc, push, pull, review agents, machine pause/resume/…, and `⌘K` for all of them;
+- a notification when an agent starts waiting on you or a task turns failed or ready.
+
+![Plan](apps/desktop/docs/plan.png)
+![Review](apps/desktop/docs/review.png)
+
+It reads from the fleet server (it starts one when none runs) and makes changes itself, with the
+same code the TUI uses; there is no other backend. Run it from a checkout (needs Node 22+, pnpm
+and Rust):
+
+```bash
+cd apps/desktop
+pnpm install
+pnpm tauri dev                          # the app, rebuilding as you edit
+pnpm tauri build --bundles app          # target/release/bundle/macos/fleet.app (not signed)
+pnpm dev                                # a read-only preview in your browser at localhost:1420
+```
+
+The app finds `fleet` on your login shell's `PATH` (or `$FLEET_BIN`) and must be the same
+version as the server; after an upgrade it offers to restart the server.
+`scripts/desktop-demo.sh` starts a scratch fleet (stub agents, one with a plan, a stub `gh` with
+one PR) to try it without touching your own tasks.
 
 ### Config: `~/.config/fleet/init.lua`
 
@@ -414,6 +467,24 @@ selected row's machine. The header shows both scopes: `project: … machine: …
 **Projects:** `p`/`P` cycle `project1 → project2 → all`; under `all`, Worktrees and Reviews get one
 foldable section per project plus "outside projects". `:project [name|all]` and `--project` set it.
 
+### Organising views
+
+Agents, Worktrees and Reviews can each be organised your way, and the desktop app shows the same
+(both read and write `~/.local/share/fleet/views.json`):
+
+- **group** by project (default), status (needs you, working, idle, ready, failed, merged),
+  machine, or not at all: `Space v g` cycles it;
+- **sort** by status (needs you first, default), updated, created (newest task first) or name: `S`;
+- **status filter**: show only one status, `Space v s` cycles all → needs you → … → merged;
+- **projects**: `Space v p` pins the row's project (★, always first), `Space v K` / `Space v J`
+  move it up or down; folded sections stay folded (`g a`/`g w`/`g v` show the target's section
+  without unfolding it for good); `Space v r` resets the tab.
+
+Each change rewrites only what changed, so the TUI and the app can both be open. A
+`views.json` that does not parse is reported and left alone until you fix or delete it.
+
+The header shows the current `group: … sort: … status: …`.
+
 A Vim user should be able to drive fleet blind. Motions are Vim's; `Space` is the **leader**
 and opens a menu for the selected row showing only what applies to it; `Space t` opens the
 tasks menu. Every key below comes from the config (`fleet keys`, `fleet keys --project P`).
@@ -429,7 +500,7 @@ tasks menu. Every key below comes from the config (`fleet keys`, `fleet keys --p
 | `i` | detail panel |
 | `[p` / `]p` | previous / next project scope |
 | `[m` / `]m`, `M` | previous / next machine scope · pin this row's machine |
-| `r`, `R`, `S` | refresh now / refresh reviews / cycle sort |
+| `r`, `R`, `S` | refresh now / refresh reviews / cycle sort (status → updated → created → name) |
 | `q` · `Space q` | quit (a TUI-forked server follows 10 s later) · detach: quit and keep the server |
 | `:` | run any `fleet …` subcommand, or `:project X` |
 | `g a/m/w/v` | this row in Agents / Machines / Worktrees / Reviews |
@@ -438,7 +509,7 @@ tasks menu. Every key below comes from the config (`fleet keys`, `fleet keys --p
 | `Space` … review row | `r` review / re-review · `o` open · `y` copy · `w` worktrees · `a` agents · `f` filter preset |
 | `Space` … session row | `x` kill session · `n` rename |
 | `Space` … machine row | `S` shell · `z` pause · `r` resume · `k` keep awake 1h · `i` idle pause 10m → 30m → off · `s` stop/start · `D` delete |
-| `Space` … any row | `g` gc · `c` columns · `q` detach · `t` tasks → each task's `key` (`s` start, `r` review, `e` explain, yours) |
+| `Space` … any row | `g` gc · `c` columns · `q` detach · `t` tasks → each task's `key` (`s` start, `r` review, `e` explain, yours) · `v` view → `g` group · `s` status filter · `p` pin project · `K`/`J` move project · `r` reset |
 
 `?` shows the effective map. A key value that is a chord (`"a s"`) or a modified key (`C-n`) is
 a top-level binding, so old-style overrides keep working.
@@ -458,18 +529,20 @@ joins them local-first:
 
 plus the tmux helper (`list-panes -a`). The join walks pid → tmux pane → cwd →
 worktree → branch → review. Every type in `fleet_core::model` is `Serialize`,
-so `fleet status --json`, `GET /v1/fleet` on the server and the TUI all render
-the same data. The server (`fleet_core::server`) owns the loop; the TUI and the
-CLI read `GET /v1/fleet` and follow `GET /v1/events` (Server-Sent Events, one
-`snapshot` event per tick), falling back to an in-process snapshot when no
-server answers. Status rules live in `status.rs` and are unit-tested on
+so `fleet status --json`, the server's lists and the TUI all render the same
+data. The server (`fleet_core::server`) owns the loop and serves the snapshot
+as lists (`fleet_core::lists`: `split` a snapshot into lists, `assemble` them
+back); the TUI and the CLI fetch the lists and follow `GET /v1/events`
+(Server-Sent Events, one `changed` event per tick naming the lists that moved),
+falling back to an in-process snapshot when no server answers. The desktop app
+reads the same lists. Status rules live in `status.rs` and are unit-tested on
 fixtures captured from a real machine.
 
 See `DESIGN.md` for the approved design (screens, state model, sequence diagrams).
 
 ## Status
 
-v0.2, built for one person's workflow (opencode + tmux + GitLab/GitHub). Issues and PRs welcome at
+v0.3, built for one person's workflow (opencode + tmux + GitLab/GitHub). Issues and PRs welcome at
 [github.com/FeiyouG/fleet](https://github.com/FeiyouG/fleet).
 
 ## License

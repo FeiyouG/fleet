@@ -1,0 +1,25 @@
+{
+  "node": {
+    "number": 12, "title": "Add the thing", "url": "https://github.com/o/r/pull/12",
+    "updatedAt": "2026-12-06T10:00:00Z", "state": "OPEN", "isDraft": false, "mergeable": "MERGEABLE",
+    "headRefName": "feat/thing", "baseRefName": "main", "headRefOid": "0123456789abcdef",
+    "author": {"login": "bob"}, "body": "Adds the thing.",
+    "comments": {"nodes": [{"author": {"login": "carol"}, "body": "Looks good overall.", "createdAt": "2026-12-06T08:00:00Z"},
+      {"author": {"login": "bob"}, "body": "Thanks!", "createdAt": "2026-12-06T08:10:00Z"}]},
+    "latestReviews": {"nodes": []},
+    "reviewThreads": {"totalCount": 1, "nodes": [{"isResolved": false}]},
+    "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "FAILURE"}}}]},
+    "detailThreads": {"nodes": [{"isResolved": false, "path": "src/a.rs", "line": null, "originalLine": 7,
+      "comments": {"nodes": [{"author": {"login": "alice"}, "body": "nit", "createdAt": "2026-12-06T09:00:00Z"}]}}]},
+    "checks": {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {"nodes": [
+      {"__typename": "CheckRun", "name": "test", "status": "COMPLETED", "conclusion": "SUCCESS",
+       "detailsUrl": "https://github.com/o/r/runs/1", "checkSuite": {"workflowRun": {"workflow": {"name": "CI"}}}},
+      {"__typename": "StatusContext", "context": "deploy/preview", "state": "FAILURE", "targetUrl": "https://ci.example/2"}
+    ]}}}}]}
+  },
+  "files": [
+    {"filename": "src/a.rs", "status": "modified", "additions": 3, "deletions": 1, "changes": 4,
+     "patch": "@@ -1,2 +1,4 @@\n-a\n+b\n+c\n+d"},
+    {"filename": "img.png", "previous_filename": "old.png", "status": "renamed", "additions": 0, "deletions": 0, "changes": 1}
+  ]
+}

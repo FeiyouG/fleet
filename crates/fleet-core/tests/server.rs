@@ -106,10 +106,43 @@ async fn server_lifecycle() {
     assert!(h.last_snapshot_ms.is_some());
     assert!(h.served_requests >= 3);
 
-    // Attaching: one snapshot event within refresh_secs + 1.
+    // Lists: an ETag, 304 when it matches, 404 for the old /v1/fleet.
+    let get = |path: &str| {
+        raw.get(format!("{}{path}", d.url))
+            .bearer_auth(token.trim())
+            .header("accept-encoding", "gzip")
+    };
+    let r = get("/v1/agents").send().await.unwrap();
+    assert_eq!(r.status(), 200);
+    let etag = r.headers()["etag"].to_str().unwrap().to_string();
+    let r = get("/v1/agents")
+        .header("if-none-match", &etag)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 304);
+    let r = get("/v1/reviews").send().await.unwrap();
+    let body: serde_json::Value = r.json().await.unwrap();
+    assert!(body["items"].is_array());
+    assert_eq!(get("/v1/fleet").send().await.unwrap().status(), 404);
+    // An MR of a source no project configures.
+    let r = get("/v1/reviews/gitlab:nobody%2Fnothing!1")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 404);
+
+    // Attaching: one `changed` event within refresh_secs + 1, naming lists.
     let mut ev = c.events().await.unwrap();
     let first = timeout(Duration::from_secs(5), ev.next()).await.unwrap();
-    assert!(matches!(first, Some(Event::Snapshot { .. })));
+    match first {
+        Some(Event::Changed { resources, .. }) => {
+            assert!(resources
+                .iter()
+                .all(|r| fleet_core::lists::RESOURCES.contains(&r.as_str())))
+        }
+        other => panic!("expected a changed event, got {other:?}"),
+    }
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(c.health().await.unwrap().attached, 1);
 

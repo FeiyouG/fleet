@@ -1,17 +1,21 @@
-//! The HTTP API. Four routes, all behind the bearer token:
+//! The HTTP API, every route behind the bearer token, gzip when the client accepts it:
 //!
 //! ```text
 //! GET  /v1/health   -> Health
-//! GET  /v1/fleet    -> Fleet (the last snapshot; identical to `fleet status --json`)
-//! GET  /v1/events   -> text/event-stream: `event: snapshot` per tick, `: ping` every 15 s.
-//!                      Holding it open = attached.
+//! GET  /v1/meta, /v1/agents, /v1/panes, /v1/worktrees, /v1/reviews, /v1/machines, /v1/tasks
+//!                   -> one list of the last snapshot (see `crate::lists`), with an ETag;
+//!                      304 when `If-None-Match` matches
+//! GET  /v1/reviews/{key} -> ReviewDetail of one MR/PR (`gitlab:group/project!514`), fetched
+//!                      from the forge on demand and cached
+//! GET  /v1/events   -> text/event-stream: `event: changed` per tick with the lists whose
+//!                      ETag changed, `: ping` every 15 s. Holding it open = attached.
 //! POST /v1/persist  -> 204: turn exit-unattached off (what detach does)
 //! POST /v1/refresh  -> 202: body {"reviews": bool, "machines": bool} (both optional): drop
 //!                      those caches and tick now; the result arrives as the next event
 //! ```
 
 use super::{Event, State};
-use axum::extract::State as AxState;
+use axum::extract::{Path as AxPath, State as AxState};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
@@ -28,13 +32,21 @@ use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::StreamExt;
 
 pub fn router(state: Arc<State>) -> Router {
-    Router::new()
+    let mut r = Router::new()
         .route("/v1/health", get(health))
-        .route("/v1/fleet", get(fleet))
         .route("/v1/events", get(events))
         .route("/v1/persist", post(persist))
         .route("/v1/refresh", post(refresh))
-        .layer(middleware::from_fn_with_state(state.clone(), auth))
+        .route("/v1/reviews/{*key}", get(review_detail));
+    for name in crate::lists::RESOURCES {
+        r = r.route(
+            &format!("/v1/{name}"),
+            get(move |st: AxState<Arc<State>>, h: HeaderMap| list(st, h, name)),
+        );
+    }
+    r.layer(middleware::from_fn_with_state(state.clone(), auth))
+        // Server-Sent Events are never compressed (tower-http skips text/event-stream).
+        .layer(tower_http::compression::CompressionLayer::new())
         .with_state(state)
 }
 
@@ -70,16 +82,70 @@ async fn health(AxState(st): AxState<Arc<State>>) -> Json<super::Health> {
     Json(st.health())
 }
 
-/// The last snapshot. Right after start there is none yet: wait for the first tick (bounded).
-async fn fleet(AxState(st): AxState<Arc<State>>) -> Response {
-    let mut rx = st.latest.subscribe();
+/// One list of the last snapshot. Right after start there is none yet: wait for the first
+/// tick (bounded).
+async fn list(
+    AxState(st): AxState<Arc<State>>,
+    headers: HeaderMap,
+    name: &'static str,
+) -> Response {
+    let mut rx = st.published.subscribe();
     let waited = tokio::time::timeout(Duration::from_secs(60), rx.wait_for(|v| v.is_some())).await;
-    match waited {
+    let p = match waited {
         Ok(Ok(v)) => match v.as_ref() {
-            Some(f) => Json(f.as_ref().clone()).into_response(),
-            None => no_snapshot(),
+            Some(p) => p.clone(),
+            None => return no_snapshot(),
         },
-        _ => no_snapshot(),
+        _ => return no_snapshot(),
+    };
+    let Some((_, etag, body)) = p.get(name) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let matches = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.split(',').any(|t| t.trim() == etag));
+    if matches {
+        return (StatusCode::NOT_MODIFIED, [(header::ETAG, etag.clone())]).into_response();
+    }
+    (
+        [
+            (header::CONTENT_TYPE, "application/json".to_string()),
+            (header::ETAG, etag.clone()),
+        ],
+        body.clone(),
+    )
+        .into_response()
+}
+
+/// `GET /v1/reviews/{key}`: one MR/PR in detail, from the forge (cached).
+async fn review_detail(AxState(st): AxState<Arc<State>>, AxPath(key): AxPath<String>) -> Response {
+    let err = |code: StatusCode, msg: String| {
+        (code, Json(serde_json::json!({ "error": msg }))).into_response()
+    };
+    let Some((source, id)) = key.rsplit_once('!') else {
+        return err(StatusCode::NOT_FOUND, format!("no review {key}"));
+    };
+    let Ok(id) = id.parse::<u64>() else {
+        return err(StatusCode::NOT_FOUND, format!("no review {key}"));
+    };
+    let engine = st.engine();
+    let cfg = &engine.config;
+    let ttl = Duration::from_secs(cfg.defaults.review_ttl_secs.max(1));
+    if let Some(d) = st.review_details.get(&key, ttl) {
+        return Json(d.as_ref().clone()).into_response();
+    }
+    let Some(adapter) = engine.review_adapter(source) else {
+        return err(StatusCode::NOT_FOUND, format!("no review {key}"));
+    };
+    match adapter.detail(id).await {
+        Ok(d) => {
+            let d = Arc::new(d);
+            st.review_details
+                .put(&key, d.clone(), cfg.server.review_detail_cache);
+            Json(d.as_ref().clone()).into_response()
+        }
+        Err(e) => err(StatusCode::BAD_GATEWAY, format!("{e:#}")),
     }
 }
 
@@ -89,6 +155,23 @@ fn no_snapshot() -> Response {
         Json(serde_json::json!({ "error": "no snapshot yet" })),
     )
         .into_response()
+}
+
+/// The `data` of one `changed` event. A lagged client missed ticks, and with them which lists
+/// changed: it is told every list changed (with its ETags, an unchanged list costs a 304).
+pub fn changed_payload(
+    r: Result<Event, tokio_stream::wrappers::errors::BroadcastStreamRecvError>,
+) -> serde_json::Value {
+    match r {
+        Ok(Event::Changed {
+            taken_at,
+            resources,
+        }) => serde_json::json!({ "taken_at": taken_at, "resources": resources }),
+        Err(_) => serde_json::json!({
+            "taken_at": null,
+            "resources": crate::lists::RESOURCES,
+        }),
+    }
 }
 
 /// Decrements the attached count when the stream is dropped (client gone).
@@ -109,13 +192,8 @@ async fn events(
     let stream = BroadcastStream::new(rx).filter_map(move |r| {
         // Keep the guard alive for as long as the stream is.
         let _g = &guard;
-        match r {
-            Ok(Event::Snapshot { taken_at }) => Some(Ok(SseEvent::default()
-                .event("snapshot")
-                .data(serde_json::json!({ "taken_at": taken_at }).to_string()))),
-            // Lagged: the client missed ticks; the next one tells it to pull again.
-            Err(_) => None,
-        }
+        let v = changed_payload(r);
+        Some(Ok(SseEvent::default().event("changed").data(v.to_string())))
     });
     Sse::new(stream).keep_alive(
         KeepAlive::new()
@@ -141,7 +219,7 @@ pub struct Refresh {
 }
 
 /// Answers at once; the caches are refreshed and a tick runs in the background, and clients
-/// see the result as the next `snapshot` event. An empty or unparsable body = no cache.
+/// see the result as the next `changed` event. An empty or unparsable body = no cache.
 async fn refresh(AxState(st): AxState<Arc<State>>, body: Bytes) -> StatusCode {
     let r: Refresh = serde_json::from_slice(&body).unwrap_or_default();
     tokio::spawn(async move {
@@ -156,4 +234,24 @@ async fn refresh(AxState(st): AxState<Arc<State>>, body: Bytes) -> StatusCode {
         st.wake.notify_one();
     });
     StatusCode::ACCEPTED
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
+
+    #[test]
+    fn a_lagged_client_is_told_every_list_changed() {
+        let v = changed_payload(Err(BroadcastStreamRecvError::Lagged(3)));
+        assert_eq!(
+            v["resources"],
+            serde_json::json!(crate::lists::RESOURCES.to_vec())
+        );
+        let v = changed_payload(Ok(Event::Changed {
+            taken_at: None,
+            resources: vec!["agents".into()],
+        }));
+        assert_eq!(v["resources"], serde_json::json!(["agents"]));
+    }
 }

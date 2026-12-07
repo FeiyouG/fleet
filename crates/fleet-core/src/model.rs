@@ -391,6 +391,9 @@ pub struct TaskBrief {
     pub machine_id: String,
     pub path: PathBuf,
     pub tmux_session: String,
+    /// When fleet created the task (sort by created). Absent from older servers.
+    #[serde(default)]
+    pub created_at: Option<DateTime<Utc>>,
 }
 
 /// A machine with the profile that reaches it and the open tasks on it.

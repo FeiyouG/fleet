@@ -1,6 +1,6 @@
 //! GitLab adapter via `glab api` (already authenticated; fleet never handles tokens).
 
-use super::ReviewAdapter;
+use super::{cap_diff, diff_stats, Comment, FileChange, Job, ReviewAdapter, ReviewDetail, Thread};
 use crate::model::{Ci, ReviewRow, ReviewStatus, Threads};
 use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
@@ -205,6 +205,118 @@ pub fn row_from_mr(source: &str, mr: &Value) -> Option<ReviewRow> {
     })
 }
 
+/// Pure: the MR plus its discussions, diffs and pipeline jobs -> a [`ReviewDetail`]. `row`
+/// is the enriched review (approvals, thread counts).
+pub fn detail_from(
+    row: ReviewRow,
+    mr: &Value,
+    discussions: &Value,
+    diffs: &Value,
+    jobs: &Value,
+) -> ReviewDetail {
+    let s = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).map(String::from);
+    let time = |v: &Value, k: &str| {
+        v.get(k)
+            .and_then(Value::as_str)
+            .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
+            .map(|d| d.with_timezone(&Utc))
+    };
+    let threads = discussions
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|d| {
+            let notes: Vec<&Value> = d
+                .get("notes")
+                .and_then(Value::as_array)?
+                .iter()
+                .filter(|n| !n.get("system").and_then(Value::as_bool).unwrap_or(false))
+                .collect();
+            let first = *notes.first()?;
+            let pos = first.get("position");
+            Some(Thread {
+                resolvable: first
+                    .get("resolvable")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                resolved: first
+                    .get("resolved")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                path: pos.and_then(|p| s(p, "new_path").or_else(|| s(p, "old_path"))),
+                line: pos.and_then(|p| {
+                    p.get("new_line")
+                        .or_else(|| p.get("old_line"))
+                        .and_then(Value::as_u64)
+                        .map(|n| n as u32)
+                }),
+                comments: notes
+                    .iter()
+                    .map(|n| Comment {
+                        author: n
+                            .pointer("/author/username")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                        body: s(n, "body").unwrap_or_default(),
+                        created_at: time(n, "created_at"),
+                    })
+                    .collect(),
+            })
+        })
+        .collect();
+    let files = diffs
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|f| {
+            let raw = s(f, "diff").unwrap_or_default();
+            let (added, removed) = diff_stats(&raw);
+            let (diff, truncated) = cap_diff(&raw);
+            let flag = |k: &str| f.get(k).and_then(Value::as_bool).unwrap_or(false);
+            let path = s(f, "new_path").unwrap_or_default();
+            let old = s(f, "old_path");
+            FileChange {
+                status: if flag("new_file") {
+                    "added"
+                } else if flag("deleted_file") {
+                    "removed"
+                } else if flag("renamed_file") {
+                    "renamed"
+                } else {
+                    "modified"
+                }
+                .into(),
+                old_path: old.filter(|o| *o != path),
+                path,
+                added,
+                removed,
+                diff,
+                truncated: truncated || flag("too_large") || flag("collapsed"),
+            }
+        })
+        .collect();
+    let pipeline = jobs
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|j| Job {
+            name: s(j, "name").unwrap_or_default(),
+            stage: s(j, "stage"),
+            status: s(j, "status").unwrap_or_default(),
+            url: s(j, "web_url"),
+        })
+        .collect();
+    ReviewDetail {
+        review: row,
+        description: s(mr, "description").unwrap_or_default(),
+        pipeline,
+        threads,
+        files,
+        truncated: false,
+    }
+}
+
 #[async_trait]
 impl ReviewAdapter for GitLab {
     fn source(&self) -> &str {
@@ -286,6 +398,50 @@ impl ReviewAdapter for GitLab {
     fn id_prefix(&self) -> &'static str {
         "!"
     }
+
+    async fn detail(&self, id: u64) -> Result<ReviewDetail> {
+        let base = format!("projects/{}/merge_requests/{id}", self.enc());
+        let mr = self.api(&base).await?;
+        let mut row = row_from_mr(&self.source, &mr).context("unexpected MR json")?;
+        let pipeline = mr.pointer("/head_pipeline/id").and_then(Value::as_u64);
+        let jobs_path =
+            pipeline.map(|p| format!("projects/{}/pipelines/{p}/jobs?per_page=100", self.enc()));
+        let pages = |what: &'static str| {
+            let base = base.clone();
+            super::read_pages(move |p| {
+                let path = format!("{base}/{what}?per_page=100&page={p}");
+                async move { self.api(&path).await }
+            })
+        };
+        let (discussions, diffs, jobs, approvals) = tokio::join!(
+            pages("discussions"),
+            pages("diffs"),
+            async {
+                match &jobs_path {
+                    Some(p) => self.api(p).await,
+                    None => Ok(Value::Array(vec![])),
+                }
+            },
+            self.approvals(id),
+        );
+        let (discussions, disc_cut) = discussions.unwrap_or_default();
+        let discussions = Value::Array(discussions);
+        let (diffs, diffs_cut) = diffs?;
+        row.threads = threads_from(&discussions);
+        row.approvals = approvals;
+        if !row.approvals.is_empty() && row.status == ReviewStatus::Open {
+            row.status = ReviewStatus::Approved;
+        }
+        let mut d = detail_from(
+            row,
+            &mr,
+            &discussions,
+            &Value::Array(diffs),
+            &jobs.unwrap_or(Value::Array(vec![])),
+        );
+        d.truncated = disc_cut || diffs_cut;
+        Ok(d)
+    }
 }
 
 /// Run the enrich futures with bounded concurrency (16 at a time) to be kind to the API.
@@ -327,6 +483,30 @@ mod tests {
         assert!(t.total >= t.resolved + t.unresolved);
         assert_eq!(t.resolved, 3);
         assert_eq!(t.unresolved, 1);
+    }
+
+    #[test]
+    fn parses_detail() {
+        let v: Value =
+            serde_json::from_str(include_str!("../../../../fixtures/gitlab-mr-detail.json"))
+                .unwrap();
+        let row = row_from_mr("gitlab:g/p", &v["mr"]).unwrap();
+        let d = detail_from(row, &v["mr"], &v["discussions"], &v["diffs"], &v["jobs"]);
+        assert_eq!(d.description, "Fixes the loop.\n\n- [x] tests");
+        assert_eq!(d.pipeline.len(), 2);
+        assert_eq!(d.pipeline[1].status, "failed");
+        // The system note is not a thread.
+        assert_eq!(d.threads.len(), 2);
+        let code = &d.threads[0];
+        assert_eq!(code.path.as_deref(), Some("src/auth.ts"));
+        assert_eq!(code.line, Some(42));
+        assert!(!code.resolved && code.resolvable);
+        assert_eq!(code.comments.len(), 2);
+        assert_eq!(code.comments[1].author, "bob");
+        assert_eq!(d.files.len(), 2);
+        assert_eq!(d.files[0].status, "modified");
+        assert_eq!((d.files[0].added, d.files[0].removed), (2, 1));
+        assert_eq!(d.files[1].status, "added");
     }
 
     #[test]

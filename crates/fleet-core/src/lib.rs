@@ -6,6 +6,7 @@ pub mod agents;
 pub mod cmd;
 pub mod config;
 pub mod join;
+pub mod lists;
 pub mod machines;
 pub mod model;
 pub mod procs;
@@ -16,6 +17,7 @@ pub mod slug;
 pub mod snapshot;
 pub mod status;
 pub mod tmux;
+pub mod views;
 pub mod worktrees;
 
 pub use config::Config;

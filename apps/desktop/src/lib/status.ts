@@ -1,0 +1,95 @@
+// The TUI's state vocabulary: one glyph and one colour per meaning, in every view
+// (crates/fleet-core/src/model.rs `Activity::glyph`, README "TUI").
+import type { Activity, Ci, Overall, ReviewStatus, StatusFilter } from "@/api/types";
+
+export const activityGlyph: Record<Activity, string> = {
+  wait_plan: "◆",
+  wait_question: "?",
+  wait_permission: "!",
+  working: "●",
+  idle: "○",
+  none: "■",
+};
+
+export const activityLabel: Record<Activity, string> = {
+  wait_plan: "waiting on plan",
+  wait_question: "asked a question",
+  wait_permission: "needs permission",
+  working: "working",
+  idle: "idle",
+  none: "stopped",
+};
+
+export const activityTone = (a: Activity): Tone =>
+  a.startsWith("wait") ? "warn" : a === "working" ? "info" : a === "idle" ? "muted" : "dim";
+
+export type Tone = "warn" | "info" | "muted" | "dim" | "bad" | "good" | "merged" | "paused";
+
+export const toneClass: Record<Tone, string> = {
+  warn: "text-amber-400",
+  info: "text-cyan-400",
+  muted: "text-zinc-400",
+  dim: "text-zinc-600",
+  bad: "text-red-400",
+  good: "text-emerald-400",
+  merged: "text-violet-400",
+  paused: "text-sky-400",
+};
+
+export const overallInfo: Record<Overall, { glyph: string; label: string; tone: Tone }> = {
+  needs_you: { glyph: "◆", label: "needs you", tone: "warn" },
+  failed: { glyph: "✕", label: "failed", tone: "bad" },
+  ready: { glyph: "✓", label: "ready", tone: "good" },
+  merged: { glyph: "⌁", label: "merged", tone: "merged" },
+  working: { glyph: "●", label: "working", tone: "info" },
+  idle: { glyph: "○", label: "idle", tone: "muted" },
+  dead: { glyph: "■", label: "no agent", tone: "dim" },
+};
+
+export const statusInfo: Record<StatusFilter, { glyph: string; label: string; tone: Tone }> = {
+  needs_you: { glyph: "◆", label: "Needs you", tone: "warn" },
+  working: { glyph: "●", label: "Working", tone: "info" },
+  idle: { glyph: "○", label: "Idle", tone: "muted" },
+  ready: { glyph: "✓", label: "Ready", tone: "good" },
+  failed: { glyph: "✕", label: "Failed", tone: "bad" },
+  merged: { glyph: "⌁", label: "Merged", tone: "merged" },
+};
+
+export const reviewInfo: Record<ReviewStatus, { label: string; tone: Tone }> = {
+  draft: { label: "Draft", tone: "dim" },
+  open: { label: "Open", tone: "info" },
+  approved: { label: "Approved", tone: "good" },
+  mergeable: { label: "Mergeable", tone: "good" },
+  conflicts: { label: "Conflicts", tone: "bad" },
+  ci_failed: { label: "CI failed", tone: "bad" },
+  merged: { label: "Merged", tone: "merged" },
+  closed: { label: "Closed", tone: "dim" },
+};
+
+export const ciInfo: Record<Ci, { glyph: string; tone: Tone; label: string }> = {
+  passed: { glyph: "✓", tone: "good", label: "CI passed" },
+  failed: { glyph: "✕", tone: "bad", label: "CI failed" },
+  running: { glyph: "●", tone: "info", label: "CI running" },
+  none: { glyph: "·", tone: "dim", label: "no CI" },
+};
+
+export const jobTone = (s: string): Tone =>
+  s === "success"
+    ? "good"
+    : s === "failed"
+      ? "bad"
+      : s === "running"
+        ? "info"
+        : s === "pending" || s === "manual"
+          ? "warn"
+          : "dim";
+
+/** `4m`, `2h`, `3d`, like the TUI's AGE column. */
+export function ago(iso: string | null | undefined, now = Date.now()): string {
+  if (!iso) return "—";
+  const s = Math.max(0, Math.round((now - Date.parse(iso)) / 1000));
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h`;
+  return `${Math.floor(s / 86400)}d`;
+}
