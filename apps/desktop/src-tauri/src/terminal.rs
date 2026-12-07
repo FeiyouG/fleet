@@ -63,25 +63,7 @@ fn argv_command(argv: &[String]) -> Result<CommandBuilder, String> {
 fn command(spec: &Spec) -> Result<CommandBuilder, String> {
     Ok(match spec {
         Spec::Address { .. } => unreachable!("resolved in pty_open"),
-        Spec::Tmux { target } => {
-            let session = target.split(':').next().unwrap_or(target);
-            // Point the session at the agent's pane first, then attach as a new client.
-            let mut c = CommandBuilder::new("tmux");
-            c.args([
-                "attach",
-                "-t",
-                &fleet_core::tmux::session_target(session),
-                ";",
-                "select-window",
-                "-t",
-                target,
-                ";",
-                "select-pane",
-                "-t",
-                target,
-            ]);
-            c
-        }
+        Spec::Tmux { target } => argv_command(&fleet_core::tmux::attach_argv(target))?,
         Spec::Fleet { name } => {
             let bin = crate::connect::fleet_bin().map_err(|e| format!("{e:#}"))?;
             let mut c = CommandBuilder::new(bin);

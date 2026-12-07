@@ -36,46 +36,6 @@ impl On<'_> {
         self.run(&["bash", "-lc", script], None).await
     }
 
-    // ── tmux (same arguments as `crate::tmux`) ──
-
-    pub async fn has_session(&self, name: &str) -> bool {
-        self.exec(&["tmux", "has-session", "-t", &format!("={name}")], None)
-            .await
-            .map(|o| o.success())
-            .unwrap_or(false)
-    }
-
-    pub async fn new_session(&self, name: &str, cwd: &Path) -> Result<()> {
-        let c = cwd.to_string_lossy();
-        self.run(&["tmux", "new-session", "-d", "-s", name, "-c", &c], None)
-            .await
-            .map(|_| ())
-    }
-
-    pub async fn split_window(&self, target: &str, cwd: &Path) -> Result<()> {
-        let c = cwd.to_string_lossy();
-        self.run(
-            &["tmux", "split-window", "-h", "-t", target, "-c", &c],
-            None,
-        )
-        .await
-        .map(|_| ())
-    }
-
-    pub async fn send_keys(&self, target: &str, text: &str) -> Result<()> {
-        self.run(&["tmux", "send-keys", "-t", target, "-l", text], None)
-            .await?;
-        self.run(&["tmux", "send-keys", "-t", target, "Enter"], None)
-            .await
-            .map(|_| ())
-    }
-
-    pub async fn select_pane(&self, target: &str) -> Result<()> {
-        self.run(&["tmux", "select-pane", "-t", target], None)
-            .await
-            .map(|_| ())
-    }
-
     // ── git (same arguments as `crate::worktrees::git`) ──
 
     pub async fn fetch(&self, repo: &Path, remote: &str, refspec: &str) -> Result<()> {
@@ -303,7 +263,9 @@ fi
 /// What `fleet machine doctor` checks: (tool, present).
 pub async fn doctor(on: &On<'_>, harness: &str) -> Result<Vec<(String, bool)>> {
     let mut out = vec![];
-    for tool in ["tmux", "git", harness] {
+    // doctor checks these are installed; it never runs tmux.
+    let tools = ["tmux", "git", harness]; // host-adapter: ok
+    for tool in tools {
         let ok = on
             .exec(&["bash", "-lc", &format!("command -v {tool}")], None)
             .await?
@@ -320,15 +282,7 @@ pub async fn open_tty(cmd: &[String], title: &str) -> Result<()> {
         bail!("empty terminal command");
     }
     if crate::tmux::inside_tmux() {
-        let st = tokio::process::Command::new("tmux")
-            .args(["new-window", "-n", title, &shell_words::join(cmd)])
-            .status()
-            .await
-            .context("tmux new-window")?;
-        if !st.success() {
-            bail!("tmux new-window failed");
-        }
-        return Ok(());
+        return crate::tmux::open_window(title, &shell_words::join(cmd)).await;
     }
     let st = std::process::Command::new(&cmd[0])
         .args(&cmd[1..])

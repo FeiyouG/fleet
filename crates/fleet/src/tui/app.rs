@@ -1347,40 +1347,11 @@ impl App {
                 .project(&t.repo)
                 .map(|p| p.base.clone())
                 .unwrap_or_else(|| "main".into());
-            self.run_tty("diff", async move {
+            // Through the machine's process host (a `diff` window), then attached.
+            self.spawn("diff", async move {
                 let r = cmd::remote_task::reach(&cfg, t)?;
-                r.adapter.resume(&r.task.machine_id).await.ok();
-                let path = r.task.path.to_string_lossy().into_owned();
-                let c = format!(
-                    "nvim -c 'DiffviewOpen origin/{base}' || git diff origin/{base} | less -R"
-                );
-                r.on()
-                    .run(
-                        &[
-                            "tmux",
-                            "new-window",
-                            "-t",
-                            &r.task.tmux_session,
-                            "-n",
-                            "diff",
-                            "-c",
-                            &path,
-                            &c,
-                        ],
-                        None,
-                    )
-                    .await?;
-                r.adapter
-                    .tty_command(
-                        &r.task.machine_id,
-                        &[
-                            "tmux".into(),
-                            "attach".into(),
-                            "-t".into(),
-                            r.task.tmux_session.clone(),
-                        ],
-                    )
-                    .await
+                cmd::remote_task::diff(&r, &base).await?;
+                Ok("diff opened".into())
             });
             return;
         }
@@ -1610,19 +1581,20 @@ impl App {
         if let Some(n) = tabs::selected(self) {
             if let Some(t) = self.remote_task_of(&n) {
                 let cfg = self.cfg.clone();
-                let session = t.tmux_session.clone();
+                let at = fleet_core::hosts::HostRef::new(&t.tmux_session, t.layout);
+                let name = if t.agent_id.is_some() {
+                    fleet_core::hosts::AGENT
+                } else {
+                    "term-1"
+                };
                 let tx = self.tx.clone();
                 self.run_tty("attach", async move {
                     let r = cmd::remote_task::reach(&cfg, t)?;
                     if let Some(w) = cmd::remote_task::refresh_credentials(&r).await {
                         let _ = tx.send(Msg::Status(w, true));
                     }
-                    r.adapter
-                        .tty_command(
-                            &r.task.machine_id,
-                            &["tmux".into(), "attach".into(), "-t".into(), session],
-                        )
-                        .await
+                    let argv = fleet_core::hosts::attach_argv(&at, name, None);
+                    r.adapter.tty_command(&r.task.machine_id, &argv).await
                 });
                 return Ok(());
             }
