@@ -6,10 +6,11 @@
 //! lists back into the exact same `Fleet`, so the TUI's tabs (built on `Fleet`) keep working
 //! unchanged on top of the lists.
 //!
-//! Keys are strings that stay stable across ticks: `agent:<machine>:<pid>`,
-//! `pane:<machine>:<session:w.p>`, `wt:<machine>:<path>`, `<source>!<id>` for a review,
-//! `<profile>:<id>` for a machine, the slug for a task. `<machine>` is `local` for this
-//! computer. The field is `key`, not `id`, because review and machine rows already carry an
+//! Keys are strings that stay stable across ticks: `agent:<id>` for a run of an agent fleet
+//! started (`agent:<machine>:<pid>` for one it did not), `pane:<machine>:<session:w.p>`,
+//! `wt:<machine>:<path>`, `<source>!<id>` for a review, `<profile>:<id>` for a machine,
+//! `task:<id>`, `ws:<id>` and `term:<id>` for tasks, workspaces and terminals (ids never change
+//! on rename). `<machine>` is `local` for this computer. The field is `key`, not `id`, because review and machine rows already carry an
 //! `id` of their own (the forge's number, the provider's id).
 
 use crate::join::{overview_order, pane_of, sort_agents};
@@ -22,7 +23,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 /// Every list the server serves, in a fixed order (also the order of `changed` events).
-pub const RESOURCES: [&str; 7] = [
+pub const RESOURCES: [&str; 9] = [
     "meta",
     "agents",
     "panes",
@@ -30,6 +31,8 @@ pub const RESOURCES: [&str; 7] = [
     "reviews",
     "machines",
     "tasks",
+    "workspaces",
+    "terminals",
 ];
 
 /// `GET /v1/meta`: when the snapshot was taken and what went wrong collecting it.
@@ -100,11 +103,40 @@ pub struct MachineItem {
     pub machine: MachineRow,
 }
 
+/// `GET /v1/tasks`: a task with its rolled-up state; its workspaces are in `/v1/workspaces`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskItem {
     pub key: String,
+    pub address: String,
+    pub workspace_keys: Vec<String>,
+    /// Its agents' runs in `/v1/agents`.
+    pub agent_keys: Vec<String>,
+    pub review_key: Option<String>,
     #[serde(flatten)]
-    pub task: TaskBrief,
+    pub task: TaskView,
+}
+
+/// `GET /v1/workspaces`: one checkout on one machine, its agent record (with `run_key`
+/// pointing at its live run) and its terminals.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkspaceItem {
+    pub key: String,
+    pub task_key: String,
+    pub worktree_key: Option<String>,
+    /// The agent's live run in `/v1/agents`.
+    pub run_key: Option<String>,
+    pub terminal_keys: Vec<String>,
+    #[serde(flatten)]
+    pub workspace: WorkspaceView,
+}
+
+/// `GET /v1/terminals`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TerminalItem {
+    pub key: String,
+    pub workspace_key: String,
+    #[serde(flatten)]
+    pub terminal: TerminalView,
 }
 
 /// One list as served: `{"items": [...]}` (an object, so fields can be added later).
@@ -123,6 +155,8 @@ pub struct Lists {
     pub reviews: Vec<ReviewItem>,
     pub machines: Vec<MachineItem>,
     pub tasks: Vec<TaskItem>,
+    pub workspaces: Vec<WorkspaceItem>,
+    pub terminals: Vec<TerminalItem>,
 }
 
 fn machine_part(m: &Option<String>) -> &str {
@@ -130,7 +164,19 @@ fn machine_part(m: &Option<String>) -> &str {
 }
 
 pub fn agent_key(a: &AgentRow) -> String {
-    format!("agent:{}:{}", machine_part(&a.machine), a.pid)
+    match &a.agent_id {
+        Some(id) => format!("agent:{id}"),
+        None => format!("agent:{}:{}", machine_part(&a.machine), a.pid),
+    }
+}
+pub fn task_key(t: &TaskView) -> String {
+    format!("task:{}", t.id)
+}
+pub fn workspace_key(w: &WorkspaceView) -> String {
+    format!("ws:{}", w.id)
+}
+pub fn terminal_key(t: &TerminalView) -> String {
+    format!("term:{}", t.id)
 }
 pub fn pane_key(p: &PaneRow) -> String {
     format!("pane:{}:{}", machine_part(&p.machine), p.target())
@@ -163,6 +209,8 @@ impl Lists {
             "reviews" => out(&self.reviews),
             "machines" => out(&self.machines),
             "tasks" => out(&self.tasks),
+            "workspaces" => out(&self.workspaces),
+            "terminals" => out(&self.terminals),
             _ => return None,
         };
         v.ok()
@@ -178,6 +226,8 @@ impl Lists {
             "reviews" => self.reviews = serde_json::from_slice::<Items<_>>(body)?.items,
             "machines" => self.machines = serde_json::from_slice::<Items<_>>(body)?.items,
             "tasks" => self.tasks = serde_json::from_slice::<Items<_>>(body)?.items,
+            "workspaces" => self.workspaces = serde_json::from_slice::<Items<_>>(body)?.items,
+            "terminals" => self.terminals = serde_json::from_slice::<Items<_>>(body)?.items,
             _ => {}
         }
         Ok(())
@@ -292,11 +342,58 @@ pub fn split(f: &Fleet) -> Lists {
             })
             .collect(),
         tasks: f
-            .tasks
+            .task_views
             .iter()
-            .map(|t| TaskItem {
-                key: t.slug.clone(),
-                task: t.clone(),
+            .map(|t| {
+                let mut task = t.clone();
+                task.workspaces = vec![];
+                TaskItem {
+                    key: task_key(t),
+                    address: t.name.clone(),
+                    workspace_keys: t.workspaces.iter().map(workspace_key).collect(),
+                    agent_keys: t
+                        .agents()
+                        .filter_map(|a| a.run.as_ref())
+                        .map(agent_key)
+                        .collect(),
+                    review_key: t.review.as_ref().map(review_key),
+                    task,
+                }
+            })
+            .collect(),
+        workspaces: f
+            .task_views
+            .iter()
+            .flat_map(|t| {
+                t.workspaces.iter().map(move |w| {
+                    let mut ws = w.clone();
+                    ws.terminals = vec![];
+                    let run_key = ws
+                        .agent
+                        .as_mut()
+                        .and_then(|a| a.run.take())
+                        .map(|r| agent_key(&r));
+                    WorkspaceItem {
+                        key: workspace_key(w),
+                        task_key: task_key(t),
+                        worktree_key: w.worktree.as_ref().map(worktree_key),
+                        run_key,
+                        terminal_keys: w.terminals.iter().map(terminal_key).collect(),
+                        workspace: ws,
+                    }
+                })
+            })
+            .collect(),
+        terminals: f
+            .task_views
+            .iter()
+            .flat_map(|t| t.workspaces.iter())
+            .flat_map(|w| {
+                w.terminals.iter().map(move |x| TerminalItem {
+                    key: terminal_key(x),
+                    workspace_key: workspace_key(w),
+                    terminal: x.clone(),
+                })
             })
             .collect(),
     }
@@ -423,7 +520,51 @@ pub fn assemble(l: &Lists) -> Fleet {
                 tasks: m.tasks.clone(),
             })
             .collect(),
-        tasks: l.tasks.iter().map(|t| t.task.clone()).collect(),
+        task_views: task_views(l, &agents),
+        tasks: vec![],
         warnings: l.meta.warnings.clone(),
+    }
+    .with_briefs()
+}
+
+/// The task layer from its three lists, agents' runs put back from `/v1/agents`.
+fn task_views(l: &Lists, agents: &HashMap<&str, &AgentRow>) -> Vec<TaskView> {
+    let terms: HashMap<&str, &TerminalView> = l
+        .terminals
+        .iter()
+        .map(|t| (t.key.as_str(), &t.terminal))
+        .collect();
+    let wss: HashMap<&str, &WorkspaceItem> =
+        l.workspaces.iter().map(|w| (w.key.as_str(), w)).collect();
+    l.tasks
+        .iter()
+        .map(|t| {
+            let mut v = t.task.clone();
+            v.workspaces = t
+                .workspace_keys
+                .iter()
+                .filter_map(|k| wss.get(k.as_str()))
+                .map(|w| {
+                    let mut ws = w.workspace.clone();
+                    if let (Some(a), Some(k)) = (ws.agent.as_mut(), &w.run_key) {
+                        a.run = agents.get(k.as_str()).map(|r| (*r).clone());
+                    }
+                    ws.terminals = w
+                        .terminal_keys
+                        .iter()
+                        .filter_map(|k| terms.get(k.as_str()).map(|x| (*x).clone()))
+                        .collect();
+                    ws
+                })
+                .collect();
+            v
+        })
+        .collect()
+}
+
+impl Fleet {
+    fn with_briefs(mut self) -> Self {
+        self.tasks = crate::snapshot::briefs(&self.task_views);
+        self
     }
 }

@@ -122,6 +122,12 @@ pub struct AgentRow {
     /// Bearer token for `control_url`. Never serialised (`fleet status --json` is public).
     #[serde(skip)]
     pub control_token: Option<String>,
+    /// The agent record this process runs (fleet-started), filled by the task layer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    /// Its address (`task/workspace`), when fleet started it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
@@ -380,6 +386,200 @@ impl GcVerdict {
     }
 }
 
+// ───────────────────────── tasks (spec: tasks, agents) ─────────────────────────
+
+/// A task's state, rolled up from its agents with the review's verdict on top.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskState {
+    NeedsYou,
+    Failed,
+    Ready,
+    Merged,
+    Working,
+    Idle,
+    Parked,
+    Stopped,
+}
+
+impl TaskState {
+    pub fn label(self) -> &'static str {
+        match self {
+            TaskState::NeedsYou => "NEEDS YOU",
+            TaskState::Failed => "FAILED",
+            TaskState::Ready => "READY",
+            TaskState::Merged => "MERGED",
+            TaskState::Working => "WORKING",
+            TaskState::Idle => "IDLE",
+            TaskState::Parked => "PARKED",
+            TaskState::Stopped => "STOPPED",
+        }
+    }
+    pub fn glyph(self) -> &'static str {
+        match self {
+            TaskState::NeedsYou => "◆",
+            TaskState::Failed => "✕",
+            TaskState::Ready | TaskState::Merged => "✓",
+            TaskState::Working => "●",
+            TaskState::Idle => "○",
+            TaskState::Parked => "▫",
+            TaskState::Stopped => "■",
+        }
+    }
+    /// The `Overall` the older views use for the same meaning.
+    pub fn overall(self) -> Overall {
+        match self {
+            TaskState::NeedsYou => Overall::NeedsYou,
+            TaskState::Failed => Overall::Failed,
+            TaskState::Ready => Overall::Ready,
+            TaskState::Merged => Overall::Merged,
+            TaskState::Working => Overall::Working,
+            TaskState::Idle => Overall::Idle,
+            TaskState::Parked | TaskState::Stopped => Overall::Dead,
+        }
+    }
+}
+
+/// An agent: a conversation on one harness, with its live run if any.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AgentView {
+    /// The record id; empty for an agent fleet did not start.
+    pub id: String,
+    pub name: String,
+    pub address: String,
+    pub harness: String,
+    pub profile: String,
+    /// The model it was started or last restarted on; the run may report another.
+    pub model: Option<String>,
+    pub mode: Option<String>,
+    pub conversation_id: Option<String>,
+    /// What it does now; `None` when there is no run.
+    pub activity: Activity,
+    /// No run: `stopped` (by you) or `crashed`.
+    pub stopped: Option<String>,
+    /// Its machine is paused (the state is the last one known).
+    #[serde(default)]
+    pub paused: bool,
+    pub untracked: bool,
+    /// The live process (key `agent:<id>` in `/v1/agents`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<AgentRow>,
+}
+
+impl AgentView {
+    pub fn glyph(&self) -> &'static str {
+        if self.paused {
+            "⏸"
+        } else {
+            self.activity.glyph()
+        }
+    }
+    /// The model the run reports, else the recorded one.
+    pub fn model_now(&self) -> Option<&str> {
+        self.run
+            .as_ref()
+            .and_then(|r| r.model.as_deref())
+            .or(self.model.as_deref())
+    }
+    pub fn state_label(&self) -> String {
+        match &self.stopped {
+            Some(r) => r.clone(),
+            None if self.paused => format!("paused ({})", self.activity.label().to_lowercase()),
+            None => match self.activity {
+                Activity::WaitPlan => "plan waits".into(),
+                Activity::WaitQuestion => "question".into(),
+                Activity::WaitPermission => "permission".into(),
+                Activity::Working => "working".into(),
+                Activity::Idle => "idle".into(),
+                Activity::None => "unknown".into(),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TerminalView {
+    pub id: String,
+    pub name: String,
+    pub address: String,
+    pub command: Option<String>,
+    /// The program is still running (else the shell is back, or the window is gone).
+    pub running: bool,
+}
+
+/// One checkout of the task's branch on one machine, with its agent and terminals.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct WorkspaceView {
+    pub id: String,
+    pub task_id: String,
+    pub name: String,
+    pub address: String,
+    /// Machine profile, the machine's id and its display name.
+    pub machine: String,
+    pub machine_id: String,
+    pub machine_name: String,
+    pub remote: bool,
+    pub path: PathBuf,
+    pub local_branch: Option<String>,
+    /// The checkout as git sees it (dirty, ahead, behind), when known.
+    pub worktree: Option<WorktreeRow>,
+    pub agent: Option<AgentView>,
+    pub terminals: Vec<TerminalView>,
+    /// Steps waiting for an unreachable machine (`rename`, `close`).
+    #[serde(default)]
+    pub pending: Vec<String>,
+    /// The host session (for clients that attach: the TUI, the desktop terminal).
+    pub host: String,
+    /// `windows` | `panes`.
+    pub layout: crate::registry::Layout,
+}
+
+/// A task with everything joined onto it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TaskView {
+    /// The record id; `<machine>:<path>` for an untracked task.
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub old_names: Vec<String>,
+    pub project: Option<String>,
+    /// `start` | `review` | `untracked`
+    pub kind: String,
+    pub branch: Option<String>,
+    pub base: Option<String>,
+    pub title: Option<String>,
+    pub prompt: Option<String>,
+    pub context: Option<String>,
+    pub preset: Option<String>,
+    pub machine: Option<String>,
+    pub review: Option<ReviewRow>,
+    pub state: TaskState,
+    pub untracked: bool,
+    pub created_at: Option<DateTime<Utc>>,
+    pub last_activity: Option<DateTime<Utc>>,
+    pub workspaces: Vec<WorkspaceView>,
+}
+
+impl TaskView {
+    pub fn agents(&self) -> impl Iterator<Item = &AgentView> {
+        self.workspaces.iter().filter_map(|w| w.agent.as_ref())
+    }
+    pub fn agent_count(&self) -> usize {
+        self.agents().count()
+    }
+    /// The workspace whose agent decides the state (needs you first, then working, …).
+    pub fn most_urgent(&self) -> Option<&WorkspaceView> {
+        self.workspaces
+            .iter()
+            .filter(|w| w.agent.is_some())
+            .min_by_key(|w| {
+                let a = w.agent.as_ref().unwrap();
+                (a.stopped.is_some(), a.activity)
+            })
+            .or_else(|| self.workspaces.first())
+    }
+}
+
 /// A registry task, as the views need it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskBrief {
@@ -394,6 +594,11 @@ pub struct TaskBrief {
     /// When fleet created the task (sort by created). Absent from older servers.
     #[serde(default)]
     pub created_at: Option<DateTime<Utc>>,
+    /// The workspace's name and address (`task/workspace`).
+    #[serde(default)]
+    pub workspace: String,
+    #[serde(default)]
+    pub address: String,
 }
 
 /// A machine with the profile that reaches it and the open tasks on it.
@@ -418,9 +623,12 @@ pub struct Fleet {
     /// Every machine of every machine profile (the laptop first).
     #[serde(default)]
     pub machines: Vec<MachineView>,
-    /// Open fleet tasks (registry), for the task preset and machine of each agent.
+    /// Open fleet workspaces (registry), for the task preset and machine of each agent.
     #[serde(default)]
     pub tasks: Vec<TaskBrief>,
+    /// Every task (fleet's and untracked ones) with its workspaces, agents and terminals.
+    #[serde(default)]
+    pub task_views: Vec<TaskView>,
     /// Non-fatal collector problems, shown in the status line.
     pub warnings: Vec<String>,
 }

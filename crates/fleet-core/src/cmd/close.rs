@@ -1299,6 +1299,8 @@ mod tests {
             pending: vec![],
             control_url: None,
             control_token: None,
+            agent_id: None,
+            address: None,
         }
     }
 
@@ -1829,6 +1831,7 @@ mod tests {
             closed_at: None,
             machine: "laptop".into(),
             machine_id: "laptop".into(),
+            ..Default::default()
         }
     }
 

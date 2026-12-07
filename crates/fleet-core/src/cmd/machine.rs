@@ -54,11 +54,12 @@ pub async fn list(cfg: &Config) -> (Vec<Listed>, Vec<String>) {
                 for row in rows {
                     // Cloud machines fleet didn't make (no profile label) are still shown.
                     let profile = row.profile().unwrap_or(&p.name).to_string();
-                    let on: Vec<String> = tasks
+                    let mut on: Vec<String> = tasks
                         .iter()
                         .filter(|t| t.machine_id == row.id)
                         .map(|t| t.slug.clone())
                         .collect();
+                    on.dedup();
                     out.push(Listed {
                         profile,
                         row,

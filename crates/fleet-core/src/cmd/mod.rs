@@ -13,6 +13,7 @@ pub mod review;
 pub mod send;
 pub mod setup;
 pub mod start;
+pub mod task;
 pub mod txn;
 
 use anyhow::{Context, Result};

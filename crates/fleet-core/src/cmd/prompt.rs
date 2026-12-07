@@ -20,6 +20,17 @@ pub struct Facts {
     pub target_branch: String,
     /// The slug is a temporary `wip-*`: ask the agent to rename the task.
     pub temp_slug: bool,
+    // ── the brief (spec: agents, "Task brief") ──
+    /// The workspace (= the agent's name).
+    pub workspace: String,
+    pub machine: String,
+    pub local_branch: String,
+    pub goal: String,
+    pub context: String,
+    /// `opencode on instabox-fix-a, claude on laptop`.
+    pub coworkers: String,
+    /// `, MR !512 (https://…)` or empty.
+    pub review: String,
 }
 
 impl Facts {
@@ -35,6 +46,13 @@ impl Facts {
             ("review_title", self.review_title.as_str()),
             ("source_branch", self.source_branch.as_str()),
             ("target_branch", self.target_branch.as_str()),
+            ("workspace", self.workspace.as_str()),
+            ("machine", self.machine.as_str()),
+            ("local_branch", self.local_branch.as_str()),
+            ("goal", self.goal.as_str()),
+            ("context", self.context.as_str()),
+            ("coworkers", self.coworkers.as_str()),
+            ("review", self.review.as_str()),
         ])
     }
 }
@@ -82,7 +100,7 @@ pub fn system(task: &ResolvedTask, facts: &Facts, skill_names: &[String]) -> Str
         parts.push(format!(
             "Before any other step, pick a short kebab-case name for this task (e.g. fix-sfs-content-type; \
              a leading feat-/fix-/update-/refactor-/docs-/chore-/test- becomes the branch type) and run: \
-             fleet agent rename {} <name>",
+             fleet task rename {} <name>",
             facts.slug
         ));
     }
@@ -106,6 +124,58 @@ pub fn system(task: &ResolvedTask, facts: &Facts, skill_names: &[String]) -> Str
         }
     }
     parts.join("\n")
+}
+
+/// The task brief: `template` filled, with every line dropped whose placeholders are all
+/// empty (no context, no coworkers yet).
+pub fn brief(template: &str, facts: &Facts) -> String {
+    let map = facts.map();
+    template
+        .lines()
+        .filter(|line| {
+            let names = placeholders(line);
+            names.is_empty()
+                || names.iter().any(|n| {
+                    map.get(n.as_str())
+                        .map(|v| !v.trim().is_empty())
+                        .unwrap_or(true)
+                })
+        })
+        .map(|line| fill(line, facts))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string()
+}
+
+fn placeholders(line: &str) -> Vec<String> {
+    let mut out = vec![];
+    let mut rest = line;
+    while let Some(i) = rest.find('{') {
+        let after = &rest[i + 1..];
+        match after.find('}') {
+            Some(j)
+                if j > 0
+                    && after[..j]
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_') =>
+            {
+                out.push(after[..j].to_string());
+                rest = &after[j + 1..];
+            }
+            _ => rest = after,
+        }
+    }
+    out
+}
+
+/// A short hash of the stable part of a brief (goal, context, branch, review): a restart
+/// resends the brief only when it changed.
+pub fn brief_sha(facts: &Facts) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (&facts.goal, &facts.context, &facts.branch, &facts.review).hash(&mut h);
+    format!("{:016x}", h.finish())
 }
 
 /// The whole first message when the harness has no separate system channel.
@@ -159,8 +229,8 @@ mod tests {
         f.slug = "wip-ab12".into();
         f.temp_slug = true;
         let s = system(&start, &f, &["implement-change".into()]);
-        assert!(s.starts_with("Started by fleet. Task wip-ab12 in monid-services on fix/sfs (base main), agent opencode."));
-        assert!(s.contains("fleet agent rename wip-ab12 <name>"));
+        assert!(s.starts_with("Started by fleet, agent opencode."));
+        assert!(s.contains("fleet task rename wip-ab12 <name>"));
         assert!(s.contains("Skills to read and follow first: implement-change."));
         assert!(!s.contains("Review "));
 
@@ -180,5 +250,42 @@ mod tests {
         assert_eq!(combined("S", ""), "S");
         assert_eq!(combined("", "P"), "P");
         assert_eq!(combined("S", "P"), "S\n\nP");
+    }
+
+    #[test]
+    fn brief_drops_empty_lines() {
+        let cfg = Config::from_lua(
+            r#"return { agents = { opencode = { harness = "opencode" } }, defaults = { agent = "opencode" } }"#,
+            "t",
+        )
+        .unwrap();
+        let f = Facts {
+            workspace: "claude".into(),
+            machine: "laptop".into(),
+            local_branch: "fix/sfs+claude".into(),
+            goal: "Fix the limiter".into(),
+            coworkers: "opencode on instabox-fix-sfs".into(),
+            review: ", MR !512 (https://gl/512)".into(),
+            ..facts()
+        };
+        let b = brief(&cfg.defaults.brief, &f);
+        assert!(b.starts_with("Task fix-sfs in monid-services: branch fix/sfs (base main), MR !512 (https://gl/512)."), "{b}");
+        assert!(b.contains("Goal: Fix the limiter"));
+        assert!(!b.contains("Context:"), "empty context line dropped: {b}");
+        assert!(b.contains(
+            "You are claude on laptop, in your own checkout on local branch fix/sfs+claude."
+        ));
+        assert!(b.contains("Also on this task: opencode on instabox-fix-sfs"));
+        assert!(b.contains("Never force-push"));
+        let alone = Facts {
+            coworkers: String::new(),
+            ..f.clone()
+        };
+        assert!(!brief(&cfg.defaults.brief, &alone).contains("Also on this task"));
+        assert_eq!(
+            brief_sha(&f),
+            brief_sha(&alone),
+            "coworkers are not part of the stable brief"
+        );
     }
 }

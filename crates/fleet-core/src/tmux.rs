@@ -43,6 +43,9 @@ pub fn parse_panes(s: &str) -> Vec<PaneRow> {
             if f.len() < 9 {
                 return None;
             }
+            if crate::hosts::is_viewer_session(f[1]) {
+                return None;
+            }
             Some(PaneRow {
                 machine: None,
                 pid: f[0].parse().ok()?,

@@ -1463,6 +1463,8 @@ mod tests {
                 pending: vec![],
                 control_url: None,
                 control_token: None,
+                agent_id: None,
+                address: None,
             },
         );
         let Popup::Message(f) = paste(m, "a\r\nb") else {

@@ -93,9 +93,15 @@ pub fn remote_rows(tasks: &[Task], machines: &[MachineRow]) -> (Vec<AgentRow>, V
         if m.state == MachineState::Gone {
             continue;
         }
+        // Published per checkout folder (`fix-a`, `fix-a+claude`).
+        let folder = t
+            .path
+            .file_name()
+            .map(|f| f.to_string_lossy().into_owned())
+            .unwrap_or_else(|| t.slug.clone());
         let p = m
             .metadata
-            .get(&Published::key(&t.slug))
+            .get(&Published::key(&folder))
             .and_then(|v| Published::decode(v))
             .unwrap_or_default();
         let last = p.u.and_then(|u| Utc.timestamp_opt(u, 0).single());
@@ -120,10 +126,13 @@ pub fn remote_rows(tasks: &[Task], machines: &[MachineRow]) -> (Vec<AgentRow>, V
             missing: false,
             in_base: false,
         });
+        if t.agent_id.is_none() {
+            continue;
+        }
         agents.push(AgentRow {
             machine: Some(m.name.clone()),
             adapter: t.agent.clone(),
-            pid: remote_pid(&m.name, &t.slug),
+            pid: remote_pid(&m.name, &folder),
             cwd: t.path.clone(),
             session_id: None,
             title: p.t.clone(),
@@ -135,10 +144,12 @@ pub fn remote_rows(tasks: &[Task], machines: &[MachineRow]) -> (Vec<AgentRow>, V
             plan_title: None,
             port: t.port,
             last_activity: last.or(Some(t.created_at)),
-            pane_target: Some(format!("{}:1.1", t.tmux_session)),
+            pane_target: Some(t.agent_target()),
             pending: vec![],
             control_url: None,
             control_token: None,
+            agent_id: t.agent_id.clone(),
+            address: Some(t.address()),
         });
     }
     (agents, worktrees)
@@ -223,6 +234,10 @@ mod tests {
             closed_at: None,
             machine: "ibx".into(),
             machine_id: machine_id.into(),
+            agent_id: Some(format!("a_{slug}")),
+            workspace: "opencode".into(),
+            layout: crate::registry::Layout::Panes,
+            ..Default::default()
         }
     }
 
@@ -262,6 +277,8 @@ mod tests {
         assert_eq!(b.activity, Activity::WaitPlan);
         assert_eq!(b.plan_url.as_deref(), Some("remote:4123"));
         assert_eq!(b.pane_target.as_deref(), Some("b:1.1"));
+        assert_eq!(b.agent_id.as_deref(), Some("a_b"));
+        assert_eq!(b.address.as_deref(), Some("b/opencode"));
         assert!(is_remote_pid(b.pid));
         assert_eq!(b.pid, remote_pid("ibx-m1", "b"));
         assert_eq!(wts[0].ahead, 2);

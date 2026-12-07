@@ -1,0 +1,1718 @@
+//! Tasks, workspaces, agents and terminals (spec: tasks, agents, process-host): create them
+//! on any machine, and stop, restart, re-model, send to and attach to them by address.
+//!
+//! Every git and tmux command goes through the machine's adapter ([`On`]): the local adapter
+//! runs it here, a cloud adapter on the sandbox. A workspace's name is reserved in the
+//! registry before any machine is touched; a failure afterwards closes the reservation.
+
+use super::{free_port, Progress};
+use crate::address::{self, Address, Match, Target};
+use crate::agents::{LaunchSpec, Mode, SendMsg};
+use crate::config::{Config, MachineConfig, On as Preset, Project, ResolvedTask};
+use crate::hosts::{self, HostRef, ProcessHost, Tmux, AGENT};
+use crate::machines::{adapter_for, remote, MachineAdapter};
+use crate::model::{AgentRow, ReviewRow, TaskView};
+use crate::registry::{
+    new_id, AgentRec, Layout, NewWorkspace, Registry, TaskRec, TerminalRec, WorkspaceRec,
+};
+use crate::slug;
+use crate::snapshot::Engine;
+use anyhow::{bail, Context, Result};
+use chrono::Utc;
+use std::path::{Path, PathBuf};
+
+// ───────────────────────── machines ─────────────────────────
+
+/// A machine commands run on, with where a project lives there.
+pub struct Place {
+    pub profile: MachineConfig,
+    pub adapter: Box<dyn MachineAdapter>,
+    /// The machine's id (`laptop`, `box_…`) and display name.
+    pub id: String,
+    pub name: String,
+    /// The project's main clone on that machine.
+    pub repo: PathBuf,
+    /// Where workspaces of the project go.
+    pub wt_dir: PathBuf,
+}
+
+impl Place {
+    pub fn on(&self) -> remote::On<'_> {
+        remote::On {
+            adapter: self.adapter.as_ref(),
+            id: self.id.clone(),
+        }
+    }
+    pub fn is_local(&self) -> bool {
+        self.profile.provider == "local"
+    }
+    async fn git(&self, cwd: &Path, args: &[&str]) -> Result<String> {
+        let mut argv = vec!["git"];
+        argv.extend_from_slice(args);
+        self.on().run(&argv, Some(cwd)).await
+    }
+    async fn git_ok(&self, cwd: &Path, args: &[&str]) -> bool {
+        let mut argv = vec!["git"];
+        argv.extend_from_slice(args);
+        self.on()
+            .exec(&argv, Some(cwd))
+            .await
+            .map(|o| o.success())
+            .unwrap_or(false)
+    }
+}
+
+fn local_place(profile: MachineConfig, project: &Project) -> Result<Place> {
+    Ok(Place {
+        id: profile.name.clone(),
+        name: profile.name.clone(),
+        adapter: adapter_for(&profile)?,
+        repo: project.repo.clone(),
+        wt_dir: project.worktrees_dir(),
+        profile,
+    })
+}
+
+/// The machine for a new workspace of `task` on `profile`: the laptop; else the sandbox the
+/// task already uses on that profile (found through its workspaces, woken when paused); else
+/// a new or shared one (spec: tasks, "Cloud sandboxes per task"). Prepared and configured.
+pub async fn place_for(
+    engine: &Engine,
+    project: &Project,
+    profile: MachineConfig,
+    task: &TaskRec,
+    agent: Option<&crate::config::ResolvedAgent>,
+    log: &Progress,
+) -> Result<Place> {
+    if profile.provider == "local" {
+        return local_place(profile, project);
+    }
+    let cfg = &engine.config;
+    let adapter = adapter_for(&profile)?;
+    let reg = Registry::open()?;
+    let reuse = reg
+        .workspaces(&task.id, true)?
+        .into_iter()
+        .find(|w| w.machine == profile.name && w.is_remote());
+    let m = match reuse {
+        Some(w) => {
+            adapter.resume(&w.machine_id).await.ok();
+            adapter.get(&w.machine_id).await?
+        }
+        None => remote::acquire(&profile, adapter.as_ref(), &task.name, log).await?,
+    };
+    let creds = crate::credentials::read_for_profile(cfg, &profile).await?;
+    let on = remote::On {
+        adapter: adapter.as_ref(),
+        id: m.id.clone(),
+    };
+    remote::deliver_credentials(&on, &m.name, &creds, log).await?;
+    let layout = remote::Layout::new(&profile, &project.name);
+    let origin = crate::worktrees::git::remote_url(&project.repo, "origin")
+        .await
+        .context("the repo has no `origin` remote to clone on the machine")?;
+    log(&format!(
+        "prepare {} (tmux, git, {})",
+        m.name,
+        layout.repo.display()
+    ));
+    remote::prepare(&on, &layout, &origin).await?;
+    let fallback;
+    let agent = match agent {
+        Some(a) => Some(a),
+        None => {
+            fallback = cfg.agent(&cfg.defaults_for(Some(project)).agent, Some(project));
+            fallback.as_ref()
+        }
+    };
+    if let Some(a) = agent {
+        match remote::configure_fleet(&on, &profile, &layout, &project.name, a).await {
+            Ok(true) => log("agent state: published by fleet on the machine"),
+            Ok(false) => log(
+                "agent state: unknown on the laptop (no fleet on the machine, or no publish_key)",
+            ),
+            Err(e) => log(&format!(
+                "agent state: could not configure fleet on the machine: {e:#}"
+            )),
+        }
+    }
+    Ok(Place {
+        id: m.id.clone(),
+        name: m.name.clone(),
+        adapter,
+        repo: layout.repo.clone(),
+        wt_dir: layout.workdir.join("wt"),
+        profile,
+    })
+}
+
+/// The machine an existing workspace is on (woken when paused).
+pub async fn place_of(cfg: &Config, ws: &WorkspaceRec, project: &Project) -> Result<Place> {
+    let profile = cfg.machine(&ws.machine).with_context(|| {
+        format!(
+            "workspace on profile `{}`, which is no longer in config",
+            ws.machine
+        )
+    })?;
+    if profile.provider == "local" {
+        return local_place(profile, project);
+    }
+    let adapter = adapter_for(&profile)?;
+    adapter.resume(&ws.machine_id).await.ok();
+    let layout = remote::Layout::new(&profile, &project.name);
+    Ok(Place {
+        id: ws.machine_id.clone(),
+        name: ws.machine_name.clone(),
+        adapter,
+        repo: layout.repo.clone(),
+        wt_dir: layout.workdir.join("wt"),
+        profile,
+    })
+}
+
+pub fn host_ref(ws: &WorkspaceRec) -> HostRef {
+    HostRef::new(&ws.host, ws.layout)
+}
+
+// ───────────────────────── presets ─────────────────────────
+
+/// What to start an agent with; `None` fields fall back to the preset, then the defaults.
+#[derive(Debug, Clone, Default)]
+pub struct AgentChoice {
+    pub agent: Option<String>,
+    pub mode: Option<String>,
+    pub model: Option<String>,
+    pub skills: Option<Vec<PathBuf>>,
+    pub machine: Option<String>,
+}
+
+/// A preset resolved for one project with the user's overrides.
+pub fn resolve_preset(
+    cfg: &Config,
+    project: &Project,
+    preset: &str,
+    c: &AgentChoice,
+) -> Result<ResolvedTask> {
+    let project_ref = Some(project);
+    let mut t = cfg.task(preset, project_ref)?;
+    if let Some(a) = &c.agent {
+        t.agent = cfg.agent(a, project_ref).with_context(|| {
+            format!(
+                "agent `{a}` is not defined (agents: {})",
+                cfg.agent_names(project_ref).join(", ")
+            )
+        })?;
+        if c.model.is_none() {
+            t.model = t.agent.model.clone();
+        }
+    }
+    if !t.agent.enabled {
+        bail!("agent `{}` is disabled in config", t.agent.name);
+    }
+    if let Some(m) = &c.mode {
+        t.mode = m.clone();
+    }
+    if let Some(m) = &c.model {
+        t.model = Some(m.clone());
+    }
+    if let Some(sk) = &c.skills {
+        t.skills = sk.clone();
+    }
+    if let Some(m) = &c.machine {
+        t.machine = machine(cfg, m)?;
+    }
+    Ok(t)
+}
+
+pub fn machine(cfg: &Config, name: &str) -> Result<MachineConfig> {
+    cfg.machine(name).with_context(|| {
+        format!(
+            "machine `{name}` is not defined (machines: {})",
+            cfg.machines.keys().cloned().collect::<Vec<_>>().join(", ")
+        )
+    })
+}
+
+// ───────────────────────── git setup per workspace ─────────────────────────
+
+/// The pre-push hook every start workspace gets (spec: tasks, "Push guard rails"): run the
+/// project's own pre-push hook, then refuse pushes of `+` branches and non-fast-forward
+/// pushes, unless `FLEET_ALLOW_FORCE=1`.
+pub const PRE_PUSH: &str = r#"#!/bin/sh
+# fleet: guard rails for a workspace (spec: tasks, "Push guard rails").
+input=$(cat)
+common=$(git rev-parse --git-common-dir)
+orig=$(git config --file "$common/config" --get core.hooksPath || echo "$common/hooks")
+if [ -x "$orig/pre-push" ]; then
+  printf '%s\n' "$input" | "$orig/pre-push" "$@" || exit $?
+fi
+[ "${FLEET_ALLOW_FORCE:-}" = 1 ] && exit 0
+zero=0000000000000000000000000000000000000000
+printf '%s\n' "$input" | while read -r lref lsha rref rsha; do
+  [ -z "$rref" ] && continue
+  case "$rref" in
+    *+*) echo "fleet: refusing to push ${rref#refs/heads/}: workspace branches stay local; plain git push targets the task branch" >&2; exit 1;;
+  esac
+  [ "$lsha" = "$zero" ] && continue
+  [ "$rsha" = "$zero" ] && continue
+  if ! git merge-base --is-ancestor "$rsha" "$lsha" 2>/dev/null; then
+    echo "fleet: force push to ${rref#refs/heads/} refused (set FLEET_ALLOW_FORCE=1 to override)" >&2
+    exit 1
+  fi
+done
+"#;
+
+/// Write the hook on the machine and point the workspace at it; set plain push and pull to
+/// the task branch (per worktree, so the main checkout is untouched).
+async fn configure_workspace(
+    place: &Place,
+    dir: &Path,
+    local: &str,
+    task_branch: &str,
+) -> Result<()> {
+    let hooks = if place.is_local() {
+        let d = crate::config::data_dir().join("hooks");
+        std::fs::create_dir_all(&d)?;
+        let f = d.join("pre-push");
+        std::fs::write(&f, PRE_PUSH)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755))?;
+        }
+        d.to_string_lossy().into_owned()
+    } else {
+        let script = format!(
+            "set -e\nd=\"$HOME/.local/share/fleet/hooks\"\nmkdir -p \"$d\"\nprintf %s {} > \"$d/pre-push\"\nchmod 755 \"$d/pre-push\"\necho \"$d\"",
+            shell_words::quote(PRE_PUSH)
+        );
+        place.on().bash(&script).await?.trim().to_string()
+    };
+    place
+        .git(dir, &["config", "extensions.worktreeConfig", "true"])
+        .await?;
+    place
+        .git(dir, &["config", "--worktree", "push.default", "upstream"])
+        .await?;
+    place
+        .git(
+            dir,
+            &["config", &format!("branch.{local}.remote"), "origin"],
+        )
+        .await?;
+    place
+        .git(
+            dir,
+            &[
+                "config",
+                &format!("branch.{local}.merge"),
+                &format!("refs/heads/{task_branch}"),
+            ],
+        )
+        .await?;
+    place
+        .git(dir, &["config", "--worktree", "core.hooksPath", &hooks])
+        .await?;
+    Ok(())
+}
+
+// ───────────────────────── workspaces ─────────────────────────
+
+/// How a new workspace's checkout starts.
+#[derive(Debug, Clone)]
+pub enum Checkout {
+    /// A brand-new task: the task branch from `origin/<base>`.
+    Fresh { base: String },
+    /// An existing start task: the task branch (or a `+` branch from it).
+    Branch,
+    /// A review: detached at this commit (fetched with `refspec` first).
+    Detached { refspec: String },
+}
+
+/// An agent to start in a new workspace.
+pub struct AgentPlan {
+    pub preset: ResolvedTask,
+    pub prompt: String,
+    /// The review, for a review task's brief.
+    pub review: Option<ReviewRow>,
+}
+
+/// What [`spawn_workspace`] made.
+#[derive(Debug, Clone)]
+pub struct Spawned {
+    pub task: String,
+    pub workspace: WorkspaceRec,
+    pub agent: Option<AgentRec>,
+    pub address: String,
+    pub reviewed_sha: Option<String>,
+}
+
+/// Reserve, check out, host and (optionally) start an agent: one new workspace.
+#[allow(clippy::too_many_arguments)]
+pub async fn spawn_workspace(
+    engine: &Engine,
+    project: &Project,
+    task: &TaskRec,
+    place: &Place,
+    name: &str,
+    checkout: Checkout,
+    agent: Option<AgentPlan>,
+    log: &Progress,
+) -> Result<Spawned> {
+    let cfg = &engine.config;
+    let mut reg = Registry::open()?;
+    let siblings: Vec<WorkspaceRec> = reg
+        .workspaces(&task.id, true)?
+        .into_iter()
+        .filter(|w| w.machine_id == place.id)
+        .collect();
+    let first_here = siblings.is_empty();
+    let folder = if first_here && !place.wt_dir.join(&task.name).exists() {
+        task.name.clone()
+    } else {
+        format!("{}+{name}", task.name)
+    };
+    let local_branch = match (&checkout, &task.branch) {
+        (Checkout::Detached { .. }, _) | (_, None) => None,
+        (_, Some(b)) if folder == task.name => Some(b.clone()),
+        (_, Some(b)) => Some(format!("{b}+{name}")),
+    };
+    let ws_id = new_id("w");
+    let agent_rec = agent.as_ref().map(|p| AgentRec {
+        id: new_id("a"),
+        task_id: task.id.clone(),
+        workspace_id: ws_id.clone(),
+        name: name.to_string(),
+        harness: p.preset.agent.harness.clone(),
+        profile: p.preset.agent.name.clone(),
+        model: p.preset.model.clone(),
+        mode: Some(p.preset.mode.clone()),
+        conversation_id: None,
+        port: free_port().ok(),
+        prompt: Some(p.prompt.clone()),
+        brief_sha: None,
+        stopped: false,
+        created_at: Utc::now(),
+        closed_at: None,
+    });
+    let terminal_cmd = cfg.defaults_for(Some(project)).left_pane;
+    let n = reg.add_workspace(NewWorkspace {
+        ws: WorkspaceRec {
+            id: ws_id.clone(),
+            task_id: task.id.clone(),
+            name: name.to_string(),
+            machine: place.profile.name.clone(),
+            machine_id: place.id.clone(),
+            machine_name: place.name.clone(),
+            path: place.wt_dir.join(&folder),
+            old_paths: vec![],
+            local_branch,
+            host: hosts::group_name(&task.name, name),
+            layout: Layout::Windows,
+            reviewed_sha: None,
+            created_at: Utc::now(),
+            closed_at: None,
+        },
+        agent: agent_rec,
+        terminals: vec![TerminalRec {
+            id: new_id("x"),
+            workspace_id: ws_id.clone(),
+            name: "term-1".into(),
+            command: terminal_cmd.clone().filter(|c| !c.is_empty()),
+            created_at: Utc::now(),
+            closed_at: None,
+        }],
+    })?;
+    let ws = n.ws.clone();
+    let address = format!("{}/{}", task.name, ws.name);
+    match checkout_workspace(place, task, &ws, &checkout, log).await {
+        Ok(reviewed) => {
+            if let Some(sha) = &reviewed {
+                reg.set_reviewed(&ws.id, sha)?;
+            }
+            let host = Tmux { on: &place.on() };
+            let at = host_ref(&ws);
+            log(&format!("host {} on {}: term-1", ws.host, place.name));
+            host.spawn(&at, "term-1", &ws.path, terminal_cmd.as_deref())
+                .await?;
+            if let (Some(plan), Some(a)) = (&agent, &n.agent) {
+                let line =
+                    launch_line(engine, project, task, &ws, a, plan, None, place, log).await?;
+                log(&format!("start {} ({})", address, a.profile));
+                host.spawn(&at, AGENT, &ws.path, Some(&line)).await?;
+            }
+            Ok(Spawned {
+                task: task.name.clone(),
+                workspace: ws,
+                agent: n.agent,
+                address,
+                reviewed_sha: reviewed,
+            })
+        }
+        Err(e) => {
+            reg.close_workspace(&ws.id).ok();
+            Err(e)
+        }
+    }
+}
+
+/// The git half of a new workspace. Returns the reviewed commit for a review checkout.
+async fn checkout_workspace(
+    place: &Place,
+    task: &TaskRec,
+    ws: &WorkspaceRec,
+    checkout: &Checkout,
+    log: &Progress,
+) -> Result<Option<String>> {
+    let dir = ws.path.to_string_lossy().into_owned();
+    if ws.path.exists() && place.is_local() {
+        bail!("{} already exists", ws.path.display());
+    }
+    if place.is_local() {
+        if let Some(parent) = ws.path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+    } else if let Some(parent) = ws.path.parent() {
+        let p = parent.to_string_lossy().into_owned();
+        place.on().run(&["mkdir", "-p", &p], None).await?;
+    }
+    let repo = place.repo.clone();
+    match checkout {
+        Checkout::Detached { refspec } => {
+            log(&format!("fetch origin {refspec} on {}", place.name));
+            place
+                .git(&repo, &["fetch", "--quiet", "origin", refspec])
+                .await?;
+            let sha = place
+                .git(&repo, &["rev-parse", "FETCH_HEAD"])
+                .await?
+                .trim()
+                .to_string();
+            log(&format!(
+                "worktree add --detach {dir} {}",
+                &sha[..sha.len().min(8)]
+            ));
+            place
+                .git(&repo, &["worktree", "add", "--detach", &dir, &sha])
+                .await?;
+            Ok(Some(sha))
+        }
+        Checkout::Fresh { base } => {
+            let b = task
+                .branch
+                .as_deref()
+                .context("a start task has a branch")?;
+            log(&format!("fetch origin {base} on {}", place.name));
+            place
+                .git(&repo, &["fetch", "--quiet", "origin", base])
+                .await?;
+            let start = format!("origin/{base}");
+            log(&format!("worktree add -b {b} {dir} {start}"));
+            place
+                .git(
+                    &repo,
+                    &["worktree", "add", "--no-track", "-b", b, &dir, &start],
+                )
+                .await?;
+            configure_workspace(place, &ws.path, b, b).await?;
+            Ok(None)
+        }
+        Checkout::Branch => {
+            let b = task
+                .branch
+                .as_deref()
+                .context("a start task has a branch")?;
+            let local = ws.local_branch.clone().unwrap_or_else(|| b.to_string());
+            let have_local = place
+                .git_ok(
+                    &repo,
+                    &[
+                        "rev-parse",
+                        "--verify",
+                        "--quiet",
+                        &format!("refs/heads/{b}"),
+                    ],
+                )
+                .await;
+            if local == b {
+                if have_local {
+                    log(&format!("worktree add {dir} {b}"));
+                    place.git(&repo, &["worktree", "add", &dir, b]).await?;
+                } else {
+                    log(&format!("fetch origin {b} on {}", place.name));
+                    if !place
+                        .git_ok(&repo, &["fetch", "--quiet", "origin", b])
+                        .await
+                    {
+                        bail!(
+                            "{b} is not on the forge yet, so {} cannot check it out; push it from the workspace that has it first (fleet push {}/<workspace>)",
+                            place.name,
+                            task.name
+                        );
+                    }
+                    log(&format!("worktree add -b {b} {dir} origin/{b}"));
+                    place
+                        .git(
+                            &repo,
+                            &[
+                                "worktree",
+                                "add",
+                                "--no-track",
+                                "-b",
+                                b,
+                                &dir,
+                                &format!("origin/{b}"),
+                            ],
+                        )
+                        .await?;
+                }
+            } else {
+                let from = if have_local {
+                    b.to_string()
+                } else {
+                    place.git(&repo, &["fetch", "--quiet", "origin", b]).await?;
+                    format!("origin/{b}")
+                };
+                log(&format!("worktree add -b {local} {dir} {from}"));
+                place
+                    .git(
+                        &repo,
+                        &["worktree", "add", "--no-track", "-b", &local, &dir, &from],
+                    )
+                    .await?;
+            }
+            configure_workspace(place, &ws.path, &local, b).await?;
+            Ok(None)
+        }
+    }
+}
+
+// ───────────────────────── agents ─────────────────────────
+
+/// The other open agents of a task, as the brief lists them: `opencode on laptop, …`.
+fn coworkers(reg: &Registry, task: &TaskRec, except_ws: &str) -> String {
+    let wss = reg.workspaces(&task.id, true).unwrap_or_default();
+    reg.agents(&task.id, true)
+        .unwrap_or_default()
+        .iter()
+        .filter(|a| a.workspace_id != except_ws)
+        .map(|a| {
+            let m = wss
+                .iter()
+                .find(|w| w.id == a.workspace_id)
+                .map(|w| w.machine_name.clone())
+                .unwrap_or_default();
+            format!("{} on {m}", a.name)
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The facts an agent of `task` in `ws` is started with.
+pub fn facts_for(
+    reg: &Registry,
+    project: &Project,
+    task: &TaskRec,
+    ws: &WorkspaceRec,
+    agent: &str,
+    review: Option<&ReviewRow>,
+) -> super::prompt::Facts {
+    let mut f = super::prompt::Facts {
+        slug: task.name.clone(),
+        repo: project.name.clone(),
+        branch: task.branch.clone().unwrap_or_default(),
+        base: task.base.clone().unwrap_or_else(|| project.base.clone()),
+        agent: agent.to_string(),
+        temp_slug: slug::is_temp(&task.name),
+        workspace: ws.name.clone(),
+        machine: ws.machine_name.clone(),
+        local_branch: ws.local_branch.clone().unwrap_or_default(),
+        goal: task.prompt.clone().unwrap_or_default(),
+        context: task.context.clone().unwrap_or_default(),
+        coworkers: coworkers(reg, task, &ws.id),
+        ..Default::default()
+    };
+    if let Some(r) = review {
+        f.review_id = r.display_id.clone();
+        f.review_url = r.url.clone();
+        f.review_title = r.title.clone();
+        f.source_branch = r.source_branch.clone();
+        f.target_branch = r.target_branch.clone();
+        if task.kind == "review" {
+            f.branch = r.source_branch.clone();
+            f.base = r.target_branch.clone();
+        }
+        f.review = format!(", MR {} ({})", r.display_id, r.url);
+    }
+    f
+}
+
+/// The shell line that starts (or, with `resume`, continues) an agent in its workspace.
+#[allow(clippy::too_many_arguments)]
+async fn launch_line(
+    engine: &Engine,
+    project: &Project,
+    task: &TaskRec,
+    ws: &WorkspaceRec,
+    a: &AgentRec,
+    plan: &AgentPlan,
+    resume: Option<String>,
+    place: &Place,
+    log: &Progress,
+) -> Result<String> {
+    let reg = Registry::open()?;
+    let adapter = engine
+        .adapter_for_agent(&plan.preset.agent)
+        .with_context(|| format!("unknown harness `{}`", plan.preset.agent.harness))?;
+    let mode = Mode::parse(&plan.preset.mode).context("empty mode")?;
+    if place.is_local() && resume.is_none() {
+        match adapter.choices(&ws.path).await {
+            Ok(c) => c.check(Some(mode.as_str()), plan.preset.model.as_deref())?,
+            Err(e) => log(&format!(
+                "could not list {} modes/models ({e:#}); not checking",
+                a.profile
+            )),
+        }
+    }
+    let skills: Vec<String> = if place.is_local() {
+        let mut v = vec![];
+        for sk in &plan.preset.skills {
+            match adapter.prepare_skill(sk) {
+                Ok(n) => v.push(n),
+                Err(e) => log(&format!("skill {}: {e:#}; not loaded", sk.display())),
+            }
+        }
+        v
+    } else {
+        plan.preset
+            .skills
+            .iter()
+            .map(|s| crate::config::validate::skill_name(s))
+            .collect()
+    };
+    let mut facts = facts_for(&reg, project, task, ws, &a.profile, plan.review.as_ref());
+    // Only the first agent of a `wip-` task renames it.
+    if facts.temp_slug && reg.agents(&task.id, false)?.len() > 1 {
+        facts.temp_slug = false;
+    }
+    let defaults = engine.config.defaults_for(Some(project));
+    let template = if task.kind == "review" {
+        &defaults.brief_review
+    } else {
+        &defaults.brief
+    };
+    let brief = super::prompt::brief(template, &facts);
+    let sha = super::prompt::brief_sha(&facts);
+    let (system, prompt) = match &resume {
+        None => {
+            let mut system = super::prompt::system(&plan.preset, &facts, &skills);
+            if !brief.is_empty() {
+                system = format!("{system}\n\n{brief}");
+            }
+            (system, plan.prompt.clone())
+        }
+        // A resumed conversation hears the brief again only when it changed.
+        Some(_) if a.brief_sha.as_deref() != Some(sha.as_str()) && !brief.is_empty() => (
+            String::new(),
+            format!(
+                "The task changed. Current brief:\n{brief}\n\n{}",
+                plan.prompt
+            ),
+        ),
+        Some(_) => (String::new(), plan.prompt.clone()),
+    };
+    reg.set_brief(&a.id, &sha)?;
+    let port = a.port.or_else(|| free_port().ok()).unwrap_or(0);
+    Ok(adapter.launch(&LaunchSpec {
+        cwd: ws.path.clone(),
+        mode,
+        model: plan.preset.model.clone(),
+        system,
+        prompt,
+        port,
+        resume,
+    }))
+}
+
+// ───────────────────────── new task ─────────────────────────
+
+#[derive(Debug, Clone, Default)]
+pub struct NewOpts {
+    pub name: Option<String>,
+    pub prompt: String,
+    pub project: String,
+    /// `None` = `defaults.preset`.
+    pub preset: Option<String>,
+    pub choice: AgentChoice,
+    pub base: Option<String>,
+    pub context: Option<String>,
+    /// For a review preset: the MR/PR id or URL.
+    pub review: Option<String>,
+    pub attach: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct Created {
+    pub task: String,
+    pub address: String,
+    pub branch: Option<String>,
+    pub path: PathBuf,
+    pub machine: String,
+    pub host: String,
+    pub port: Option<u16>,
+    pub agent: Option<String>,
+    /// A review that was already open: its workspaces were re-reviewed instead.
+    pub rereviewed: Option<(String, String)>,
+}
+
+impl Created {
+    fn from(s: &Spawned, branch: Option<String>) -> Self {
+        Self {
+            task: s.task.clone(),
+            address: s.address.clone(),
+            branch,
+            path: s.workspace.path.clone(),
+            machine: s.workspace.machine_name.clone(),
+            host: s.workspace.host.clone(),
+            port: s.agent.as_ref().and_then(|a| a.port),
+            agent: s.agent.as_ref().map(|a| a.profile.clone()),
+            rereviewed: None,
+        }
+    }
+}
+
+/// `fleet new`: a task, its first workspace (on the preset's machine), `term-1` and agent.
+pub async fn new_task(engine: &Engine, opts: NewOpts, log: &Progress) -> Result<Created> {
+    let cfg = &engine.config;
+    let project = cfg
+        .project(&opts.project)
+        .with_context(|| format!("project `{}` is not in config", opts.project))?;
+    let preset_name = opts
+        .preset
+        .clone()
+        .unwrap_or_else(|| cfg.defaults_for(Some(project)).preset);
+    let preset = resolve_preset(cfg, project, &preset_name, &opts.choice)?;
+    if preset.on == Preset::Review {
+        let id = opts
+            .review
+            .clone()
+            .context("a review preset needs the MR/PR: fleet new review <id or url>")?;
+        return super::review::start_review(engine, project, &id, preset, opts.attach, log).await;
+    }
+    let prompt = opts.prompt.trim().to_string();
+    if prompt.is_empty() {
+        bail!("empty prompt");
+    }
+    let name = match &opts.name {
+        Some(n) => {
+            if !slug::is_valid(n) {
+                bail!("`{n}` is not a valid name (lowercase, digits, -, _, .)");
+            }
+            n.clone()
+        }
+        None => slug::temp(),
+    };
+    check_unique(&Registry::open()?, &name)?;
+    let branch = slug::branch_for(&name);
+    let base = opts.base.clone().unwrap_or_else(|| project.base.clone());
+    let task = TaskRec {
+        id: new_id("t"),
+        name: name.clone(),
+        old_names: vec![],
+        project: project.name.clone(),
+        kind: "start".into(),
+        branch: Some(branch.clone()),
+        base: Some(base.clone()),
+        title: None,
+        prompt: Some(prompt.clone()),
+        context: opts.context.clone().filter(|c| !c.trim().is_empty()),
+        preset: Some(preset_name),
+        machine: preset.machine.name.clone(),
+        review_source: None,
+        review_id: None,
+        head_sha: None,
+        created_at: Utc::now(),
+        closed_at: None,
+    };
+    Registry::open()?.create_task(&task, None)?;
+    let r = async {
+        let place = place_for(
+            engine,
+            project,
+            preset.machine.clone(),
+            &task,
+            Some(&preset.agent),
+            log,
+        )
+        .await?;
+        let ws_name = preset.agent.name.clone();
+        spawn_workspace(
+            engine,
+            project,
+            &task,
+            &place,
+            &ws_name,
+            Checkout::Fresh { base },
+            Some(AgentPlan {
+                preset,
+                prompt,
+                review: None,
+            }),
+            log,
+        )
+        .await
+    }
+    .await;
+    let s = match r {
+        Ok(s) => s,
+        Err(e) => {
+            Registry::open()?.close_task(&task.id).ok();
+            return Err(e);
+        }
+    };
+    let out = Created::from(&s, Some(branch));
+    if opts.attach {
+        attach(engine, &Address::parse(&out.address)?, None).await?;
+    }
+    Ok(out)
+}
+
+/// Fail when an open task has the name, on any machine (spec: tasks, "Task record").
+pub fn check_unique(reg: &Registry, name: &str) -> Result<()> {
+    if let Some(t) = reg.task_by_name(name)? {
+        let wss = reg.workspaces(&t.id, true)?;
+        let on = wss
+            .iter()
+            .map(|w| w.machine_name.clone())
+            .collect::<Vec<_>>()
+            .join(", ");
+        bail!(
+            "`{name}` is already an open task{}; pick another name",
+            if on.is_empty() {
+                " (parked)".to_string()
+            } else {
+                format!(" on {on}")
+            }
+        );
+    }
+    Ok(())
+}
+
+// ───────────────────────── agent add / task open ─────────────────────────
+
+#[derive(Debug, Clone, Default)]
+pub struct AddAgentOpts {
+    pub task: String,
+    pub choice: AgentChoice,
+    pub prompt: Option<String>,
+    pub name: Option<String>,
+    pub attach: bool,
+}
+
+fn project_of<'a>(cfg: &'a Config, task: &TaskRec) -> Result<&'a Project> {
+    cfg.project(&task.project)
+        .with_context(|| format!("project `{}` is no longer in config", task.project))
+}
+
+fn checkout_for(engine: &Engine, task: &TaskRec) -> Result<Checkout> {
+    Ok(match (&task.review_source, task.review_id) {
+        (Some(src), Some(id)) if task.kind == "review" => Checkout::Detached {
+            refspec: engine
+                .review_adapter(src)
+                .context("review adapter")?
+                .fetch_refspec(id),
+        },
+        _ => Checkout::Branch,
+    })
+}
+
+async fn review_row(engine: &Engine, task: &TaskRec) -> Option<ReviewRow> {
+    let (src, id) = (task.review_source.as_ref()?, task.review_id?);
+    engine.review_adapter(src)?.review(id).await.ok()
+}
+
+/// `fleet agent add <task>`: a new workspace with an agent, on the given machine.
+pub async fn add_agent(engine: &Engine, opts: AddAgentOpts, log: &Progress) -> Result<Created> {
+    let cfg = &engine.config;
+    let reg = Registry::open()?;
+    let (task, _) = address::resolve_task(&reg, &opts.task, Match::Exact)?;
+    let project = project_of(cfg, &task)?;
+    let preset_name = task
+        .preset
+        .clone()
+        .unwrap_or_else(|| cfg.defaults_for(Some(project)).preset);
+    let mut choice = opts.choice.clone();
+    if choice.machine.is_none() {
+        choice.machine = Some(task.machine.clone());
+    }
+    let preset = resolve_preset(cfg, project, &preset_name, &choice)?;
+    let place = place_for(
+        engine,
+        project,
+        preset.machine.clone(),
+        &task,
+        Some(&preset.agent),
+        log,
+    )
+    .await?;
+    let name = opts
+        .name
+        .clone()
+        .unwrap_or_else(|| preset.agent.name.clone());
+    let prompt = opts.prompt.clone().unwrap_or_default();
+    let review = review_row(engine, &task).await;
+    let s = spawn_workspace(
+        engine,
+        project,
+        &task,
+        &place,
+        &name,
+        checkout_for(engine, &task)?,
+        Some(AgentPlan {
+            preset,
+            prompt,
+            review,
+        }),
+        log,
+    )
+    .await?;
+    if let Some(sha) = &s.reviewed_sha {
+        Registry::open()?.set_reviewed(&s.workspace.id, sha).ok();
+    }
+    notify(
+        engine,
+        &task,
+        &s.workspace.id,
+        &format!(
+            "fleet: {} joined this task on {}.",
+            s.workspace.name, s.workspace.machine_name
+        ),
+        log,
+    )
+    .await;
+    let out = Created::from(&s, task.branch.clone());
+    if opts.attach {
+        attach(engine, &Address::parse(&out.address)?, None).await?;
+    }
+    Ok(out)
+}
+
+/// `fleet task open <task>`: your own workspace (`me`), no agent.
+pub async fn open_workspace(
+    engine: &Engine,
+    task_name: &str,
+    machine_name: Option<&str>,
+    name: Option<&str>,
+    log: &Progress,
+) -> Result<Created> {
+    let cfg = &engine.config;
+    let reg = Registry::open()?;
+    let (task, _) = address::resolve_task(&reg, task_name, Match::Exact)?;
+    let project = project_of(cfg, &task)?;
+    let profile = machine(cfg, machine_name.unwrap_or(&task.machine))?;
+    let place = place_for(engine, project, profile, &task, None, log).await?;
+    let s = spawn_workspace(
+        engine,
+        project,
+        &task,
+        &place,
+        name.unwrap_or("me"),
+        checkout_for(engine, &task)?,
+        None,
+        log,
+    )
+    .await?;
+    Ok(Created::from(&s, task.branch.clone()))
+}
+
+/// `fleet task reopen <task>`: a parked or closed task gets a new workspace (and an agent
+/// with `agent`).
+pub async fn reopen(
+    engine: &Engine,
+    name: &str,
+    choice: AgentChoice,
+    with_agent: bool,
+    log: &Progress,
+) -> Result<Created> {
+    let reg = Registry::open()?;
+    let task = reg
+        .task_by_any_name(name)?
+        .with_context(|| format!("no task `{name}`"))?;
+    if task.closed_at.is_some() {
+        reg.reopen_task(&task.id)?;
+    }
+    if with_agent {
+        add_agent(
+            engine,
+            AddAgentOpts {
+                task: task.name.clone(),
+                choice,
+                ..Default::default()
+            },
+            log,
+        )
+        .await
+    } else {
+        open_workspace(engine, &task.name, choice.machine.as_deref(), None, log).await
+    }
+}
+
+// ───────────────────────── terminals ─────────────────────────
+
+/// `fleet term add <address>`: a terminal in a workspace. On a task: next to its only agent;
+/// with `mine`, in your workspace on `machine` (made when missing).
+pub async fn add_terminal(
+    engine: &Engine,
+    addr: &Address,
+    mine: bool,
+    machine_name: Option<&str>,
+    name: Option<&str>,
+    command: Option<&str>,
+    log: &Progress,
+) -> Result<String> {
+    let cfg = &engine.config;
+    let reg = Registry::open()?;
+    let (target, _) = address::resolve(&reg, addr, Match::Exact)?;
+    let task = target.task().clone();
+    let ws = match (&target, mine) {
+        (Target::Workspace(_, w) | Target::Terminal(_, w, _), _) => w.clone(),
+        (Target::Task(t), false) => address::only_agent_workspace(&reg, t)?,
+        (Target::Task(t), true) => {
+            let want = machine_name.unwrap_or(&t.machine);
+            let existing = reg
+                .workspaces(&t.id, true)?
+                .into_iter()
+                .find(|w| w.machine == want && reg.agent_of(&w.id).ok().flatten().is_none());
+            match existing {
+                Some(w) => w,
+                None => {
+                    let c = open_workspace(engine, &t.name, Some(want), None, log).await?;
+                    let reg = Registry::open()?;
+                    reg.workspaces(&t.id, true)?
+                        .into_iter()
+                        .find(|w| format!("{}/{}", t.name, w.name) == c.address)
+                        .context("the new workspace")?
+                }
+            }
+        }
+    };
+    let project = project_of(cfg, &task)?;
+    let mut reg = Registry::open()?;
+    let term = reg.add_terminal(&ws.id, name, command)?;
+    let place = place_of(cfg, &ws, project).await?;
+    let host = Tmux { on: &place.on() };
+    let r = host
+        .spawn(&host_ref(&ws), &term.name, &ws.path, command)
+        .await;
+    if let Err(e) = r {
+        reg.close_terminal(&term.id).ok();
+        return Err(e);
+    }
+    Ok(format!("{}/{}/{}", task.name, ws.name, term.name))
+}
+
+// ───────────────────────── runs: find, stop, restart, model ─────────────────────────
+
+/// The live run of an agent record, from a snapshot.
+pub fn run_of(f: &crate::model::Fleet, agent_id: &str) -> Option<AgentRow> {
+    f.task_views
+        .iter()
+        .flat_map(|t| t.agents())
+        .find(|a| a.id == agent_id)
+        .and_then(|a| a.run.clone())
+}
+
+/// The task view of a task, from a snapshot.
+pub fn view_of<'a>(f: &'a crate::model::Fleet, task_id: &str) -> Option<&'a TaskView> {
+    f.task_views.iter().find(|t| t.id == task_id)
+}
+
+/// The workspaces an address stands for when stopping or restarting: one, or all of a task.
+fn workspaces_of(reg: &Registry, t: &Target) -> Result<Vec<WorkspaceRec>> {
+    Ok(match t {
+        Target::Task(task) => reg.workspaces(&task.id, true)?,
+        Target::Workspace(_, w) | Target::Terminal(_, w, _) => vec![w.clone()],
+    })
+}
+
+/// `fleet stop`: on a terminal, end it; on a workspace, its agent (terminals keep running);
+/// on a task, every agent and terminal. Records and files stay.
+pub async fn stop(engine: &Engine, addr: &Address, log: &Progress) -> Result<()> {
+    let cfg = &engine.config;
+    let reg = Registry::open()?;
+    let (target, _) = address::resolve(&reg, addr, Match::Exact)?;
+    let task = target.task().clone();
+    let project = project_of(cfg, &task)?;
+    for ws in workspaces_of(&reg, &target)? {
+        let place = place_of(cfg, &ws, project).await?;
+        let host = Tmux { on: &place.on() };
+        let at = host_ref(&ws);
+        match &target {
+            Target::Terminal(_, _, term) => {
+                log(&format!("stop {}/{}/{}", task.name, ws.name, term.name));
+                host.reset(&at, &term.name).await?;
+            }
+            _ => {
+                if let Some(a) = reg.agent_of(&ws.id)? {
+                    log(&format!("stop {}/{}", task.name, ws.name));
+                    host.reset(&at, AGENT).await?;
+                    reg.set_stopped(&a.id, true)?;
+                }
+                if matches!(target, Target::Task(_)) {
+                    for t in reg.terminals(&ws.id)? {
+                        host.reset(&at, &t.name).await.ok();
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Start a new run of an agent that continues its conversation (and, with `model`, on that
+/// model). The current run, if any, is ended first.
+#[allow(clippy::too_many_arguments)]
+async fn restart_agent(
+    engine: &Engine,
+    task: &TaskRec,
+    ws: &WorkspaceRec,
+    a: &AgentRec,
+    mode: Option<&str>,
+    model: Option<&str>,
+    live_conversation: Option<String>,
+    log: &Progress,
+) -> Result<()> {
+    let cfg = &engine.config;
+    let project = project_of(cfg, task)?;
+    let conversation = a.conversation_id.clone().or(live_conversation).with_context(|| {
+        format!(
+            "no conversation recorded for {}/{} ({} never reported one); start a new agent with fleet agent add {}",
+            task.name, ws.name, a.harness, task.name
+        )
+    })?;
+    let preset_name = task
+        .preset
+        .clone()
+        .unwrap_or_else(|| cfg.defaults_for(Some(project)).preset);
+    let preset = resolve_preset(
+        cfg,
+        project,
+        &preset_name,
+        &AgentChoice {
+            agent: Some(a.profile.clone()),
+            mode: mode.map(str::to_string).or(a.mode.clone()),
+            model: model.map(str::to_string).or(a.model.clone()),
+            skills: None,
+            machine: Some(ws.machine.clone()),
+        },
+    )?;
+    let place = place_of(cfg, ws, project).await?;
+    let review = review_row(engine, task).await;
+    let line = launch_line(
+        engine,
+        project,
+        task,
+        ws,
+        a,
+        &AgentPlan {
+            preset,
+            prompt: String::new(),
+            review,
+        },
+        Some(conversation),
+        &place,
+        log,
+    )
+    .await?;
+    let host = Tmux { on: &place.on() };
+    let at = host_ref(ws);
+    host.reset(&at, AGENT).await.ok();
+    log(&format!("restart {}/{}", task.name, ws.name));
+    host.spawn(&at, AGENT, &ws.path, None).await?;
+    host.send_text(&at, AGENT, &line).await?;
+    let reg = Registry::open()?;
+    reg.set_stopped(&a.id, false)?;
+    reg.set_agent_run(&a.id, model, mode, None)?;
+    Ok(())
+}
+
+/// `fleet restart`: agents continue their conversations; terminals run their command again.
+/// A running agent is restarted only with `force` (the CLI asks first).
+pub async fn restart(
+    engine: &Engine,
+    addr: &Address,
+    mode: Option<&str>,
+    model: Option<&str>,
+    force: bool,
+    log: &Progress,
+) -> Result<()> {
+    let cfg = &engine.config;
+    let reg = Registry::open()?;
+    let (target, _) = address::resolve(&reg, addr, Match::Exact)?;
+    let task = target.task().clone();
+    let project = project_of(cfg, &task)?;
+    if let Target::Terminal(_, ws, term) = &target {
+        let place = place_of(cfg, ws, project).await?;
+        let host = Tmux { on: &place.on() };
+        let at = host_ref(ws);
+        host.reset(&at, &term.name).await.ok();
+        host.spawn(&at, &term.name, &ws.path, None).await?;
+        if let Some(c) = term.command.as_deref().filter(|c| !c.is_empty()) {
+            host.send_text(&at, &term.name, c).await?;
+        }
+        return Ok(());
+    }
+    let snap = engine.snapshot(false).await;
+    for ws in workspaces_of(&reg, &target)? {
+        let Some(a) = reg.agent_of(&ws.id)? else {
+            continue;
+        };
+        let run = run_of(&snap, &a.id);
+        if let Some(r) = &run {
+            if r.activity.is_busy() && !force {
+                bail!(
+                    "{}/{} is {}; restart it anyway with --yes",
+                    task.name,
+                    ws.name,
+                    r.activity.label().to_lowercase()
+                );
+            }
+        }
+        restart_agent(
+            engine,
+            &task,
+            &ws,
+            &a,
+            mode,
+            model,
+            run.and_then(|r| r.session_id),
+            log,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// `fleet model <agent> <model>`: record the model and continue the conversation on it.
+pub async fn set_model(
+    engine: &Engine,
+    addr: &Address,
+    model: &str,
+    force: bool,
+    log: &Progress,
+) -> Result<()> {
+    let reg = Registry::open()?;
+    let (target, _) = address::resolve(&reg, addr, Match::Exact)?;
+    let ws = match &target {
+        Target::Task(t) => address::only_agent_workspace(&reg, t)?,
+        Target::Workspace(_, w) | Target::Terminal(_, w, _) => w.clone(),
+    };
+    let a = reg
+        .agent_of(&ws.id)?
+        .with_context(|| format!("{} has no agent", ws.name))?;
+    let task = target.task().clone();
+    let snap = engine.snapshot(false).await;
+    let run = run_of(&snap, &a.id);
+    if let Some(r) = &run {
+        if r.activity.is_busy() && !force {
+            bail!(
+                "restart {}/{} on {model} now? it is {}; run again with --yes",
+                task.name,
+                ws.name,
+                r.activity.label().to_lowercase()
+            );
+        }
+    }
+    // Check the model against what the harness offers (local only; a cloud CLI judges it).
+    if !ws.is_remote() {
+        if let Some(adapter) = engine.agent_adapter(&a.harness) {
+            if let Ok(c) = adapter.choices(&ws.path).await {
+                c.check(None, Some(model))?;
+            }
+        }
+    }
+    restart_agent(
+        engine,
+        &task,
+        &ws,
+        &a,
+        None,
+        Some(model),
+        run.and_then(|r| r.session_id),
+        log,
+    )
+    .await
+}
+
+/// The models an agent's harness offers.
+pub async fn models(engine: &Engine, addr: &Address) -> Result<Vec<String>> {
+    let reg = Registry::open()?;
+    let (target, _) = address::resolve(&reg, addr, Match::Prefix)?;
+    let ws = match &target {
+        Target::Task(t) => address::only_agent_workspace(&reg, t)?,
+        Target::Workspace(_, w) | Target::Terminal(_, w, _) => w.clone(),
+    };
+    let a = reg
+        .agent_of(&ws.id)?
+        .with_context(|| format!("{} has no agent", ws.name))?;
+    let adapter = engine
+        .agent_adapter(&a.harness)
+        .with_context(|| format!("harness `{}` is not enabled", a.harness))?;
+    let dir = if ws.is_remote() {
+        project_of(&engine.config, target.task())?.repo.clone()
+    } else {
+        ws.path.clone()
+    };
+    Ok(adapter.choices(&dir).await?.models)
+}
+
+/// `fleet send`: a message to an agent's run (its control channel, else typed in).
+pub async fn send(engine: &Engine, addr: &Address, msg: &SendMsg, log: &Progress) -> Result<()> {
+    let reg = Registry::open()?;
+    let (target, _) = address::resolve(&reg, addr, Match::Exact)?;
+    let ws = match &target {
+        Target::Task(t) => address::only_agent_workspace(&reg, t)?,
+        Target::Workspace(_, w) | Target::Terminal(_, w, _) => w.clone(),
+    };
+    let a = reg
+        .agent_of(&ws.id)?
+        .with_context(|| format!("{} has no agent", ws.name))?;
+    let task = target.task().clone();
+    let snap = engine.snapshot(false).await;
+    let run = run_of(&snap, &a.id);
+    send_to(engine, &task, &ws, &a, run, msg, log).await
+}
+
+async fn send_to(
+    engine: &Engine,
+    task: &TaskRec,
+    ws: &WorkspaceRec,
+    a: &AgentRec,
+    run: Option<AgentRow>,
+    msg: &SendMsg,
+    log: &Progress,
+) -> Result<()> {
+    let cfg = &engine.config;
+    let project = project_of(cfg, task)?;
+    match run {
+        Some(r) if r.machine.is_none() => {
+            let adapter = engine
+                .agent_adapter(&r.adapter)
+                .with_context(|| format!("agent `{}` is not enabled", r.adapter))?;
+            super::send::check_override(adapter, &r.cwd, msg, log).await?;
+            adapter.send(&r, msg).await
+        }
+        Some(_) => {
+            if msg.has_override() {
+                bail!("a per-message mode/model is not supported for agents on cloud machines yet; send without --mode/--model, or change the model with fleet model");
+            }
+            let place = place_of(cfg, ws, project).await?;
+            Tmux { on: &place.on() }
+                .send_text(&host_ref(ws), AGENT, &msg.text)
+                .await
+        }
+        None => Err(anyhow::anyhow!(
+            "{}/{} ({}) is stopped; restart it first (fleet restart {}/{})",
+            task.name,
+            ws.name,
+            a.profile,
+            task.name,
+            ws.name
+        )),
+    }
+}
+
+/// Tell every other running agent of a task something (best effort, never fails).
+pub async fn notify(engine: &Engine, task: &TaskRec, except_ws: &str, text: &str, log: &Progress) {
+    let Ok(reg) = Registry::open() else { return };
+    let snap = engine.snapshot(false).await;
+    for ws in reg.workspaces(&task.id, true).unwrap_or_default() {
+        if ws.id == except_ws {
+            continue;
+        }
+        let Some(a) = reg.agent_of(&ws.id).ok().flatten() else {
+            continue;
+        };
+        let Some(run) = run_of(&snap, &a.id) else {
+            continue;
+        };
+        if let Err(e) = send_to(engine, task, &ws, &a, Some(run), &SendMsg::text(text), log).await {
+            log(&format!(
+                "note to {}/{} not delivered: {e:#}",
+                task.name, ws.name
+            ));
+        }
+    }
+}
+
+// ───────────────────────── attach ─────────────────────────
+
+/// `fleet attach <address>`: view an agent or terminal. A task picks its most urgent agent.
+/// `viewer` = an own grouped session (an embedded client); `None` = the group itself.
+pub async fn attach(engine: &Engine, addr: &Address, viewer: Option<&str>) -> Result<()> {
+    let plan = attach_command(engine, addr, viewer).await?;
+    if let (Some(t), true, None) = (&plan.local_target, crate::tmux::inside_tmux(), viewer) {
+        // Inside tmux: switch this client instead of nesting a client.
+        return crate::tmux::attach(t).await;
+    }
+    remote::open_tty(&plan.argv, &plan.title).await
+}
+
+/// How to view an address.
+#[derive(Debug, Clone)]
+pub struct AttachPlan {
+    /// The local argv (local tmux, or the machine's tty command around it).
+    pub argv: Vec<String>,
+    pub title: String,
+    /// On this computer: the tmux target (`host:window`), for clients already inside tmux.
+    pub local_target: Option<String>,
+}
+
+/// The local argv that views an address (local tmux, or the machine's tty command around
+/// it), and a title for it.
+pub async fn attach_command(
+    engine: &Engine,
+    addr: &Address,
+    viewer: Option<&str>,
+) -> Result<AttachPlan> {
+    let cfg = &engine.config;
+    let reg = Registry::open()?;
+    let (target, _) = address::resolve(&reg, addr, Match::Prefix)?;
+    let task = target.task().clone();
+    let (ws, name) = match &target {
+        Target::Terminal(_, w, t) => (w.clone(), t.name.clone()),
+        Target::Workspace(_, w) => {
+            let n = if reg.agent_of(&w.id)?.is_some() {
+                AGENT.to_string()
+            } else {
+                "term-1".to_string()
+            };
+            (w.clone(), n)
+        }
+        Target::Task(t) => {
+            let snap = engine.snapshot(false).await;
+            let ws_name = view_of(&snap, &t.id)
+                .and_then(|v| v.most_urgent())
+                .map(|w| w.name.clone())
+                .with_context(|| format!("{} has no workspace (it is parked)", t.name))?;
+            let w = reg
+                .workspaces(&t.id, true)?
+                .into_iter()
+                .find(|w| w.name == ws_name)
+                .context("workspace")?;
+            let n = if reg.agent_of(&w.id)?.is_some() {
+                AGENT.to_string()
+            } else {
+                "term-1".to_string()
+            };
+            (w, n)
+        }
+    };
+    let project = project_of(cfg, &task)?;
+    let place = place_of(cfg, &ws, project).await?;
+    let at = host_ref(&ws);
+    let argv = hosts::attach_argv(&at, &name, viewer);
+    let title = format!("{}/{}", task.name, ws.name);
+    if place.is_local() {
+        let t = hosts::target(&at, &name);
+        let local = t.trim_start_matches('=').replacen(":=", ":", 1);
+        return Ok(AttachPlan {
+            argv,
+            title,
+            local_target: Some(local),
+        });
+    }
+    if let Some(w) = refresh_credentials(cfg, &ws).await {
+        eprintln!("warning: {w}");
+    }
+    let tty = place.adapter.tty_command(&place.id, &argv).await?;
+    Ok(AttachPlan {
+        argv: tty,
+        title,
+        local_target: None,
+    })
+}
+
+async fn refresh_credentials(cfg: &Config, ws: &WorkspaceRec) -> Option<String> {
+    let profile = cfg.machine(&ws.machine)?;
+    if profile.credentials.is_empty() {
+        return None;
+    }
+    let adapter = adapter_for(&profile).ok()?;
+    let store = crate::credentials::store(cfg);
+    crate::credentials::push(
+        adapter.as_ref(),
+        &ws.machine_id,
+        store.as_ref(),
+        &profile.credentials,
+    )
+    .await
+    .err()
+    .map(|e| format!("credentials not pushed to {}: {e:#}", ws.machine_name))
+}
+
+// ───────────────────────── task text ─────────────────────────
+
+/// `fleet task edit`: title and context.
+pub fn edit(name: &str, title: Option<&str>, context: Option<&str>) -> Result<()> {
+    let reg = Registry::open()?;
+    let (t, _) = address::resolve_task(&reg, name, Match::Exact)?;
+    reg.update_task_text(&t.id, title, context)
+}
+
+// ───────────────────────── git between workspaces ─────────────────────────
+
+/// `fleet push <workspace>`: push it to the task branch.
+pub async fn push(engine: &Engine, addr: &Address, log: &Progress) -> Result<String> {
+    let (task, ws, place) = one_workspace(engine, addr).await?;
+    let b = task
+        .branch
+        .clone()
+        .context("a review checkout has nothing to push")?;
+    let local = ws.local_branch.clone().unwrap_or_else(|| b.clone());
+    log(&format!("push {}/{} to origin {b}", task.name, ws.name));
+    place
+        .git(
+            &ws.path,
+            &["push", "origin", &format!("{local}:refs/heads/{b}")],
+        )
+        .await?;
+    notify(
+        engine,
+        &task,
+        &ws.id,
+        &format!(
+            "fleet: {} pushed to {b}; pull before building on it.",
+            ws.name
+        ),
+        log,
+    )
+    .await;
+    Ok(b)
+}
+
+/// `fleet pull <workspace> [--from <other>]`: merge the forge task branch, or another
+/// workspace's commits (directly on one machine, through the forge otherwise).
+pub async fn pull(
+    engine: &Engine,
+    addr: &Address,
+    from: Option<&str>,
+    force: bool,
+    log: &Progress,
+) -> Result<()> {
+    let (task, ws, place) = one_workspace(engine, addr).await?;
+    let b = task
+        .branch
+        .clone()
+        .context("a review checkout has nothing to pull")?;
+    let dirty = place.git(&ws.path, &["status", "--porcelain"]).await?;
+    if !dirty.trim().is_empty() {
+        bail!(
+            "{}/{} has uncommitted files; commit or stash them first",
+            task.name,
+            ws.name
+        );
+    }
+    let reg = Registry::open()?;
+    if let Some(a) = reg.agent_of(&ws.id)? {
+        let snap = engine.snapshot(false).await;
+        if run_of(&snap, &a.id).is_some_and(|r| r.activity == crate::model::Activity::Working)
+            && !force
+        {
+            bail!(
+                "{}/{} is working: merging changes files under it; run again with --yes",
+                task.name,
+                ws.name
+            );
+        }
+    }
+    let theirs = match from {
+        None => {
+            place
+                .git(&ws.path, &["fetch", "--quiet", "origin", &b])
+                .await?;
+            format!("origin/{b}")
+        }
+        Some(other) => {
+            let o = reg
+                .workspaces(&task.id, true)?
+                .into_iter()
+                .find(|w| w.name == other)
+                .with_context(|| format!("{} has no workspace `{other}`", task.name))?;
+            let ob = o.local_branch.clone().unwrap_or_else(|| b.clone());
+            if o.machine_id == ws.machine_id {
+                ob
+            } else {
+                bail!(
+                    "{other} is on {}: push it first (fleet push {}/{other}), then fleet pull {}/{}",
+                    o.machine_name,
+                    task.name,
+                    task.name,
+                    ws.name
+                );
+            }
+        }
+    };
+    log(&format!("merge {theirs} into {}/{}", task.name, ws.name));
+    place
+        .git(&ws.path, &["merge", "--no-edit", &theirs])
+        .await
+        .map(|_| ())
+}
+
+/// `fleet diff <workspace>`: its changes against the base branch (text).
+pub async fn diff(engine: &Engine, addr: &Address) -> Result<String> {
+    let (task, ws, place) = one_workspace(engine, addr).await?;
+    let base = task.base.clone().unwrap_or_else(|| "main".into());
+    place
+        .git(&ws.path, &["fetch", "--quiet", "origin", &base])
+        .await
+        .ok();
+    place
+        .git(
+            &ws.path,
+            &[
+                "diff",
+                "--stat",
+                "--patch",
+                &format!("origin/{base}...HEAD"),
+            ],
+        )
+        .await
+}
+
+async fn one_workspace(engine: &Engine, addr: &Address) -> Result<(TaskRec, WorkspaceRec, Place)> {
+    let cfg = &engine.config;
+    let reg = Registry::open()?;
+    let (target, _) = address::resolve(&reg, addr, Match::Exact)?;
+    let ws = match &target {
+        Target::Task(t) => match address::only_agent_workspace(&reg, t) {
+            Ok(w) => w,
+            Err(e) => {
+                let all = reg.workspaces(&t.id, true)?;
+                if all.len() == 1 {
+                    all[0].clone()
+                } else {
+                    return Err(e);
+                }
+            }
+        },
+        Target::Workspace(_, w) | Target::Terminal(_, w, _) => w.clone(),
+    };
+    let task = target.task().clone();
+    let project = project_of(cfg, &task)?;
+    let place = place_of(cfg, &ws, project).await?;
+    Ok((task, ws, place))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hook_is_posix_sh() {
+        assert!(PRE_PUSH.starts_with("#!/bin/sh"));
+        assert!(PRE_PUSH.contains("FLEET_ALLOW_FORCE"));
+        assert!(PRE_PUSH.contains("*+*"));
+    }
+}

@@ -1,13 +1,14 @@
-//! `fleet review start ID|URL`: detached worktree at the review head + tmux + review agent.
-//! Re-review when the task already exists.
+//! `fleet new review ID|URL` (and `fleet review start`): a review task, one workspace
+//! detached at the review head, the review agent. An MR has at most one open review task:
+//! starting it again re-reviews every workspace (spec: tasks, "Review tasks").
 
-use super::{free_port, Progress};
-use crate::agents::{LaunchSpec, Mode, SendMsg};
-use crate::config::Project;
-use crate::registry::{Registry, Task};
+use super::task::{self, AgentPlan, Checkout, Created};
+use super::Progress;
+use crate::agents::SendMsg;
+use crate::config::{Project, ResolvedTask};
+use crate::model::ReviewRow;
+use crate::registry::{new_id, Registry, TaskRec};
 use crate::snapshot::Engine;
-use crate::tmux;
-use crate::worktrees::git;
 use anyhow::{bail, Context, Result};
 use chrono::Utc;
 use std::path::PathBuf;
@@ -15,15 +16,15 @@ use std::path::PathBuf;
 #[derive(Debug, Clone)]
 pub struct ReviewOpts {
     pub id_or_url: String,
-    /// Task preset (`tasks.<name>`, an `on = "review"` one); `None` = `review`.
+    /// Preset (`presets.<name>`, an `on = "review"` one); `None` = `review`.
     pub task: Option<String>,
-    /// Agent name; `None` = the task's / defaults.agent.
+    /// Agent name; `None` = the preset's / defaults.agent.
     pub agent: Option<String>,
-    /// `Some(list)` replaces the task's skills.
+    /// `Some(list)` replaces the preset's skills.
     pub skills: Option<Vec<std::path::PathBuf>>,
-    /// Repo name; when `None`, the first repo whose source parses the id/url is used.
+    /// Project; when `None`, the first project whose source parses the id/url is used.
     pub repo: Option<String>,
-    /// Machine profile (`machines.<name>`); `None` = the task's / defaults.machine.
+    /// Machine profile (`machines.<name>`); `None` = the preset's / defaults.machine.
     pub machine: Option<String>,
     pub attach: bool,
 }
@@ -42,381 +43,293 @@ pub enum ReviewOutcome {
     },
 }
 
-fn resolve_repo<'a>(engine: &'a Engine, opts: &ReviewOpts) -> Result<(&'a Project, u64)> {
+fn resolve_project<'a>(
+    engine: &'a Engine,
+    repo: Option<&str>,
+    id_or_url: &str,
+) -> Result<(&'a Project, u64)> {
     let cfg = &engine.config;
-    let candidates: Vec<&Project> = match &opts.repo {
+    let candidates: Vec<&Project> = match repo {
         Some(n) => vec![cfg
             .project(n)
-            .with_context(|| format!("repo `{n}` not in config"))?],
+            .with_context(|| format!("project `{n}` not in config"))?],
         None => cfg.projects.iter().collect(),
     };
-    for repo in candidates {
-        let Some(src) = &repo.reviews else {
-            continue;
-        };
+    for p in candidates {
+        let Some(src) = &p.reviews else { continue };
         let Some(adapter) = engine.review_adapter(src) else {
             continue;
         };
-        if let Some(id) = adapter.parse_id(&opts.id_or_url) {
-            // A bare number matches every repo; prefer the cwd's repo when ambiguous.
-            return Ok((repo, id));
+        if let Some(id) = adapter.parse_id(id_or_url) {
+            return Ok((p, id));
         }
     }
-    bail!(
-        "could not resolve `{}` to a review of a configured repo",
-        opts.id_or_url
-    )
+    bail!("could not resolve `{id_or_url}` to a review of a configured project")
 }
 
+fn short(s: &str) -> &str {
+    &s[..s.len().min(8)]
+}
+
+/// `fleet review start`: a new review task, or a re-review of the open one.
 pub async fn start(engine: &Engine, opts: ReviewOpts, log: &Progress) -> Result<ReviewOutcome> {
     let cfg = &engine.config;
-    let (repo, id) = resolve_repo(engine, &opts)?;
-    let source = repo.reviews.clone().unwrap();
-    let adapter = engine.review_adapter(&source).context("review adapter")?;
-    let review = adapter.review(id).await?;
-    let reg = Registry::open()?;
-    let project = Some(repo);
-    let task_name = opts.task.clone().unwrap_or_else(|| "review".into());
-    let mut task = cfg.task(&task_name, project)?;
-    if task.on != crate::config::On::Review {
-        bail!("task `{task_name}` runs on a project, not a review; use `fleet task {task_name} --repo …`");
-    }
-    if let Some(a) = &opts.agent {
-        task.agent = cfg.agent(a, project).with_context(|| {
-            format!(
-                "agent `{a}` is not defined (agents: {})",
-                cfg.agent_names(project).join(", ")
-            )
-        })?;
-        if task.model.is_none() {
-            task.model = task.agent.model.clone();
-        }
-    }
-    if !task.agent.enabled {
-        bail!("agent `{}` is disabled in config", task.agent.name);
-    }
-    if let Some(sk) = &opts.skills {
-        task.skills = sk.clone();
-    }
-    if let Some(m) = &opts.machine {
-        task.machine = cfg.machine(m).with_context(|| {
-            format!(
-                "machine `{m}` is not defined (machines: {})",
-                cfg.machines.keys().cloned().collect::<Vec<_>>().join(", ")
-            )
-        })?;
-    }
-    let agent_name = task.agent.name.clone();
-    let agent = engine
-        .adapter_for_agent(&task.agent)
-        .with_context(|| format!("unknown harness `{}`", task.agent.harness))?;
-
-    let existing = reg.find_review(&source, id)?;
-    if let Some(t) = existing.clone().filter(|t| t.is_remote()) {
-        let old_sha = t.head_sha.clone().unwrap_or_default();
-        let text = format!(
-            "Re-review {}: new commits since {} (now at {}). Diff only what changed, verify your own threads, then plan.",
-            review.display_id,
-            &old_sha[..old_sha.len().min(8)],
-            &review.head_sha[..review.head_sha.len().min(8)]
-        );
-        let slug = t.slug.clone();
-        let r = super::remote_task::reach(cfg, t)?;
-        super::remote_task::rereview(&r, &adapter.fetch_refspec(id), &text, log).await?;
-        reg.set_head(&slug, &review.head_sha)?;
-        if opts.attach {
-            super::remote_task::attach(&r).await?;
-        }
-        return Ok(ReviewOutcome::ReReviewed {
-            slug,
+    let (project, _) = resolve_project(engine, opts.repo.as_deref(), &opts.id_or_url)?;
+    let preset_name = opts.task.clone().unwrap_or_else(|| "review".into());
+    let preset = task::resolve_preset(
+        cfg,
+        project,
+        &preset_name,
+        &task::AgentChoice {
+            agent: opts.agent.clone(),
+            skills: opts.skills.clone(),
+            machine: opts.machine.clone(),
+            ..Default::default()
+        },
+    )?;
+    let c = start_review(engine, project, &opts.id_or_url, preset, opts.attach, log).await?;
+    Ok(match c.rereviewed {
+        Some((old_sha, new_sha)) => ReviewOutcome::ReReviewed {
+            slug: c.task,
             old_sha,
-            new_sha: review.head_sha,
-        });
-    }
-    if existing.is_none() && task.machine.provider != "local" {
-        return start_remote(
-            engine, repo, &source, id, review, task, task_name, &opts, log,
-        )
-        .await;
-    }
+            new_sha,
+        },
+        None => ReviewOutcome::Started {
+            slug: c.task,
+            path: c.path,
+            port: c.port.unwrap_or(0),
+        },
+    })
+}
 
-    log(&format!("fetch origin {}", adapter.fetch_refspec(id)));
-    git::fetch(&repo.repo, "origin", &adapter.fetch_refspec(id)).await?;
-
-    if let Some(task) = reg.find_review(&source, id)? {
-        // Re-review: same worktree, same session, new prompt.
-        let old_sha = task.head_sha.clone().unwrap_or_default();
-        // FETCH_HEAD belongs to the main repo, not the worktree: resolve it to a sha first.
-        let sha = git::git(&repo.repo, &["rev-parse", "FETCH_HEAD"])
-            .await?
-            .trim()
-            .to_string();
-        log(&format!(
-            "reset --hard {} in {}",
-            &sha[..sha.len().min(8)],
-            task.path.display()
-        ));
-        git::reset_hard(&task.path, &sha).await?;
-        reg.set_head(&task.slug, &review.head_sha)?;
-        let text = format!(
-            "Re-review {}: new commits since {} (now at {}). Diff only what changed, verify your own threads, then plan.",
-            review.display_id,
-            &old_sha[..old_sha.len().min(8)],
-            &review.head_sha[..review.head_sha.len().min(8)]
-        );
-        // Deliver through the task's own adapter: find the live row, else build one from the
-        // registry (port + the agent pane).
-        let task_agent = engine.agent_adapter(&task.agent).with_context(|| {
-            format!(
-                "agent `{}` (which started this review) is not enabled",
-                task.agent
-            )
-        })?;
-        let row = engine
-            .snapshot(false)
-            .await
-            .overview
-            .iter()
-            .flat_map(|r| r.agents.clone())
-            .find(|a| a.cwd == crate::procs::canon(&task.path) && a.adapter == task.agent)
-            .unwrap_or_else(|| crate::model::AgentRow {
-                machine: None,
-                adapter: task.agent.clone(),
-                pid: 0,
-                cwd: task.path.clone(),
-                session_id: None,
-                title: None,
-                mode: None,
-                model: None,
-                activity: crate::model::Activity::Idle,
-                running_tool: None,
-                plan_url: None,
-                plan_title: None,
-                port: task.port,
-                last_activity: None,
-                pane_target: Some(format!("{}:1.1", task.tmux_session)),
-                pending: vec![],
-                control_url: None,
-                control_token: None,
-            });
-        log(&format!("send via {}", task.agent));
-        task_agent.send(&row, &SendMsg::text(text)).await?;
-        if opts.attach {
-            tmux::attach(&task.tmux_session).await?;
-        }
-        return Ok(ReviewOutcome::ReReviewed {
-            slug: task.slug,
-            old_sha,
-            new_sha: review.head_sha,
-        });
-    }
-
-    let slug = format!("review-{id}");
-    let path = repo.worktrees_dir().join(&slug);
-    if path.exists() {
+/// A review task for `id_or_url` in `project` with `preset`, or a re-review.
+pub async fn start_review(
+    engine: &Engine,
+    project: &Project,
+    id_or_url: &str,
+    preset: ResolvedTask,
+    attach: bool,
+    log: &Progress,
+) -> Result<Created> {
+    if preset.on != crate::config::On::Review {
         bail!(
-            "{} already exists but is not in the registry; remove it or run `fleet worktree gc`",
-            path.display()
+            "preset `{}` runs on a project, not a review; use `fleet new {} \"…\"`",
+            preset.name,
+            preset.name
         );
     }
-    std::fs::create_dir_all(path.parent().unwrap())?;
-    log(&format!(
-        "worktree add --detach {} FETCH_HEAD",
-        path.display()
-    ));
-    git::worktree_add_detached(&repo.repo, &path, "FETCH_HEAD").await?;
-
-    let port = free_port()?;
-    reg.insert(&Task {
-        slug: slug.clone(),
+    let source = project
+        .reviews
+        .clone()
+        .with_context(|| format!("project {} has no `reviews` source", project.name))?;
+    let forge = engine.review_adapter(&source).context("review adapter")?;
+    let id = forge
+        .parse_id(id_or_url)
+        .with_context(|| format!("`{id_or_url}` is not a review of {}", project.name))?;
+    let review = forge.review(id).await?;
+    let reg = Registry::open()?;
+    if let Some(t) = reg.review_task(&source, id)? {
+        return rereview(engine, project, &t, &review, attach, log).await;
+    }
+    let name = format!("review-{id}");
+    task::check_unique(&reg, &name)?;
+    let rec = TaskRec {
+        id: new_id("t"),
+        name: name.clone(),
+        old_names: vec![],
+        project: project.name.clone(),
         kind: "review".into(),
-        repo: repo.name.clone(),
         branch: None,
-        path: path.clone(),
-        old_paths: vec![],
-        tmux_session: slug.clone(),
-        port: Some(port),
-        agent: agent_name.clone(),
-        mode: Some(task.mode.clone()),
-        task: Some(task_name.clone()),
+        base: Some(review.target_branch.clone()),
+        title: Some(review.title.clone()),
+        prompt: None,
+        context: None,
+        preset: Some(preset.name.clone()),
+        machine: preset.machine.name.clone(),
         review_source: Some(source.clone()),
         review_id: Some(id),
         head_sha: Some(review.head_sha.clone()),
-        first_prompt: None,
         created_at: Utc::now(),
         closed_at: None,
-        machine: task.machine.name.clone(),
-        machine_id: task.machine.name.clone(),
-    })?;
-
-    let mut skill_names = vec![];
-    for sk in &task.skills {
-        match agent.prepare_skill(sk) {
-            Ok(n) => skill_names.push(n),
-            Err(e) => log(&format!("skill {}: {e:#}; not loaded", sk.display())),
-        }
-    }
+    };
+    let mut reg = reg;
+    reg.create_task(&rec, None)?;
     let facts = super::prompt::Facts {
-        slug: slug.clone(),
-        repo: repo.name.clone(),
-        branch: review.source_branch.clone(),
-        base: review.target_branch.clone(),
-        agent: agent_name.clone(),
+        slug: name.clone(),
+        repo: project.name.clone(),
         review_id: review.display_id.clone(),
         review_url: review.url.clone(),
         review_title: review.title.clone(),
         source_branch: review.source_branch.clone(),
         target_branch: review.target_branch.clone(),
-        temp_slug: false,
+        ..Default::default()
     };
-    let system = super::prompt::system(&task, &facts, &skill_names);
-    let prompt = super::prompt::fill(task.prompt.as_deref().unwrap_or(""), &facts);
-    let cmd = agent.launch(&LaunchSpec {
-        cwd: path.clone(),
-        mode: Mode::parse(&task.mode).unwrap_or(Mode::Plan),
-        model: task.model.clone(),
-        system,
-        prompt,
-        port,
-    });
-    log(&format!("tmux new-session -s {slug}"));
-    tmux::new_session(&slug, &path).await?;
-    // Shell on the left (pane 0), the agent on the right (pane 1).
-    tmux::split_window(&format!("{slug}:1"), &path, None).await?;
-    if let Some(c) = cfg.defaults.left_pane.as_deref().filter(|c| !c.is_empty()) {
-        tmux::send_keys(&format!("{slug}:1.0"), c).await.ok();
+    let prompt = super::prompt::fill(preset.prompt.as_deref().unwrap_or(""), &facts);
+    let r = async {
+        let place = task::place_for(
+            engine,
+            project,
+            preset.machine.clone(),
+            &rec,
+            Some(&preset.agent),
+            log,
+        )
+        .await?;
+        let ws = preset.agent.name.clone();
+        task::spawn_workspace(
+            engine,
+            project,
+            &rec,
+            &place,
+            &ws,
+            Checkout::Detached {
+                refspec: forge.fetch_refspec(id),
+            },
+            Some(AgentPlan {
+                preset,
+                prompt,
+                review: Some(review.clone()),
+            }),
+            log,
+        )
+        .await
     }
-    let target = format!("{slug}:1.1");
-    tmux::send_keys(&target, &cmd).await?;
-    tmux::select_pane(&target).await.ok();
-    if opts.attach {
-        tmux::attach(&slug).await?;
+    .await;
+    let s = match r {
+        Ok(s) => s,
+        Err(e) => {
+            Registry::open()?.close_task(&rec.id).ok();
+            return Err(e);
+        }
+    };
+    let out = Created {
+        task: s.task.clone(),
+        address: s.address.clone(),
+        branch: None,
+        path: s.workspace.path.clone(),
+        machine: s.workspace.machine_name.clone(),
+        host: s.workspace.host.clone(),
+        port: s.agent.as_ref().and_then(|a| a.port),
+        agent: s.agent.as_ref().map(|a| a.profile.clone()),
+        rereviewed: None,
+    };
+    if attach {
+        task::attach(engine, &crate::address::Address::parse(&out.address)?, None).await?;
     }
-    Ok(ReviewOutcome::Started { slug, path, port })
+    Ok(out)
 }
 
-/// A new review on a cloud machine: machine, prepare, fetch the review head there, detached
-/// worktree, tmux, agent.
-#[allow(clippy::too_many_arguments)]
-async fn start_remote(
+/// Move every workspace of an open review task to the review's new head and tell each agent
+/// what changed since the commit it last reviewed. A workspace with uncommitted files is
+/// skipped and reported, never reset.
+async fn rereview(
     engine: &Engine,
-    repo: &Project,
-    source: &str,
-    id: u64,
-    review: crate::model::ReviewRow,
-    task: crate::config::ResolvedTask,
-    task_name: String,
-    opts: &ReviewOpts,
+    project: &Project,
+    t: &TaskRec,
+    review: &ReviewRow,
+    attach: bool,
     log: &Progress,
-) -> Result<ReviewOutcome> {
-    use crate::machines::{adapter_for, remote};
+) -> Result<Created> {
     let cfg = &engine.config;
-    let forge = engine.review_adapter(source).context("review adapter")?;
-    let agent = engine
-        .adapter_for_agent(&task.agent)
-        .with_context(|| format!("unknown harness `{}`", task.agent.harness))?;
-    let slug = format!("review-{id}");
     let reg = Registry::open()?;
-    super::start::check_unique(&reg, &slug)?;
-    let origin = git::remote_url(&repo.repo, "origin")
-        .await
-        .context("the repo has no `origin` remote to clone on the machine")?;
-    let creds = crate::credentials::read_for_profile(cfg, &task.machine).await?;
-    let machines = adapter_for(&task.machine)?;
-    let m = remote::acquire(&task.machine, machines.as_ref(), &slug, log).await?;
-    let on = remote::On {
-        adapter: machines.as_ref(),
-        id: m.id.clone(),
-    };
-    remote::deliver_credentials(&on, &m.name, &creds, log).await?;
-    let layout = remote::Layout::new(&task.machine, &repo.name);
-    log(&format!(
-        "prepare {} (tmux, git, {})",
-        m.name,
-        layout.repo.display()
-    ));
-    remote::prepare(&on, &layout, &origin).await?;
-    match remote::configure_fleet(&on, &task.machine, &layout, &repo.name, &task.agent).await {
-        Ok(true) => log("agent state: published by fleet on the machine"),
-        Ok(false) => log(
-            "agent state: unknown on the laptop (no fleet on the machine, or no publish_key); build a snapshot with `fleet machine snapshot`",
-        ),
-        Err(e) => log(&format!("agent state: could not configure fleet on the machine: {e:#}")),
-    }
+    let forge = engine
+        .review_adapter(t.review_source.as_deref().unwrap_or_default())
+        .context("review adapter")?;
+    let id = t.review_id.context("review id")?;
     let refspec = forge.fetch_refspec(id);
-    log(&format!("fetch origin {refspec} on {}", m.name));
-    on.fetch(&layout.repo, "origin", &refspec).await?;
-    let path = layout.worktree(&slug);
-    log(&format!(
-        "worktree add --detach {} FETCH_HEAD on {}",
-        path.display(),
-        m.name
-    ));
-    on.worktree_add_detached(&layout.repo, &path, "FETCH_HEAD")
+    let snap = engine.snapshot(false).await;
+    let old_task_sha = t.head_sha.clone().unwrap_or_default();
+    let mut first: Option<Created> = None;
+    let mut skipped = vec![];
+    for ws in reg.workspaces(&t.id, true)? {
+        let place = task::place_of(cfg, &ws, project).await?;
+        let on = place.on();
+        let dirty = on
+            .run(&["git", "status", "--porcelain"], Some(&ws.path))
+            .await
+            .unwrap_or_default();
+        if !dirty.trim().is_empty() {
+            skipped.push(format!("{}/{} (uncommitted files)", t.name, ws.name));
+            continue;
+        }
+        log(&format!("fetch origin {refspec} on {}", place.name));
+        on.run(
+            &["git", "fetch", "--quiet", "origin", &refspec],
+            Some(&place.repo),
+        )
         .await?;
-
-    let port = free_port()?;
-    reg.insert(&Task {
-        slug: slug.clone(),
-        kind: "review".into(),
-        repo: repo.name.clone(),
-        branch: None,
-        path: path.clone(),
-        old_paths: vec![],
-        tmux_session: slug.clone(),
-        port: Some(port),
-        agent: task.agent.name.clone(),
-        mode: Some(task.mode.clone()),
-        task: Some(task_name),
-        review_source: Some(source.to_string()),
-        review_id: Some(id),
-        head_sha: Some(review.head_sha.clone()),
-        first_prompt: None,
-        created_at: Utc::now(),
-        closed_at: None,
-        machine: task.machine.name.clone(),
-        machine_id: m.id.clone(),
-    })?;
-    let skill_names: Vec<String> = task
-        .skills
-        .iter()
-        .map(|s| crate::config::validate::skill_name(s))
-        .collect();
-    let facts = super::prompt::Facts {
-        slug: slug.clone(),
-        repo: repo.name.clone(),
-        branch: review.source_branch.clone(),
-        base: review.target_branch.clone(),
-        agent: task.agent.name.clone(),
-        review_id: review.display_id.clone(),
-        review_url: review.url.clone(),
-        review_title: review.title.clone(),
-        source_branch: review.source_branch.clone(),
-        target_branch: review.target_branch.clone(),
-        temp_slug: false,
-    };
-    let system = super::prompt::system(&task, &facts, &skill_names);
-    let prompt = super::prompt::fill(task.prompt.as_deref().unwrap_or(""), &facts);
-    let cmd = agent.launch(&LaunchSpec {
-        cwd: path.clone(),
-        mode: Mode::parse(&task.mode).unwrap_or(Mode::Plan),
-        model: task.model.clone(),
-        system,
-        prompt,
-        port,
-    });
-    super::start::launch_remote(
-        &on,
-        &m.name,
-        &slug,
-        &path,
-        &cmd,
-        cfg.defaults.left_pane.as_deref(),
-        log,
-    )
-    .await?;
-    if opts.attach {
-        super::start::attach_remote(&on, &slug).await?;
+        let sha = on
+            .run(&["git", "rev-parse", "FETCH_HEAD"], Some(&place.repo))
+            .await?
+            .trim()
+            .to_string();
+        let old = ws
+            .reviewed_sha
+            .clone()
+            .unwrap_or_else(|| old_task_sha.clone());
+        log(&format!(
+            "reset --hard {} in {}/{}",
+            short(&sha),
+            t.name,
+            ws.name
+        ));
+        on.run(&["git", "reset", "--hard", &sha], Some(&ws.path))
+            .await?;
+        reg.set_reviewed(&ws.id, &sha)?;
+        if let Some(a) = reg.agent_of(&ws.id)? {
+            let text = format!(
+                "Re-review {}: new commits since {} (now at {}). Diff only what changed, verify your own threads, then plan.",
+                review.display_id,
+                short(&old),
+                short(&review.head_sha)
+            );
+            match task::run_of(&snap, &a.id) {
+                Some(_) => {
+                    task::send(
+                        engine,
+                        &crate::address::Address::parse(&format!("{}/{}", t.name, ws.name))?,
+                        &SendMsg::text(text),
+                        log,
+                    )
+                    .await?;
+                }
+                None => log(&format!(
+                    "{}/{} is stopped: restart it to continue the re-review",
+                    t.name, ws.name
+                )),
+            }
+        }
+        if first.is_none() {
+            first = Some(Created {
+                task: t.name.clone(),
+                address: format!("{}/{}", t.name, ws.name),
+                branch: None,
+                path: ws.path.clone(),
+                machine: ws.machine_name.clone(),
+                host: ws.host.clone(),
+                port: None,
+                agent: None,
+                rereviewed: Some((old_task_sha.clone(), review.head_sha.clone())),
+            });
+        }
     }
-    Ok(ReviewOutcome::Started { slug, path, port })
+    for s in &skipped {
+        log(&format!("not moved: {s}"));
+    }
+    reg.set_head(&t.id, &review.head_sha)?;
+    let out = first.with_context(|| {
+        format!(
+            "no workspace of {} could be moved: {}",
+            t.name,
+            if skipped.is_empty() {
+                "it has none (fleet task reopen)".to_string()
+            } else {
+                skipped.join(", ")
+            }
+        )
+    })?;
+    if attach {
+        task::attach(engine, &crate::address::Address::parse(&out.address)?, None).await?;
+    }
+    Ok(out)
 }

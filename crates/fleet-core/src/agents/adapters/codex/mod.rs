@@ -150,20 +150,26 @@ impl AgentAdapter for Codex {
             Mode::Yolo => ("danger-full-access", "never"),
             Mode::Plan | Mode::Custom(_) => ("read-only", "on-request"),
         };
-        let mut parts = vec![
-            self.bin(),
+        let mut parts = vec![self.bin()];
+        if let Some(id) = &spec.resume {
+            parts.extend(["resume".to_string(), id.clone()]);
+        }
+        parts.extend([
             "--cd".into(),
             spec.cwd.to_string_lossy().into_owned(),
             "--ask-for-approval".into(),
             approval.into(),
             "--sandbox".into(),
             sandbox.into(),
-        ];
+        ]);
         if let Some(m) = spec.model.as_ref().or(self.cfg.model.as_ref()) {
             parts.extend(["--model".to_string(), m.clone()]);
         }
         parts.extend(self.cfg.args.iter().cloned());
-        parts.push(spec.combined());
+        let text = spec.combined();
+        if spec.resume.is_none() || !text.trim().is_empty() {
+            parts.push(text);
+        }
         shell_line(parts)
     }
 
@@ -214,6 +220,7 @@ mod tests {
             system: String::new(),
             prompt: "hi".into(),
             port: 0,
+            resume: None,
         });
         assert_eq!(
             s,
@@ -226,6 +233,7 @@ mod tests {
             system: String::new(),
             prompt: "hi".into(),
             port: 0,
+            resume: None,
         });
         assert!(s.contains("--sandbox read-only --model gpt-5.4 hi"), "{s}");
         // yolo = full access, never ask; build = workspace-write, ask on request
@@ -237,6 +245,7 @@ mod tests {
             system: String::new(),
             prompt: "x".into(),
             port: 0,
+            resume: None,
         });
         assert!(
             yolo.contains("--ask-for-approval never --sandbox danger-full-access"),
@@ -249,6 +258,7 @@ mod tests {
             system: String::new(),
             prompt: "x".into(),
             port: 0,
+            resume: None,
         });
         assert!(
             build.contains("--ask-for-approval on-request --sandbox workspace-write"),
