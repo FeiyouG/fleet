@@ -118,6 +118,32 @@ pub fn check(cfg: &Config) -> Issues {
             _ => {}
         }
     }
+    // credentials: one source and a target each; profiles name defined ones.
+    i.fatal.extend(crate::credentials::adapters::problems(cfg));
+    for (name, m) in &cfg.machines {
+        let listed = m.credentials.clone().unwrap_or_default();
+        for c in &listed {
+            if !cfg.credentials.contains_key(c) {
+                i.fatal.push(format!(
+                    "machines.{name}.credentials: \"{c}\" is not defined (credentials: {})",
+                    if cfg.credentials.is_empty() {
+                        "none".to_string()
+                    } else {
+                        cfg.credentials
+                            .keys()
+                            .cloned()
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    }
+                ));
+            }
+        }
+        if !listed.is_empty() && m.provider.as_deref() == Some("local") {
+            i.warnings.push(format!(
+                "machines.{name}.credentials: not pushed to a `local` machine (this computer already has them)"
+            ));
+        }
+    }
     let machine_where = std::iter::once(("defaults.machine".to_string(), None)).chain(
         cfg.projects
             .iter()
@@ -255,9 +281,11 @@ const TOP: &[&str] = &[
     "keys",
     "projects",
     "machines",
+    "credentials",
     "server",
     "agent_args",
 ];
+const CREDENTIAL: &[&str] = &["cmd", "file", "from_env", "env", "path", "strip_refresh"];
 const SERVER: &[&str] = &[
     "enabled",
     "auto_start",
@@ -312,6 +340,7 @@ const MACHINE: &[&str] = &[
     "fleet_source",
     "fleet_ref",
     "setup",
+    "credentials",
 ];
 const PROJECT: &[&str] = &[
     "name",
@@ -357,6 +386,11 @@ pub fn unknown_keys(v: &Value) -> Vec<String> {
     if let Value::Object(machines) = &v["machines"] {
         for (n, m) in machines {
             obj(m, &format!("machines.{n}."), MACHINE, &mut out);
+        }
+    }
+    if let Value::Object(creds) = &v["credentials"] {
+        for (n, c) in creds {
+            obj(c, &format!("credentials.{n}."), CREDENTIAL, &mut out);
         }
     }
     if let Value::Array(projects) = &v["projects"] {

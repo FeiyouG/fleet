@@ -447,8 +447,20 @@ enum MachineCmd {
 
 #[derive(Subcommand)]
 enum CredsCmd {
-    /// Push each cloud profile's `files` (login files) as provider secrets, refresh tokens
-    /// removed; unchanged files are skipped
+    /// List `credentials`: source, targets, profiles using them, and whether each resolves
+    /// now (values are never printed)
+    Ls {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Push credentials to a machine (id or name), or to every running machine whose profile
+    /// lists credentials
+    Push {
+        /// Machine id or name; omit for every running machine
+        machine: Option<String>,
+    },
+    /// InstaBox only: push each cloud profile's `files` (login files) as provider secrets,
+    /// refresh tokens removed; unchanged files are skipped
     Sync {
         /// Only this machine profile
         #[arg(long)]
@@ -1058,6 +1070,58 @@ async fn dispatch(cli: Cli, cfg: Config) -> Result<()> {
         },
         Cmd::Close(args) => close_cmd(args, cfg, project).await,
         Cmd::Machine(m) => machine(m, cfg, project).await,
+        Cmd::Creds(CredsCmd::Ls { json }) => {
+            let rows = fleet_core::cmd::creds::list(&cfg).await;
+            if json {
+                return print_json(&rows);
+            }
+            if rows.is_empty() {
+                println!("no credentials defined (see `fleet config --default`, credentials)");
+            }
+            for r in &rows {
+                let c = &r.credential;
+                println!(
+                    "{:<14} {} {:<44} → {:<36} {}{}",
+                    c.name,
+                    match &r.error {
+                        None => "✓",
+                        Some(_) => "✕",
+                    },
+                    format!("{}: {}", c.source_kind, c.source),
+                    c.targets.label(),
+                    if r.used_by.is_empty() {
+                        "(no profile)".to_string()
+                    } else {
+                        r.used_by.join(", ")
+                    },
+                    r.error
+                        .as_deref()
+                        .map(|e| format!("  {e}"))
+                        .unwrap_or_default()
+                );
+            }
+            Ok(())
+        }
+        Cmd::Creds(CredsCmd::Push { machine }) => {
+            let res = fleet_core::cmd::creds::push(&cfg, machine.as_deref()).await?;
+            if res.is_empty() {
+                println!("no running machine whose profile lists credentials");
+            }
+            let mut failed = false;
+            for p in res {
+                match p.result {
+                    Ok(r) => println!("{}: {}", p.machine, r.label()),
+                    Err(e) => {
+                        failed = true;
+                        eprintln!("{}: {e}", p.machine);
+                    }
+                }
+            }
+            if failed {
+                std::process::exit(1);
+            }
+            Ok(())
+        }
         Cmd::Creds(CredsCmd::Sync { profile, watch }) => loop {
             for (secret, pushed) in
                 fleet_core::cmd::machine::creds_sync(&cfg, profile.as_deref()).await?

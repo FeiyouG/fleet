@@ -234,8 +234,7 @@ machines = {
     size = { vcpus = 4, mem_mib = 8192 },
     per_task = true,                       -- one machine per agent (default); false = shared
     idle_min = 30, max_run_min = -1,       -- paid plans only; leave out on the free plan
-    secrets = { "GITLAB_TOKEN" },          -- InstaBox Org Secrets (proxied; names only)
-    files = { [".local/share/opencode/auth.json"] = "OPENCODE_AUTH" },
+    credentials = { "gitlab", "opencode" }, -- pushed by fleet, see Credentials below
   },
 },
 tasks = { review = { machine = "ibx" } },
@@ -248,8 +247,36 @@ on the laptop. tmux is required on every machine. Agent names are unique across 
 InstaBox pauses an idle machine itself (memory kept, so tmux and the agent survive); attaching
 or `fleet machine shell` wakes it. Fleet never pauses or stops a machine on its own.
 
-**Secrets (entered in InstaBox by hand, for now).** The profile names secrets; you create them
-in InstaBox (Settings → Secrets). Nothing refreshes a pasted value, so paste long-lived ones:
+**Credentials (defined once, any provider).** Name each credential once, with where fleet
+reads it on this computer (`cmd`, `file` or `from_env`) and where it goes on a machine (`env`
+and/or a home-relative `path`); a profile lists the ones its machines get:
+
+```lua
+credentials = {
+  gitlab   = { cmd = "glab config get token --host gitlab.com", env = "GITLAB_TOKEN" },
+  github   = { cmd = "gh auth token", env = "GITHUB_TOKEN" },
+  opencode = { file = "~/.local/share/opencode/auth.json", strip_refresh = true },  -- same path on the machine
+},
+```
+
+Fleet pushes them when a task or review starts on a cloud machine (before the clone; a
+credential that fails to read stops the start before a machine is created) and when you attach
+(a failure there is a warning). Values go through the machine interface into memory only:
+`/dev/shm/fleet/creds/` (0700, files 0600; never on disk or in a snapshot, kept across a
+pause), login files are symlinked to their usual path (an existing file is kept as
+`*.fleet-bak`), variables are exported by an `env.sh` every shell sources, and git reads the
+token on each call, so a rotated token reaches running agents. A repeated push with nothing
+changed writes nothing. `strip_refresh = true` removes OAuth refresh tokens so only this
+computer refreshes a login; the short-lived access token on the machine is renewed by the next
+attach or `fleet creds push`. `fleet creds ls` shows each credential, its source, targets, the
+profiles using it and whether it reads now (never the value); `fleet creds push [MACHINE]`
+pushes by hand (default: every running machine whose profile lists credentials). Today the
+values come from this computer; the same names will later come from a shared team store.
+
+**InstaBox secrets (optional).** A profile can still name InstaBox secrets you create in
+InstaBox (Settings → Secrets): `secrets = { "GITLAB_TOKEN" }` (proxied, the agent never sees
+the value) and `files = { [".local/share/opencode/auth.json"] = "OPENCODE_AUTH" }`. Nothing
+refreshes a pasted value, so paste long-lived ones:
 
 | Secret | Paste | Not |
 |---|---|---|
@@ -258,8 +285,7 @@ in InstaBox (Settings → Secrets). Nothing refreshes a pasted value, so paste l
 
 To use an OAuth subscription anyway, `fleet creds sync --profile ibx` uploads the laptop file
 with refresh tokens removed; re-run it at least every 8 h. The InstaBox API key stays in your
-laptop shell (`INSTABOX_API_KEY`), never in the config. Provider-neutral credentials (fleet
-pushing the laptop's own logins to any machine) are planned: `openspec/changes/add-remote-machines/design.md` Q7.
+laptop shell (`INSTABOX_API_KEY`), never in the config.
 
 `fleet machine ls | create PROFILE | pause | resume | stop | start | rm | keep M [1h] | release |
 idle M 10m|off | max-run M 4h|off | shell M [--print] [-- CMD…] | doctor M | url M PORT`.
@@ -270,9 +296,9 @@ too. Each machine publishes its agents' state into its InstaBox metadata, so the
 agents without waking a paused machine (their state is shown frozen, `⏸`).
 
 `fleet machine snapshot PROFILE` builds the profile's snapshot (tmux, fleet, the repo clone,
-the agent config, `setup` commands). `fleet creds sync [--profile P] [--watch]` copies the
-laptop's model credentials into InstaBox secrets with refresh tokens stripped: only the laptop
-refreshes OAuth tokens.
+the agent config, `setup` commands); it never contains pushed credentials.
+`fleet creds sync [--profile P] [--watch]` (InstaBox only) copies the laptop's login files into
+InstaBox secrets with refresh tokens stripped.
 
 ### The opencode plugin (`fleet setup`)
 
@@ -311,7 +337,7 @@ fleet project list | project add [PATH] [--name N] [--reviews S] [--worktrees DI
 fleet tmux list
 fleet machine ls | create | pause | resume | stop | start | rm | keep | release | idle | max-run | shell | snapshot | doctor | url   (and --machine P on start/task/review)
 fleet agent diff NAME                  nvim diff against the base, on the task's machine
-fleet creds sync [--profile P] [--watch]
+fleet creds ls [--json] | push [MACHINE] | sync [--profile P] [--watch]
 fleet setup [--remove|--check] | config [--init|--default|--effective|--check] | keys [--project P]
 ```
 

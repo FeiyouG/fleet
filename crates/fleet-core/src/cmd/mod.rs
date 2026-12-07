@@ -2,6 +2,7 @@
 
 pub mod agent_hook;
 pub mod close;
+pub mod creds;
 pub mod gc;
 pub mod machine;
 pub mod project;

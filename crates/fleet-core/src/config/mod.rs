@@ -36,6 +36,10 @@ pub struct Config {
     /// Machine profiles by the user's name for them (`laptop`, `ibx`).
     #[serde(default)]
     pub machines: BTreeMap<String, MachineDef>,
+    /// Credentials by name, defined once and pushed to the machines whose profile lists them
+    /// (see `config/default/credentials/mod.lua`).
+    #[serde(default)]
+    pub credentials: BTreeMap<String, CredentialDef>,
     /// The fleet server (see `config/default/server/mod.lua`).
     #[serde(default)]
     pub server: ServerConfig,
@@ -324,6 +328,28 @@ pub struct MachineDef {
     /// Extra shell commands `fleet machine snapshot` runs before saving (e.g. image pulls).
     #[serde(default, deserialize_with = "lua_string_list_opt")]
     pub setup: Option<Vec<String>>,
+    /// Names of `credentials.<name>` pushed to this profile's machines.
+    #[serde(default, deserialize_with = "lua_string_list_opt")]
+    pub credentials: Option<Vec<String>>,
+}
+
+/// One credential as written in config: exactly one source and at least one target
+/// (`crate::credentials::resolve` checks and resolves it).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CredentialDef {
+    /// Source: a shell command whose stdout (trailing newline removed) is the value.
+    pub cmd: Option<String>,
+    /// Source: a file on this computer (`~` expanded).
+    pub file: Option<String>,
+    /// Source: a variable in fleet's own environment.
+    pub from_env: Option<String>,
+    /// Target: a variable exported in every shell on the machine.
+    pub env: Option<String>,
+    /// Target: a file, relative to the machine's home.
+    pub path: Option<String>,
+    /// Remove OAuth refresh tokens from a JSON value (only this computer refreshes).
+    pub strip_refresh: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -355,6 +381,8 @@ pub struct MachineConfig {
     pub fleet_source: String,
     pub fleet_ref: String,
     pub setup: Vec<String>,
+    /// Names of the credentials pushed to this profile's machines.
+    pub credentials: Vec<String>,
 }
 
 fn default_machine() -> String {
@@ -745,6 +773,7 @@ impl Config {
                 .unwrap_or_else(|| "https://github.com/FeiyouG/fleet".into()),
             fleet_ref: m.fleet_ref.clone().unwrap_or_else(|| "main".into()),
             setup: m.setup.clone().unwrap_or_default(),
+            credentials: m.credentials.clone().unwrap_or_default(),
             provider,
         })
     }
@@ -1232,6 +1261,55 @@ mod tests {
                 .to_string(),
         );
         assert!(e.contains("defaults.machine"), "{e}");
+    }
+
+    #[test]
+    fn credentials_config() {
+        let base = r#"agents = { opencode = { harness = "opencode" } }, defaults = { agent = "opencode" },"#;
+        // Shipped: none defined.
+        let c = Config::from_lua(&format!("return {{ {base} }}"), "t").unwrap();
+        assert!(c.credentials.is_empty());
+
+        let c = Config::from_lua(
+            &format!(
+                r#"return {{ {base} credentials = {{ gitlab = {{ cmd = "glab config get token", env = "GITLAB_TOKEN" }},
+                     oc = {{ file = "~/.local/share/opencode/auth.json", strip_refresh = true }} }},
+                     machines = {{ ibx = {{ provider = "instabox", credentials = {{ "gitlab", "oc" }} }} }} }}"#
+            ),
+            "t",
+        )
+        .unwrap();
+        assert_eq!(c.machine("ibx").unwrap().credentials, vec!["gitlab", "oc"]);
+        assert!(c.warnings.is_empty(), "{:?}", c.warnings);
+
+        let err = |src: String| Config::from_lua(&src, "t").unwrap_err().to_string();
+        let e = err(format!(
+            r#"return {{ {base} credentials = {{ g = {{ cmd = "x", from_env = "Y", env = "T" }} }} }}"#
+        ));
+        assert!(
+            e.contains("credentials.g: exactly one of cmd, file, from_env"),
+            "{e}"
+        );
+        let e = err(format!(
+            r#"return {{ {base} machines = {{ ibx = {{ provider = "instabox", credentials = {{ "gitlub" }} }} }} }}"#
+        ));
+        assert!(
+            e.contains(r#"machines.ibx.credentials: "gitlub" is not defined"#),
+            "{e}"
+        );
+
+        // Listing them on the laptop profile is only a warning; a typo'd key is flagged.
+        let c = Config::from_lua(
+            &format!(
+                r#"return {{ {base} credentials = {{ g = {{ cmd = "x", env = "T", strip_refrsh = true }} }},
+                     machines = {{ laptop = {{ credentials = {{ "g" }} }} }} }}"#
+            ),
+            "t",
+        )
+        .unwrap();
+        let w = c.warnings.join("\n");
+        assert!(w.contains("not pushed to a `local` machine"), "{w}");
+        assert!(w.contains("credentials.g.strip_refrsh"), "{w}");
     }
 
     #[test]

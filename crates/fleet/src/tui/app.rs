@@ -1410,8 +1410,12 @@ impl App {
             if let Some(t) = self.remote_task_of(&n) {
                 let cfg = self.cfg.clone();
                 let session = t.tmux_session.clone();
+                let tx = self.tx.clone();
                 self.run_tty("attach", async move {
                     let r = cmd::remote_task::reach(&cfg, t)?;
+                    if let Some(w) = cmd::remote_task::refresh_credentials(&r).await {
+                        let _ = tx.send(Msg::Status(w, true));
+                    }
                     r.adapter
                         .tty_command(
                             &r.task.machine_id,

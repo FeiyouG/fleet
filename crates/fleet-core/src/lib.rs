@@ -5,6 +5,7 @@
 pub mod agents;
 pub mod cmd;
 pub mod config;
+pub mod credentials;
 pub mod join;
 pub mod machines;
 pub mod model;
