@@ -7,8 +7,16 @@
 //! project, sort by status, projects in config order.
 
 use anyhow::{Context, Result};
+use serde::de::{DeserializeOwned, Deserializer};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// Read one field; a value this build does not know (a newer frontend wrote it) becomes the
+/// field's default instead of failing the whole file.
+fn lenient<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(d: D) -> Result<T, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(v).unwrap_or_default())
+}
 
 /// Sections of a view.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -114,10 +122,14 @@ impl StatusFilter {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ViewPrefs {
+    #[serde(deserialize_with = "lenient")]
     pub group: Group,
+    #[serde(deserialize_with = "lenient")]
     pub sort: Sort,
+    #[serde(deserialize_with = "lenient")]
     pub status: Option<StatusFilter>,
     /// Section labels that are folded (a project name, a status label, a machine name).
+    #[serde(deserialize_with = "lenient")]
     pub collapsed: Vec<String>,
 }
 
@@ -125,8 +137,10 @@ pub struct ViewPrefs {
 #[serde(default)]
 pub struct Projects {
     /// Project names in the order you put them; projects not listed follow in config order.
+    #[serde(deserialize_with = "lenient")]
     pub order: Vec<String>,
     /// Pinned projects come first.
+    #[serde(deserialize_with = "lenient")]
     pub pinned: Vec<String>,
 }
 
@@ -174,10 +188,15 @@ impl Projects {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Views {
+    #[serde(deserialize_with = "lenient")]
     pub agents: ViewPrefs,
+    #[serde(deserialize_with = "lenient")]
     pub worktrees: ViewPrefs,
+    #[serde(deserialize_with = "lenient")]
     pub reviews: ViewPrefs,
+    #[serde(deserialize_with = "lenient")]
     pub machines: ViewPrefs,
+    #[serde(deserialize_with = "lenient")]
     pub projects: Projects,
 }
 
@@ -228,8 +247,37 @@ pub fn load_from(p: &std::path::Path) -> (Views, Option<String>) {
     }
 }
 
+/// Change the saved views: re-read the file, apply `f`, write it back, return the result. Only
+/// what `f` changes is written, so a frontend never writes back its stale copy of another
+/// frontend's changes (the TUI and the app share the file). A file that exists but is not
+/// valid JSON is left alone and reported: the user's settings are never replaced by defaults.
+pub fn update(f: impl FnOnce(&mut Views)) -> Result<Views> {
+    update_at(&path(), f)
+}
+
+pub fn update_at(p: &Path, f: impl FnOnce(&mut Views)) -> Result<Views> {
+    let mut v: Views = match std::fs::read(p) {
+        Ok(b) => serde_json::from_slice(&b).with_context(|| {
+            format!(
+                "{} is not valid JSON; fix or delete it (not saving over it)",
+                p.display()
+            )
+        })?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Views::default(),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", p.display())),
+    };
+    f(&mut v);
+    save_to(p, &v)?;
+    Ok(v)
+}
+
+/// When the file last changed (`None`: no file), to notice another frontend's writes.
+pub fn modified() -> Option<std::time::SystemTime> {
+    std::fs::metadata(path()).and_then(|m| m.modified()).ok()
+}
+
 /// Write atomically (a temp file, then rename), so two frontends saving at once never leave
-/// a half-written file. The last write wins.
+/// a half-written file. Prefer [`update`], which writes only a change.
 pub fn save(v: &Views) -> Result<()> {
     save_to(&path(), v)
 }
@@ -293,8 +341,36 @@ mod tests {
         let (got, why) = load();
         assert_eq!(got, Views::default());
         assert!(why.unwrap().contains("not valid"));
-        // Unknown and missing fields are tolerated (another frontend's newer file).
-        std::fs::write(path(), r#"{"agents":{"sort":"name","x":1},"y":2}"#).unwrap();
-        assert_eq!(load().0.agents.sort, Sort::Name);
+        // Unknown and missing fields are tolerated (another frontend's newer file), and so is
+        // an unknown value: only that field falls back.
+        std::fs::write(
+            path(),
+            r#"{"agents":{"sort":"name","group":"team","x":1},"y":2,"projects":{"pinned":["p"]}}"#,
+        )
+        .unwrap();
+        let v = load().0;
+        assert_eq!(v.agents.sort, Sort::Name);
+        assert_eq!(v.agents.group, Group::Project);
+        assert_eq!(v.projects.pinned, vec!["p".to_string()]);
+    }
+
+    #[test]
+    fn update_changes_only_what_it_changes() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("views.json");
+        // The app pins a project...
+        update_at(&p, |v| {
+            v.projects.toggle_pin("monid");
+        })
+        .unwrap();
+        // ...then the TUI, which loaded before the pin, changes its sort.
+        let after = update_at(&p, |v| v.agents.sort = Sort::Created).unwrap();
+        assert_eq!(after.projects.pinned, vec!["monid".to_string()]);
+        assert_eq!(load_from(&p).0, after);
+        // A broken file is reported and left exactly as it was.
+        std::fs::write(&p, "{").unwrap();
+        let e = update_at(&p, |v| v.agents.sort = Sort::Name).unwrap_err();
+        assert!(format!("{e:#}").contains("not valid JSON"));
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "{");
     }
 }

@@ -4,6 +4,8 @@
     "updatedAt": "2026-12-06T10:00:00Z", "state": "OPEN", "isDraft": false, "mergeable": "MERGEABLE",
     "headRefName": "feat/thing", "baseRefName": "main", "headRefOid": "0123456789abcdef",
     "author": {"login": "bob"}, "body": "Adds the thing.",
+    "comments": {"nodes": [{"author": {"login": "carol"}, "body": "Looks good overall.", "createdAt": "2026-12-06T08:00:00Z"},
+      {"author": {"login": "bob"}, "body": "Thanks!", "createdAt": "2026-12-06T08:10:00Z"}]},
     "latestReviews": {"nodes": []},
     "reviewThreads": {"totalCount": 1, "nodes": [{"isResolved": false}]},
     "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "FAILURE"}}}]},

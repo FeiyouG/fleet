@@ -17,6 +17,48 @@ use std::time::{Duration, Instant};
 /// `truncated` (the full diff is one click away on the forge).
 pub const DIFF_LINES: usize = 2000;
 
+/// Pages of 100 read for an MR's files and threads (500 of each): a very large MR still fits,
+/// and a detail costs at most this many calls per list. Past it, `ReviewDetail.truncated`.
+pub const DETAIL_PAGES: usize = 5;
+pub const DETAIL_PAGE_SIZE: usize = 100;
+
+/// Read pages `1..=DETAIL_PAGES` with `fetch(page)` until a short page; returns the items and
+/// whether more may exist (the last page read was full).
+pub async fn read_pages<F, Fut>(mut fetch: F) -> Result<(Vec<serde_json::Value>, bool)>
+where
+    F: FnMut(usize) -> Fut,
+    Fut: std::future::Future<Output = Result<serde_json::Value>>,
+{
+    let mut pages = vec![];
+    for page in 1..=DETAIL_PAGES {
+        let v = fetch(page).await?;
+        let full = v.as_array().map(Vec::len).unwrap_or(0) >= DETAIL_PAGE_SIZE;
+        pages.push(v);
+        if !full {
+            break;
+        }
+    }
+    Ok(concat_pages(pages))
+}
+
+/// Pure part of [`read_pages`]: join JSON array pages; truncated when [`DETAIL_PAGES`] pages
+/// were read and the last one was full.
+pub fn concat_pages(pages: Vec<serde_json::Value>) -> (Vec<serde_json::Value>, bool) {
+    let last_full = pages
+        .last()
+        .and_then(|p| p.as_array())
+        .is_some_and(|a| a.len() >= DETAIL_PAGE_SIZE);
+    let truncated = pages.len() >= DETAIL_PAGES && last_full;
+    let items = pages
+        .into_iter()
+        .flat_map(|p| match p {
+            serde_json::Value::Array(a) => a,
+            _ => vec![],
+        })
+        .collect();
+    (items, truncated)
+}
+
 /// One MR/PR with what a review screen shows, the same shape for every forge.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReviewDetail {
@@ -26,6 +68,9 @@ pub struct ReviewDetail {
     pub pipeline: Vec<Job>,
     pub threads: Vec<Thread>,
     pub files: Vec<FileChange>,
+    /// More files or threads exist than were read ([`DETAIL_PAGES`] pages of each).
+    #[serde(default)]
+    pub truncated: bool,
 }
 
 /// One CI job (GitLab) or check run (GitHub).
@@ -188,6 +233,7 @@ mod tests {
                 pipeline: vec![],
                 threads: vec![],
                 files: vec![],
+                truncated: false,
             })
         };
         let long = Duration::from_secs(60);
@@ -198,6 +244,15 @@ mod tests {
         assert!(c.get("a", long).is_none(), "oldest dropped first");
         assert_eq!(c.get("c", long).unwrap().review.id, 3);
         assert!(c.get("b", Duration::ZERO).is_none(), "expired");
+    }
+
+    #[test]
+    fn pages_join_and_flag_the_cap() {
+        let page = |n: usize| serde_json::Value::Array(vec![serde_json::json!(1); n]);
+        let (v, t) = concat_pages(vec![page(100), page(3)]);
+        assert_eq!((v.len(), t), (103, false));
+        let (v, t) = concat_pages((0..DETAIL_PAGES).map(|_| page(100)).collect());
+        assert_eq!((v.len(), t), (DETAIL_PAGES * 100, true));
     }
 
     #[test]

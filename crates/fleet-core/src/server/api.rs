@@ -157,6 +157,23 @@ fn no_snapshot() -> Response {
         .into_response()
 }
 
+/// The `data` of one `changed` event. A lagged client missed ticks, and with them which lists
+/// changed: it is told every list changed (with its ETags, an unchanged list costs a 304).
+pub fn changed_payload(
+    r: Result<Event, tokio_stream::wrappers::errors::BroadcastStreamRecvError>,
+) -> serde_json::Value {
+    match r {
+        Ok(Event::Changed {
+            taken_at,
+            resources,
+        }) => serde_json::json!({ "taken_at": taken_at, "resources": resources }),
+        Err(_) => serde_json::json!({
+            "taken_at": null,
+            "resources": crate::lists::RESOURCES,
+        }),
+    }
+}
+
 /// Decrements the attached count when the stream is dropped (client gone).
 struct Attached(Arc<State>);
 
@@ -175,16 +192,8 @@ async fn events(
     let stream = BroadcastStream::new(rx).filter_map(move |r| {
         // Keep the guard alive for as long as the stream is.
         let _g = &guard;
-        match r {
-            Ok(Event::Changed {
-                taken_at,
-                resources,
-            }) => Some(Ok(SseEvent::default().event("changed").data(
-                serde_json::json!({ "taken_at": taken_at, "resources": resources }).to_string(),
-            ))),
-            // Lagged: the client missed ticks; the next one tells it to pull again.
-            Err(_) => None,
-        }
+        let v = changed_payload(r);
+        Some(Ok(SseEvent::default().event("changed").data(v.to_string())))
     });
     Sse::new(stream).keep_alive(
         KeepAlive::new()
@@ -225,4 +234,24 @@ async fn refresh(AxState(st): AxState<Arc<State>>, body: Bytes) -> StatusCode {
         st.wake.notify_one();
     });
     StatusCode::ACCEPTED
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
+
+    #[test]
+    fn a_lagged_client_is_told_every_list_changed() {
+        let v = changed_payload(Err(BroadcastStreamRecvError::Lagged(3)));
+        assert_eq!(
+            v["resources"],
+            serde_json::json!(crate::lists::RESOURCES.to_vec())
+        );
+        let v = changed_payload(Ok(Event::Changed {
+            taken_at: None,
+            resources: vec!["agents".into()],
+        }));
+        assert_eq!(v["resources"], serde_json::json!(["agents"]));
+    }
 }

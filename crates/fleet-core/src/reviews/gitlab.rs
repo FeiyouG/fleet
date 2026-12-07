@@ -313,6 +313,7 @@ pub fn detail_from(
         pipeline,
         threads,
         files,
+        truncated: false,
     }
 }
 
@@ -405,11 +406,16 @@ impl ReviewAdapter for GitLab {
         let pipeline = mr.pointer("/head_pipeline/id").and_then(Value::as_u64);
         let jobs_path =
             pipeline.map(|p| format!("projects/{}/pipelines/{p}/jobs?per_page=100", self.enc()));
-        let disc_path = format!("{base}/discussions?per_page=100");
-        let diffs_path = format!("{base}/diffs?per_page=100");
+        let pages = |what: &'static str| {
+            let base = base.clone();
+            super::read_pages(move |p| {
+                let path = format!("{base}/{what}?per_page=100&page={p}");
+                async move { self.api(&path).await }
+            })
+        };
         let (discussions, diffs, jobs, approvals) = tokio::join!(
-            self.api(&disc_path),
-            self.api(&diffs_path),
+            pages("discussions"),
+            pages("diffs"),
             async {
                 match &jobs_path {
                     Some(p) => self.api(p).await,
@@ -418,19 +424,23 @@ impl ReviewAdapter for GitLab {
             },
             self.approvals(id),
         );
-        let discussions = discussions.unwrap_or(Value::Array(vec![]));
+        let (discussions, disc_cut) = discussions.unwrap_or_default();
+        let discussions = Value::Array(discussions);
+        let (diffs, diffs_cut) = diffs?;
         row.threads = threads_from(&discussions);
         row.approvals = approvals;
         if !row.approvals.is_empty() && row.status == ReviewStatus::Open {
             row.status = ReviewStatus::Approved;
         }
-        Ok(detail_from(
+        let mut d = detail_from(
             row,
             &mr,
             &discussions,
-            &diffs?,
+            &Value::Array(diffs),
             &jobs.unwrap_or(Value::Array(vec![])),
-        ))
+        );
+        d.truncated = disc_cut || diffs_cut;
+        Ok(d)
     }
 }
 

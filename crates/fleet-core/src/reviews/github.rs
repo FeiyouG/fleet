@@ -254,6 +254,7 @@ pub fn row_from_node(source: &str, pr: &Value) -> Option<ReviewRow> {
 /// What the detail screen adds to `PR_FIELDS`: the body, thread comments and every check.
 /// Aliased so they never clash with the same fields in `PR_FIELDS`.
 const DETAIL_FIELDS: &str = "body \
+comments(first:100){nodes{author{login} body createdAt}} \
 detailThreads: reviewThreads(first:100){nodes{isResolved path line originalLine \
 comments(first:50){nodes{author{login} body createdAt}}}} \
 checks: commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){nodes{\
@@ -270,7 +271,23 @@ pub fn detail_from(row: ReviewRow, pr: &Value, files: &Value) -> ReviewDetail {
             .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
             .map(|d| d.with_timezone(&Utc))
     };
-    let threads = pr
+    // The conversation (comments on the PR itself) first, as one general thread.
+    let conversation: Vec<Comment> = pr
+        .pointer("/comments/nodes")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|c| Comment {
+            author: c
+                .pointer("/author/login")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            body: s(c, "body").unwrap_or_default(),
+            created_at: time(c, "createdAt"),
+        })
+        .collect();
+    let inline = pr
         .pointer("/detailThreads/nodes")
         .and_then(Value::as_array)
         .into_iter()
@@ -303,7 +320,17 @@ pub fn detail_from(row: ReviewRow, pr: &Value, files: &Value) -> ReviewDetail {
                     created_at: time(c, "createdAt"),
                 })
                 .collect(),
+        });
+    let threads = (!conversation.is_empty())
+        .then_some(Thread {
+            resolved: false,
+            resolvable: false,
+            path: None,
+            line: None,
+            comments: conversation,
         })
+        .into_iter()
+        .chain(inline)
         .collect();
     let pipeline =
         pr.pointer("/checks/nodes/0/commit/statusCheckRollup/contexts/nodes")
@@ -377,6 +404,7 @@ pub fn detail_from(row: ReviewRow, pr: &Value, files: &Value) -> ReviewDetail {
         pipeline,
         threads,
         files,
+        truncated: false,
     }
 }
 
@@ -462,17 +490,23 @@ impl ReviewAdapter for GitHub {
              pullRequest(number:$id){{{PR_FIELDS} {DETAIL_FIELDS}}}}}}}"
         );
         let id_s = id.to_string();
-        let files_path = format!("repos/{}/pulls/{id}/files?per_page=100", self.repo);
         let vars = [("id", id_s.as_str())];
-        let files_args = ["api", files_path.as_str()];
-        let (v, files) = tokio::join!(self.graphql(&q, &vars), self.gh(&files_args));
+        let repo = self.repo.clone();
+        let files = super::read_pages(move |p| {
+            let path = format!("repos/{repo}/pulls/{id}/files?per_page=100&page={p}");
+            async move { self.gh(&["api", &path]).await }
+        });
+        let (v, files) = tokio::join!(self.graphql(&q, &vars), files);
         let v = v?;
         let node = v
             .pointer("/data/repository/pullRequest")
             .filter(|n| !n.is_null())
             .with_context(|| format!("PR #{id} not found in {}", self.repo))?;
         let row = row_from_node(&self.source, node).context("unexpected PR json")?;
-        Ok(detail_from(row, node, &files?))
+        let (files, cut) = files?;
+        let mut d = detail_from(row, node, &Value::Array(files));
+        d.truncated = cut;
+        Ok(d)
     }
 }
 
@@ -536,9 +570,13 @@ mod tests {
         let d = detail_from(row, &v["node"], &v["files"]);
         assert_eq!(d.review.display_id, "#12");
         assert_eq!(d.description, "Adds the thing.");
-        assert_eq!(d.threads.len(), 1);
-        assert_eq!(d.threads[0].line, Some(7));
-        assert_eq!(d.threads[0].comments[0].author, "alice");
+        // The conversation first, then the inline thread.
+        assert_eq!(d.threads.len(), 2);
+        assert_eq!(d.threads[0].path, None);
+        assert_eq!(d.threads[0].comments.len(), 2);
+        assert_eq!(d.threads[0].comments[0].author, "carol");
+        assert_eq!(d.threads[1].line, Some(7));
+        assert_eq!(d.threads[1].comments[0].author, "alice");
         assert_eq!(d.pipeline.len(), 2);
         assert_eq!(d.pipeline[0].status, "success");
         assert_eq!(d.pipeline[0].stage.as_deref(), Some("CI"));
