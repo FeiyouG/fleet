@@ -84,6 +84,10 @@ pub trait ProcessHost: Send + Sync {
     fn attach_argv(&self, at: &HostRef, name: &str, viewer: Option<&str>) -> Vec<String>;
     /// fleet's processes and every other session on the machine.
     async fn list(&self) -> Result<Vec<HostProcess>>;
+    /// Set a variable for the processes started in the group from now on.
+    async fn set_env(&self, at: &HostRef, key: &str, value: &str) -> Result<()>;
+    /// A variable of the group (`FLEET_WORKSPACE`: which workspace it hosts).
+    async fn env(&self, at: &HostRef, key: &str) -> Option<String>;
 }
 
 /// tmux on one machine (this computer through the local adapter, or a cloud machine).
@@ -251,6 +255,29 @@ impl ProcessHost for Tmux<'_> {
 
     fn attach_argv(&self, at: &HostRef, name: &str, viewer: Option<&str>) -> Vec<String> {
         attach_argv(at, name, viewer)
+    }
+
+    async fn set_env(&self, at: &HostRef, key: &str, value: &str) -> Result<()> {
+        self.tmux(&[
+            "set-environment",
+            "-t",
+            &format!("={}", at.group),
+            key,
+            value,
+        ])
+        .await
+        .map(|_| ())
+    }
+
+    async fn env(&self, at: &HostRef, key: &str) -> Option<String> {
+        let out = self
+            .tmux(&["show-environment", "-t", &format!("={}", at.group), key])
+            .await
+            .ok()?;
+        // `KEY=value`, or `-KEY` when it was removed.
+        out.trim()
+            .strip_prefix(&format!("{key}="))
+            .map(str::to_string)
     }
 
     async fn list(&self) -> Result<Vec<HostProcess>> {

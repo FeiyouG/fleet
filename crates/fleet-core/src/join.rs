@@ -251,6 +251,7 @@ pub fn join(inp: Inputs<'_>) -> Fleet {
         tasks: vec![],
         task_views: vec![],
         warnings: vec![],
+        remote_ws: Default::default(),
     }
 }
 

@@ -314,9 +314,9 @@ function Overview({ task, ix, lists, active }: { task: TaskItem; ix: Index; list
   const wss = workspacesOf(ix, task);
   const waiting = wss.filter((w) => runOf(ix, w)?.activity.startsWith("wait"));
   const [lines, setLines] = useState<Record<string, string>>({});
-  // The last line on each agent's screen, refreshed while the Overview is shown. A paused
-  // sandbox is never woken for it.
-  const live = wss.filter((w) => w.agent && !w.agent.stopped && awake(lists, w)).map((w) => w.address);
+  // The last line on each agent's screen, refreshed while the Overview is shown. Sandboxes
+  // publish theirs (nothing runs on a cloud machine for it); only this Mac's are asked.
+  const live = wss.filter((w) => w.agent && !w.agent.stopped && !w.remote).map((w) => w.address);
   const liveKey = live.join(" ");
   useEffect(() => {
     if (!active || !live.length) return;
@@ -449,7 +449,7 @@ function Overview({ task, ix, lists, active }: { task: TaskItem; ix: Index; list
           </div>
         )}
         {wss.map((w) => (
-          <WorkspaceLine key={w.key} w={w} ix={ix} lists={lists} line={lines[w.address]} untracked={task.untracked} />
+          <WorkspaceLine key={w.key} w={w} ix={ix} lists={lists} line={w.remote ? (w.screen_line ?? undefined) : lines[w.address]} untracked={task.untracked} />
         ))}
       </Panel>
     </div>

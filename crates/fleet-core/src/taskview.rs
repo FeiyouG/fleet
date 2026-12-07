@@ -326,6 +326,10 @@ pub fn build(f: &mut Fleet, rec: &Records) -> Vec<(String, String)> {
                 .collect();
             let mut pending = rec.pending.get(&ws.id).cloned().unwrap_or_default();
             pending.extend(rec.pending.get(&t.id).cloned().unwrap_or_default());
+            let published = f.remote_ws.get(&ws.id).cloned().unwrap_or_default();
+            if let Some(r) = published.rename.as_ref().filter(|r| **r != t.name) {
+                pending.push(format!("rename to {r} (asked in the sandbox)"));
+            }
             wviews.push(WorkspaceView {
                 id: ws.id.clone(),
                 task_id: t.id.clone(),
@@ -341,6 +345,7 @@ pub fn build(f: &mut Fleet, rec: &Records) -> Vec<(String, String)> {
                 agent,
                 terminals,
                 pending,
+                screen_line: published.line.clone(),
                 host: ws.host.clone(),
                 layout: ws.layout,
             });
@@ -471,6 +476,7 @@ pub fn build(f: &mut Fleet, rec: &Records) -> Vec<(String, String)> {
                 agent: Some(a),
                 terminals: vec![],
                 pending: vec![],
+                screen_line: None,
                 host: String::new(),
                 layout: Layout::Windows,
             })
@@ -529,11 +535,16 @@ fn under(p: &Path, root: &Path) -> bool {
     p.starts_with(root) || canon(p).starts_with(canon(root))
 }
 
-/// A terminal's program is running: its window's foreground command is not a shell. A
-/// remote terminal (not listed live) counts as running.
+/// A terminal's window is there. A sandbox's terminals come from what it published (fleet
+/// never runs anything on a cloud machine during a refresh); unpublished, they count as running.
 fn terminal_running(f: &Fleet, machine: &Option<String>, ws: &WorkspaceRec, name: &str) -> bool {
     if ws.is_remote() {
-        return true;
+        return f
+            .remote_ws
+            .get(&ws.id)
+            .and_then(|p| p.terminals.iter().find(|(n, _)| n == name))
+            .map(|(_, r)| *r)
+            .unwrap_or(true);
     }
     let pane = f.panes.iter().map(|p| &p.pane).find(|p| {
         p.machine == *machine
@@ -584,6 +595,7 @@ mod tests {
             agent: None,
             terminals: vec![],
             pending: vec![],
+            screen_line: None,
             host: "t+x".into(),
             layout: Layout::Windows,
         }

@@ -240,7 +240,8 @@ impl Engine {
         // Remote tasks become ordinary rows tagged with their machine.
         let rows: Vec<crate::machines::MachineRow> =
             machines.iter().map(|m| m.row.clone()).collect();
-        let (r_agents, r_worktrees) = crate::machines::state::remote_rows(&remote_tasks, &rows);
+        let (r_agents, r_worktrees, remote_ws) =
+            crate::machines::state::remote_rows(&remote_tasks, &rows);
         agents.extend(r_agents);
         worktrees.extend(r_worktrees);
         warnings.extend(rm_errs);
@@ -292,6 +293,7 @@ impl Engine {
         });
         fleet.reviews_fetched_at = fetched_at;
         fleet.machines = machines;
+        fleet.remote_ws = remote_ws;
         match Registry::open() {
             Ok(reg) => {
                 let rec = crate::taskview::Records::load(&reg);

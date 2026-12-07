@@ -523,6 +523,7 @@ pub fn assemble(l: &Lists) -> Fleet {
         task_views: task_views(l, &agents),
         tasks: vec![],
         warnings: l.meta.warnings.clone(),
+        remote_ws: Default::default(),
     }
     .with_briefs()
 }
@@ -641,6 +642,7 @@ mod tests {
                 })
                 .collect(),
             pending: vec![],
+            screen_line: None,
             host: format!("fix-a+{id}"),
             layout: Layout::Windows,
         }

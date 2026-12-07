@@ -99,7 +99,7 @@ pub async fn place_for(
             adapter.resume(&w.machine_id).await.ok();
             adapter.get(&w.machine_id).await?
         }
-        None => remote::acquire(&profile, adapter.as_ref(), &task.name, log).await?,
+        None => remote::acquire(&profile, adapter.as_ref(), &task.id, &task.name, log).await?,
     };
     let creds = crate::credentials::read_for_profile(cfg, &profile).await?;
     let on = remote::On {
@@ -435,6 +435,8 @@ pub async fn spawn_workspace(
             log(&format!("host {} on {}: term-1", ws.host, place.name));
             host.spawn(&at, "term-1", &ws.path, terminal_cmd.as_deref())
                 .await?;
+            // Windows made later (terminals) inherit it; the agent exports it itself.
+            host.set_env(&at, WS_ENV, &ws.id).await.ok();
             if let (Some(plan), Some(a)) = (&agent, &n.agent) {
                 let line =
                     launch_line(engine, project, task, &ws, a, plan, None, place, log).await?;
@@ -725,7 +727,7 @@ async fn launch_line(
     };
     reg.set_brief(&a.id, &sha)?;
     let port = a.port.or_else(|| free_port().ok()).unwrap_or(0);
-    Ok(adapter.launch(&LaunchSpec {
+    let line = adapter.launch(&LaunchSpec {
         cwd: ws.path.clone(),
         mode,
         model: plan.preset.model.clone(),
@@ -733,8 +735,14 @@ async fn launch_line(
         prompt,
         port,
         resume,
-    }))
+    });
+    // The agent and everything it runs know their workspace (a `fleet task rename` in a
+    // sandbox is published for the laptop to apply).
+    Ok(format!("export {WS_ENV}={}; {line}", ws.id))
 }
+
+/// The host variable naming the workspace a group hosts.
+pub const WS_ENV: &str = "FLEET_WORKSPACE";
 
 // ───────────────────────── new task ─────────────────────────
 
@@ -1233,6 +1241,7 @@ async fn restart_agent(
     let host = Tmux { on: &place.on() };
     let at = host_ref(ws);
     host.reset(&at, AGENT).await.ok();
+    host.set_env(&at, WS_ENV, &ws.id).await.ok();
     log(&format!("restart {}/{}", task.name, ws.name));
     host.spawn(&at, AGENT, &ws.path, None).await?;
     host.send_text(&at, AGENT, &line).await?;

@@ -224,6 +224,8 @@ export interface WorkspaceItem {
   worktree: Omit<WorktreeItem, "key" | "overall" | "gc" | "agent_keys" | "pane_keys" | "review_keys" | "review_key" | "merged_reviews" | "last_activity"> | null;
   agent: AgentView | null;
   pending: string[];
+  /** The agent's last screen line as its sandbox published it (sandboxes only). */
+  screen_line?: string | null;
   host: string;
 }
 

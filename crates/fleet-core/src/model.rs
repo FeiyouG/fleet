@@ -528,6 +528,10 @@ pub struct WorkspaceView {
     /// Steps waiting for an unreachable machine (`rename`, `close`).
     #[serde(default)]
     pub pending: Vec<String>,
+    /// The last line on the agent's screen, as a sandbox published it (local workspaces are
+    /// asked when a client shows them).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen_line: Option<String>,
     /// The host session (for clients that attach: the TUI, the desktop terminal).
     pub host: String,
     /// `windows` | `panes`.
@@ -631,6 +635,10 @@ pub struct Fleet {
     pub task_views: Vec<TaskView>,
     /// Non-fatal collector problems, shown in the status line.
     pub warnings: Vec<String>,
+    /// What sandboxes published per workspace (screen line, terminals, a requested rename),
+    /// by workspace id. Folded into `task_views`; not sent.
+    #[serde(skip)]
+    pub remote_ws: std::collections::HashMap<String, crate::machines::state::WsPublished>,
 }
 
 impl Fleet {

@@ -50,6 +50,22 @@ fn renamed_branch(b: &str, old: &str, new: &str) -> String {
     }
 }
 
+/// Where a sandbox keeps a rename asked for inside it, for its publisher.
+fn request_path(workspace_id: &str) -> PathBuf {
+    crate::config::data_dir()
+        .join("requests")
+        .join(format!("{workspace_id}.rename"))
+}
+
+/// The rename asked for inside this machine for a workspace, if any (the publisher sends it;
+/// the laptop applies it).
+pub fn requested(workspace_id: &str) -> Option<String> {
+    std::fs::read_to_string(request_path(workspace_id))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
 pub async fn rename(cfg: &Config, old: &str, new: &str, log: &super::Progress) -> Result<Renamed> {
     if !slug::is_valid(new) {
         bail!("`{new}` is not a valid name (lowercase, digits, -, _, .)");
@@ -58,6 +74,23 @@ pub async fn rename(cfg: &Config, old: &str, new: &str, log: &super::Progress) -
         bail!("same name");
     }
     let reg = Registry::open()?;
+    // Inside a sandbox the task is not in this machine's registry: the agent's workspace
+    // (FLEET_WORKSPACE) asks, and the laptop renames everything when it sees the request.
+    if reg.task_by_any_name(old)?.is_none() {
+        if let Ok(ws) = std::env::var(super::task::WS_ENV) {
+            let p = request_path(&ws);
+            std::fs::create_dir_all(p.parent().unwrap())?;
+            std::fs::write(&p, new)?;
+            log(&format!(
+                "asked the laptop to rename {old} to {new}: it applies it at its next refresh"
+            ));
+            return Ok(Renamed {
+                slug: new.into(),
+                branch: None,
+                path: PathBuf::new(),
+            });
+        }
+    }
     let (task, _) = address::resolve_task(&reg, old, Match::Exact)?;
     if reg.task_by_name(new)?.is_some() {
         bail!("`{new}` is already an open task");
@@ -219,6 +252,20 @@ pub async fn apply_pending(place: &Place, ws: &WorkspaceRec, log: &Progress) -> 
         }
     }
     Ok(())
+}
+
+/// Renames asked for inside sandboxes that the laptop has not applied yet:
+/// `(workspace id, task name, new name)`.
+pub fn requested_renames(f: &crate::model::Fleet) -> Vec<(String, String, String)> {
+    f.task_views
+        .iter()
+        .filter(|t| !t.untracked)
+        .flat_map(|t| t.workspaces.iter().map(move |w| (t, w)))
+        .filter_map(|(t, w)| {
+            let r = f.remote_ws.get(&w.id)?.rename.clone()?;
+            (r != t.name && !t.old_names.contains(&r)).then(|| (w.id.clone(), t.name.clone(), r))
+        })
+        .collect()
 }
 
 /// The folder a renamed workspace moves to (tests).
