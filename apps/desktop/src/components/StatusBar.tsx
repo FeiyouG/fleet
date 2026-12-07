@@ -26,19 +26,21 @@ export function StatusBar() {
         : agentRows(lists, ix);
   const counts = new Map<StatusFilter, number>();
   for (const r of rows) counts.set(r.status, (counts.get(r.status) ?? 0) + 1);
-  const lamp = link === "attached" ? "bg-ok" : link === "error" ? "bg-bad" : "beacon bg-amber";
+  // Machines has no status filter: its counts are the agents', and a click opens Agents filtered.
+  const target = app.view === "machines" ? "agents" : app.view;
+  const lamp = link === "attached" ? "bg-ok" : link === "error" ? "bg-bad" : "beacon bg-ink-3";
   return (
     <footer className="flex h-[30px] shrink-0 items-center gap-1 border-t border-line bg-panel px-3 text-[12.5px] text-ink-3">
       {SHOWN.filter((s) => counts.get(s)).map((s) => {
         const i = statusInfo[s];
-        const on = app.prefs.status === s;
+        const on = app.views[target].status === s;
         return (
           <button
             key={s}
             title={on ? "Show every status" : `Only ${i.label.toLowerCase()}`}
             onClick={() => {
-              if (app.view === "machines") app.setView("agents");
-              app.updatePrefs((p) => ({ ...p, status: on ? null : s }));
+              app.updatePrefs((p) => ({ ...p, status: on ? null : s }), target);
+              if (target !== app.view) app.setView(target);
             }}
             className={cn(
               "flex h-[22px] items-center gap-1.5 rounded-full px-2 transition-colors hover:bg-hover hover:text-ink-2",

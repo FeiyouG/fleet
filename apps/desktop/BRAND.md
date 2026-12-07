@@ -70,7 +70,9 @@ The main canvas carries `sky`: a very faint blue light from the top, like a lit 
 
 Rules: state colours colour the glyph, a dot or a short word, never a whole surface. The one
 exception is the "waiting for you" banner, a 12% amber wash. Every state also has a glyph or
-a word, so nothing depends on colour alone.
+a word, so nothing depends on colour alone. States that are worth noting but do not need you
+(modified files, reconnecting, a paused machine, a cut-short list) stay neutral (`ink-2`).
+The terminal's ANSI yellow has its own token, `term-yellow`, and is used nowhere else.
 
 ## 4. Type
 

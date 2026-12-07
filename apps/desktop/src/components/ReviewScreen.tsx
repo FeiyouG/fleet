@@ -220,7 +220,7 @@ function Body({ d }: { d: ReviewDetail }) {
       </Section>
 
       {d.truncated && (
-        <div className="mt-6 text-[14px] text-amber">
+        <div className="mt-6 text-[14px] text-ink-2">
           Only the first 500 files and threads are shown. Open it on the forge for the rest.
         </div>
       )}
@@ -319,7 +319,7 @@ function Avatar({ name }: { name: string }) {
   return (
     <span
       className={cn(
-        "grid h-7 w-7 shrink-0 place-items-center rounded-full font-mono text-[11.5px] font-medium",
+        "grid h-7 w-7 shrink-0 place-items-center rounded-full font-mono text-[12px] font-medium",
         bot ? "border border-dashed border-line-strong text-ink-3" : "bg-select text-ink",
       )}
     >

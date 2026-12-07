@@ -129,6 +129,9 @@ export interface Row<T> {
 export interface Section<T> {
   /** The fold label (a project name, `NEEDS YOU`, a machine name); `null` = no sections. */
   label: string | null;
+  /** What the section header shows: the label in sentence case for statuses and "Outside
+   *  projects"; project and machine names exactly as they are. */
+  title: string | null;
   kind: "project" | "outside" | "status" | "machine" | "none";
   pinned: boolean;
   rows: Row<T>[];
@@ -170,24 +173,28 @@ export function organise<T>(
   const out: Section<T>[] = [];
   switch (group) {
     case "none":
-      return [{ label: null, kind: "none", pinned: false, rows: rest }];
+      return [{ label: null, title: null, kind: "none", pinned: false, rows: rest }];
     case "project": {
       for (const p of projects) {
         out.push({
           label: p.name,
+          title: p.name,
           kind: "project",
           pinned: p.pinned,
           rows: take((r) => r.project === p.name),
         });
       }
-      if (rest.length) out.push({ label: OUTSIDE, kind: "outside", pinned: false, rows: rest });
+      if (rest.length)
+        out.push({ label: OUTSIDE, title: sentence(OUTSIDE), kind: "outside", pinned: false, rows: rest });
       return out;
     }
     case "status": {
       for (const s of STATUS_ORDER) {
         const mine = take((r) => r.status === s);
-        if (mine.length)
-          out.push({ label: s.replace("_", " ").toUpperCase(), kind: "status", pinned: false, rows: mine });
+        if (mine.length) {
+          const label = s.replace("_", " ").toUpperCase();
+          out.push({ label, title: sentence(label), kind: "status", pinned: false, rows: mine });
+        }
       }
       return out;
     }
@@ -196,11 +203,14 @@ export function organise<T>(
         a === local ? -1 : b === local ? 1 : a.localeCompare(b),
       );
       for (const m of ms)
-        out.push({ label: m, kind: "machine", pinned: false, rows: take((r) => r.machine === m) });
+        out.push({ label: m, title: m, kind: "machine", pinned: false, rows: take((r) => r.machine === m) });
       return out;
     }
   }
 }
+
+/** `NEEDS YOU` → `Needs you`. */
+const sentence = (s: string) => s.charAt(0).toUpperCase() + s.slice(1).toLowerCase();
 
 /** A free-text filter over a row's searchable words (the TUI's `/`). */
 export function matches(words: string, query: string): boolean {

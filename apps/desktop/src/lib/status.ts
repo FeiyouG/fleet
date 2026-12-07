@@ -34,7 +34,7 @@ export const toneClass: Record<Tone, string> = {
   bad: "text-bad",
   good: "text-ok",
   merged: "text-merged",
-  paused: "text-amber",
+  paused: "text-ink-2",
 };
 
 /** The same tones as a background tint, for status lights and chips. */
@@ -46,7 +46,7 @@ export const toneBg: Record<Tone, string> = {
   bad: "bg-bad",
   good: "bg-ok",
   merged: "bg-merged",
-  paused: "bg-amber",
+  paused: "bg-ink-2",
 };
 
 export const overallInfo: Record<Overall, { glyph: string; label: string; tone: Tone }> = {

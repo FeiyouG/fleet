@@ -33,7 +33,7 @@
   --ok: #18865a;
   --bad: #d13a45;
   --merged: #7353de;
-  --amber: #b86e00;
+  --term-yellow: #8a6d00; /* ANSI yellow in the terminal only; amber (signal) means "needs you" */
   --focus: #2f7cf6;
   --shadow: 0 1px 2px rgb(12 14 18 / 0.06), 0 0 0 1px rgb(12 14 18 / 0.02);
   --shadow-pop: 0 30px 70px -14px rgb(12 14 18 / 0.3), 0 0 0 1px rgb(12 14 18 / 0.06);
@@ -70,7 +70,7 @@
     --ok: #5cd69b;
     --bad: #ff6b74;
     --merged: #b39cff;
-    --amber: #f6b23e;
+    --term-yellow: #e3cc6a;
     --focus: #68c5ff;
     --shadow: 0 0 0 1px rgb(225 232 245 / 0.02), 0 1px 0 rgb(255 255 255 / 0.03) inset;
     --shadow-pop: 0 40px 100px -20px rgb(0 0 0 / 0.8), 0 0 0 1px rgb(225 232 245 / 0.08);
@@ -106,7 +106,6 @@
   --color-ok: var(--ok);
   --color-bad: var(--bad);
   --color-merged: var(--merged);
-  --color-amber: var(--amber);
 
   --shadow-hull: var(--shadow);
   --shadow-pop: var(--shadow-pop);

@@ -3,7 +3,7 @@ import { Cloud, Laptop, Play } from "lucide-react";
 import { actions } from "@/api/actions";
 import { useFleet } from "@/api/server";
 import { index } from "@/api/store";
-import type { MachineItem, ReviewItem } from "@/api/types";
+import type { AgentItem, MachineItem, ReviewItem } from "@/api/types";
 import { cn } from "@/lib/cn";
 import { activityGlyph, activityTone } from "@/lib/status";
 import { useApp } from "@/state";
@@ -39,8 +39,15 @@ function ReviewDetailPanel({ k }: { k: string }) {
   const r: ReviewItem | undefined = ix.reviews.get(k);
   if (!r) return <Empty text="This review is no longer open." />;
   const project = app.config?.projects.find((p) => p.reviews === r.source)?.name;
-  const wts = r.worktree_keys.map((x) => ix.worktrees.get(x)).filter(Boolean);
-  const agents = r.agent_keys.map((a) => ix.agents.get(a)).filter(Boolean);
+  const wts = r.worktree_keys.map((x) => ix.worktrees.get(x)).filter((w) => !!w);
+  const agents = r.agent_keys.map((a) => ix.agents.get(a)).filter((a) => !!a);
+  // Each worktree button carries its own agents' lights; agents with no local worktree
+  // (a cloud task, say) still show on their own.
+  const inWorktree = new Set(wts.flatMap((w) => w.agent_keys));
+  const loose = agents.filter((a) => !inWorktree.has(a.key));
+  const light = (a: AgentItem) => (
+    <Glyph key={a.key} glyph={activityGlyph[a.activity]} tone={activityTone(a.activity)} />
+  );
   return (
     <div className="sky h-full overflow-y-auto">
       <ReviewScreen
@@ -50,15 +57,20 @@ function ReviewDetailPanel({ k }: { k: string }) {
           <>
             {wts.map((w) => (
               <Button
-                key={w!.key}
+                key={w.key}
                 variant="ghost"
                 title="Open the local task"
-                onClick={() => app.select({ kind: "task", worktree: w!.key })}
+                onClick={() => app.select({ kind: "task", worktree: w.key })}
               >
-                {agents[0] && <Glyph glyph={activityGlyph[agents[0].activity]} tone={activityTone(agents[0].activity)} />}
-                {w!.name}
+                {agents.filter((a) => w.agent_keys.includes(a.key)).map(light)}
+                {w.name}
               </Button>
             ))}
+            {loose.length > 0 && (
+              <span className="flex items-center gap-1 px-1" title="Agents on this review without a local worktree">
+                {loose.map(light)}
+              </span>
+            )}
             <Button
               variant="default"
               onClick={() =>

@@ -49,7 +49,11 @@ export function CommandPalette() {
             <Command.Item className={item} onSelect={() => go(() => app.open({ kind: "start" }))}>
               <Plus {...icon} /> New task <Kbd className="ml-auto">⌘N</Kbd>
             </Command.Item>
-            <Command.Item className={item} onSelect={() => go(() => app.open({ kind: "gc" }))}>
+            <Command.Item
+              className={item}
+              keywords={["gc", "garbage collect"]}
+              onSelect={() => go(() => app.open({ kind: "gc" }))}
+            >
               <Trash2 {...icon} /> Clean up finished work
             </Command.Item>
             <Command.Item className={item} onSelect={() => go(() => void shell.refresh())}>

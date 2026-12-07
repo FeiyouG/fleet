@@ -29,7 +29,8 @@ interface Ctx {
   select: (s: Sel | null) => void;
   views: Views;
   prefs: ViewPrefs;
-  updatePrefs: (f: (p: ViewPrefs) => ViewPrefs) => void;
+  /** Change the organise settings of `target` (default: the current view). */
+  updatePrefs: (f: (p: ViewPrefs) => ViewPrefs, target?: ViewName) => void;
   updateProjects: (f: (p: Views["projects"]) => Views["projects"]) => void;
   config: ConfigInfo | null;
   query: string;
@@ -127,11 +128,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       select,
       views,
       prefs: views[view],
-      updatePrefs: (f) => {
-        const prefs = f(views[view]);
-        const next = { ...views, [view]: prefs };
+      updatePrefs: (f, target = view) => {
+        const prefs = f(views[target]);
+        const next = { ...views, [target]: prefs };
         // While the file does not parse, change only what is on screen (never save over it).
-        if (viewsOk && inTauri()) write(next, actions.viewsSetPrefs(view, prefs));
+        if (viewsOk && inTauri()) write(next, actions.viewsSetPrefs(target, prefs));
         else setViews(next);
       },
       updateProjects: (f) => {

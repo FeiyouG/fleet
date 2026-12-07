@@ -240,10 +240,10 @@ function SectionBlock({ s, ix }: { s: Section<TaskRow | ReviewRowData>; ix: Inde
             <span
               className={cn(
                 "inline-block text-[12.5px] font-semibold text-ink-3",
-                s.kind === "project" ? "text-ink-2" : "lowercase first-letter:uppercase",
+                s.kind === "project" && "text-ink-2",
               )}
             >
-              {s.label}
+              {s.title}
             </span>
             <span className="num text-[12px] text-ink-3">{s.rows.length}</span>
             {needs > 0 && <span className="num text-[12px] text-signal">◆{needs}</span>}

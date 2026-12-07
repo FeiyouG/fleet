@@ -27,6 +27,7 @@ import {
   activityLabel,
   activityTone,
   ago,
+  ciInfo,
   overallInfo,
   reviewInfo,
   toneClass,
@@ -67,6 +68,9 @@ export function TaskDetail({ sel }: { sel: Extract<Sel, { kind: "task" }> }) {
     : ov
       ? { glyph: ov.glyph, tone: ov.tone, label: ov.label }
       : null;
+  // The agent's activity leads; the task's overall state also shows when it says more
+  // (an idle agent on a failed pipeline, a ready or merged MR).
+  const extra = agent && ov && ["failed", "ready", "merged"].includes(w!.overall) ? ov : null;
 
   return (
     <div className="sky flex h-full flex-col">
@@ -94,6 +98,12 @@ export function TaskDetail({ sel }: { sel: Extract<Sel, { kind: "task" }> }) {
               {agent?.running_tool && <span className="text-ink-3">{agent.running_tool}</span>}
             </Chip>
           )}
+          {extra && (
+            <Chip title="Task">
+              <Glyph glyph={extra.glyph} tone={extra.tone} className="!h-auto !w-auto" />
+              <span className={toneClass[extra.tone]}>{extra.label}</span>
+            </Chip>
+          )}
           {agent && (
             <Chip>
               {agent.adapter}
@@ -109,7 +119,7 @@ export function TaskDetail({ sel }: { sel: Extract<Sel, { kind: "task" }> }) {
                   ↑{w.ahead} ↓{w.behind}
                 </span>
               )}
-              {w.dirty && <span className="text-amber">modified</span>}
+              {w.dirty && <span className="text-ink-2">modified</span>}
             </Chip>
           )}
           {review && (
@@ -117,6 +127,12 @@ export function TaskDetail({ sel }: { sel: Extract<Sel, { kind: "task" }> }) {
               <GitPullRequest size={13} strokeWidth={2} className={toneClass[reviewInfo[review.status].tone]} />
               <span className="num">{review.display_id}</span>
               <span className={toneClass[reviewInfo[review.status].tone]}>{reviewInfo[review.status].label}</span>
+              <span className={toneClass[ciInfo[review.ci].tone]} title={ciInfo[review.ci].label}>
+                {ciInfo[review.ci].glyph}
+              </span>
+              <span className="font-mono text-[12.5px] text-ink-3" title="Target branch">
+                → {review.target_branch}
+              </span>
             </Chip>
           )}
           <Chip title="Machine">
@@ -251,7 +267,7 @@ function Overview({ w, agents, onPlan }: { w?: WorktreeItem; agents: AgentItem[]
             <span className="num">
               ↑{w.ahead} ↓{w.behind}
             </span>{" "}
-            · {w.dirty ? <span className="text-amber">modified</span> : "clean"}
+            · {w.dirty ? <span className="text-ink">modified</span> : "clean"}
           </Line>
           <Line k="Clean up">
             <span className={w.gc.verdict === "yes" ? "text-ok" : "text-ink-2"}>

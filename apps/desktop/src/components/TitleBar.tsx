@@ -47,7 +47,7 @@ export function TitleBar() {
               >
                 {label}
                 {v === "agents" && needs > 0 && (
-                  <span className="lamp-warn num grid h-[17px] min-w-[17px] place-items-center rounded-full bg-signal px-1 text-[11.5px] font-semibold text-[var(--on-signal)]">
+                  <span className="lamp-warn num grid h-[17px] min-w-[17px] place-items-center rounded-full bg-signal px-1 text-[12px] font-semibold text-[var(--on-signal)]">
                     {needs}
                   </span>
                 )}

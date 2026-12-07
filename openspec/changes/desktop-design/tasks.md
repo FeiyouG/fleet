@@ -16,3 +16,12 @@
 - [x] 3.2 Every screen restyled; telemetry status bar; New task dialog leads with the prompt
 - [x] 3.3 Mark, empty states, app icon from `icons/icon.svg`
 - [x] 3.4 `apps/desktop/BRAND.md`, README, screenshots
+
+## 4. Review fixes
+
+- [x] 4.1 Status bar on Machines filters Agents (`updatePrefs` takes the target view)
+- [x] 4.2 Task header: the task's state when it says more than the agent's, CI glyph and target branch on the MR chip
+- [x] 4.3 Review aside: each worktree shows its own agents; agents without a worktree still show
+- [x] 4.4 Section titles: statuses in sentence case, machine and project names untouched
+- [x] 4.5 Palette: "Clean up finished work" still found by "gc"
+- [x] 4.6 Amber only for "needs you"; nothing under 12 px
