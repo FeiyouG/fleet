@@ -87,6 +87,15 @@ pub enum Action {
     MachineDelete,
     /// Leave the TUI and keep the fleet server running (tmux: prefix d).
     Detach,
+    // the view menu (`Space v`): how this tab is organised
+    ViewGroup,
+    ViewStatus,
+    ViewPin,
+    ViewProjectUp,
+    ViewProjectDown,
+    ViewReset,
+    /// Placeholder for the view submenu's entry in the leader menu.
+    ViewMenu,
     /// A task from config (`tasks.<name>`), started on the selected row.
     Task(String),
 }
@@ -115,12 +124,14 @@ enum Scope {
     Machine,
     /// Under the leader on every row.
     Any,
+    /// In the view menu (`Space v`), on every row.
+    View,
 }
 
 impl Scope {
     fn applies(self, k: RowKind) -> bool {
         match self {
-            Scope::Global => false,
+            Scope::Global | Scope::View => false,
             Scope::Any => true,
             Scope::Agent => k == RowKind::Agent,
             Scope::Worktree => matches!(k, RowKind::Worktree | RowKind::Agent),
@@ -203,6 +214,12 @@ impl Action {
         Action::MachineStopStart,
         Action::MachineDelete,
         Action::Detach,
+        Action::ViewGroup,
+        Action::ViewStatus,
+        Action::ViewPin,
+        Action::ViewProjectUp,
+        Action::ViewProjectDown,
+        Action::ViewReset,
     ];
 
     /// `(config name, label, scope)`. No default chord: the shipped config carries them.
@@ -290,6 +307,21 @@ impl Action {
             Action::MachineStopStart => ("machine.stop", "stop / start", Machine),
             Action::MachineDelete => ("machine.delete", "delete machine (confirm)", Machine),
             Action::Detach => ("detach", "detach: quit, keep the fleet server", Any),
+            Action::ViewGroup => (
+                "view.group",
+                "group by: project → status → machine → none",
+                View,
+            ),
+            Action::ViewStatus => (
+                "view.status_filter",
+                "status filter: all → needs you → … → merged",
+                View,
+            ),
+            Action::ViewPin => ("view.pin", "pin / unpin this project", View),
+            Action::ViewProjectUp => ("view.project_up", "move this project up", View),
+            Action::ViewProjectDown => ("view.project_down", "move this project down", View),
+            Action::ViewReset => ("view.reset", "reset this view", View),
+            Action::ViewMenu => ("view", "view …", Any),
             Action::Task(_) => ("task", "task", Any),
         }
     }
@@ -431,8 +463,11 @@ pub struct Keymap {
     leader_menu: Vec<(Scope, Key, Action)>,
     /// Tasks menu: key -> (task name, label, disabled reason).
     tasks: Vec<(Key, String, String, Option<String>)>,
+    /// View menu (`Space v`): key -> action.
+    view_menu: Vec<(Key, Action)>,
     leader: Key,
     tasks_key: Key,
+    view_key: Key,
     /// Built-in aliases that are always on (arrows, Esc) and never shown in menus.
     extra: Vec<(Vec<Key>, Action)>,
     pub overrides_errors: Vec<String>,
@@ -450,6 +485,10 @@ impl Keymap {
         let tasks_key = get("tasks")
             .and_then(Key::parse)
             .unwrap_or_else(|| key(KeyCode::Char('t')));
+        let view_key = get("view")
+            .and_then(Key::parse)
+            .unwrap_or_else(|| key(KeyCode::Char('v')));
+        let mut view_menu: Vec<(Key, Action)> = vec![];
 
         let mut global = BTreeMap::new();
         let mut leader_menu: Vec<(Scope, Key, Action)> = vec![];
@@ -468,6 +507,19 @@ impl Keymap {
             // A single plain key on a leader-scoped action goes under the leader; anything
             // else (a chord, a modified key, a global action) is a top-level binding.
             let single_plain = chord.len() == 1 && !chord[0].ctrl && !chord[0].shift;
+            if scope == Scope::View && chord.len() == 1 {
+                let k = chord[0];
+                if let Some((_, other)) = view_menu.iter().find(|(kk, _)| *kk == k) {
+                    errors.push(format!(
+                        "[keys] {name} and {} both use {} in the view menu",
+                        other.name(),
+                        k.display()
+                    ));
+                    continue;
+                }
+                view_menu.push((k, a.clone()));
+                continue;
+            }
             if scope != Scope::Global && single_plain {
                 let k = chord[0];
                 // Same key, same rows = a real clash — except agent vs worktree on an agent
@@ -551,8 +603,10 @@ impl Keymap {
             global,
             leader_menu,
             tasks,
+            view_menu,
             leader,
             tasks_key,
+            view_key,
             extra,
             overrides_errors: errors,
         }
@@ -603,6 +657,14 @@ impl Keymap {
                             disabled: None,
                         });
                     }
+                    if !self.view_menu.is_empty() {
+                        menu.push(MenuItem {
+                            key: self.view_key,
+                            action: Action::ViewMenu,
+                            label: "view: group, filter, pin …".into(),
+                            disabled: None,
+                        });
+                    }
                     return if menu.is_empty() {
                         Resolution::None
                     } else {
@@ -622,6 +684,25 @@ impl Keymap {
                             .collect(),
                     );
                 }
+                2 if pressed[1] == self.view_key && !self.view_menu.is_empty() => {
+                    return Resolution::Prefix(
+                        self.view_menu
+                            .iter()
+                            .map(|(k, a)| MenuItem {
+                                key: *k,
+                                action: a.clone(),
+                                label: a.label().to_string(),
+                                disabled: None,
+                            })
+                            .collect(),
+                    );
+                }
+                3 if pressed[1] == self.view_key => {
+                    return match self.view_menu.iter().find(|(k, _)| *k == pressed[2]) {
+                        Some((_, a)) => Resolution::Exact(a.clone()),
+                        None => Resolution::None,
+                    };
+                }
                 2 => {
                     // Most specific scope wins: an agent row prefers agent actions over
                     // worktree ones that share the key.
@@ -629,7 +710,7 @@ impl Keymap {
                         Scope::Agent | Scope::Review | Scope::Tmux | Scope::Machine => 0,
                         Scope::Worktree => 1,
                         Scope::Any => 2,
-                        Scope::Global => 3,
+                        Scope::Global | Scope::View => 3,
                     };
                     return match self
                         .leader_menu
@@ -686,6 +767,14 @@ impl Keymap {
         }
         if let Some((k, _)) = self.global.iter().find(|(_, a)| *a == action) {
             return Some(k.iter().map(Key::display).collect::<Vec<_>>().join(" "));
+        }
+        if let Some((k, _)) = self.view_menu.iter().find(|(_, a)| a == action) {
+            return Some(format!(
+                "{} {} {}",
+                self.leader.display(),
+                self.view_key.display(),
+                k.display()
+            ));
         }
         self.leader_menu
             .iter()
@@ -846,6 +935,19 @@ mod tests {
             "Space t s"
         );
         assert_eq!(km.chord_for(&Action::AgentStop).unwrap(), "Space s");
+        // the view menu, on every row
+        match km.resolve(&[k("Space"), k("v")], RowKind::Agent) {
+            Resolution::Prefix(menu) => {
+                assert!(menu.iter().any(|m| m.action == Action::ViewGroup));
+                assert!(menu.iter().any(|m| m.action == Action::ViewPin));
+            }
+            _ => panic!("Space v should open the view menu"),
+        }
+        assert!(matches!(
+            km.resolve(&[k("Space"), k("v"), k("K")], RowKind::Review),
+            Resolution::Exact(Action::ViewProjectUp)
+        ));
+        assert_eq!(km.chord_for(&Action::ViewGroup).unwrap(), "Space v g");
     }
 
     #[test]

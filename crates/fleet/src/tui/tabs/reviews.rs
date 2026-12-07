@@ -1,12 +1,13 @@
 //! Reviews tab: [project section] → review → local worktrees → agents.
 
 use super::{
-    in_machine_scope, machine_cell, render_table, state_cell, tree_label, where_cell, Node,
-    NodeData, RowKey, TreeNode,
+    bucket_overall, in_machine_scope, machine_cell, machine_of, render_table, sections, state_cell,
+    tree_label, where_cell, Item, Node, NodeData, RowKey, Section, Tab, TreeNode,
 };
-use crate::tui::app::{App, SortMode};
+use crate::tui::app::App;
 use crate::tui::util::{self, dim, review_style, trunc};
 use fleet_core::model::{ReviewStatus, ReviewView};
+use fleet_core::views::{Sort, StatusFilter};
 use ratatui::prelude::*;
 use ratatui::widgets::{Cell, Row};
 
@@ -88,10 +89,10 @@ pub fn scoped(app: &App) -> Vec<&ReviewView> {
             _ => true,
         })
         .collect();
-    // Reviews are ordered by MR/PR number, newest (highest) first, in every mode: that is how
-    // people refer to them and how the forge lists them. Severity only groups by status first.
-    match app.sort {
-        SortMode::Severity => rows.sort_by(|a, b| {
+    // Reviews are ordered by MR/PR number, newest (highest) first, in most modes: that is how
+    // people refer to them and how the forge lists them. Status only groups by status first.
+    match app.prefs(Tab::Reviews).sort {
+        Sort::Status => rows.sort_by(|a, b| {
             let score = |r: &ReviewView| match r.review.status {
                 ReviewStatus::CiFailed | ReviewStatus::Conflicts => 0,
                 ReviewStatus::Open => 1,
@@ -101,8 +102,14 @@ pub fn scoped(app: &App) -> Vec<&ReviewView> {
             };
             score(a).cmp(&score(b)).then(b.review.id.cmp(&a.review.id))
         }),
-        SortMode::Activity => rows.sort_by(|a, b| b.review.updated_at.cmp(&a.review.updated_at)),
-        SortMode::Name => rows.sort_by(|a, b| b.review.id.cmp(&a.review.id)),
+        Sort::Updated => rows.sort_by_key(|r| std::cmp::Reverse(r.review.updated_at)),
+        Sort::Created => rows.sort_by_key(|r| std::cmp::Reverse(r.review.id)),
+        Sort::Name => rows.sort_by(|a, b| {
+            a.review
+                .title
+                .to_lowercase()
+                .cmp(&b.review.title.to_lowercase())
+        }),
     }
     rows
 }
@@ -179,48 +186,80 @@ fn review_node(app: &App, v: &ReviewView) -> TreeNode {
     )
 }
 
+/// The status bucket of a review: its local worktree's status when it has one, else its own.
+fn bucket(app: &App, v: &ReviewView) -> StatusFilter {
+    if let Some(w) = v.worktrees.first().and_then(|w| {
+        app.fleet
+            .worktrees
+            .iter()
+            .find(|x| x.worktree.path == w.path)
+    }) {
+        return bucket_overall(w.overall);
+    }
+    match v.review.status {
+        ReviewStatus::Merged => StatusFilter::Merged,
+        ReviewStatus::CiFailed | ReviewStatus::Conflicts => StatusFilter::Failed,
+        ReviewStatus::Approved | ReviewStatus::Mergeable => StatusFilter::Ready,
+        ReviewStatus::Closed => StatusFilter::Idle,
+        ReviewStatus::Open | ReviewStatus::Draft => StatusFilter::Working,
+    }
+}
+
 pub fn build(app: &App) -> Vec<TreeNode> {
-    let rows = scoped(app);
-    match &app.tabs.project {
-        Some(_) => rows.iter().map(|v| review_node(app, v)).collect(),
-        None => {
-            app.cfg
+    let items: Vec<Item> = scoped(app)
+        .into_iter()
+        .map(|v| Item {
+            project: app
+                .cfg
                 .projects
                 .iter()
-                .filter_map(|p| {
-                    let src = p.reviews.as_deref()?;
-                    let mine: Vec<&ReviewView> = rows
-                        .iter()
-                        .copied()
-                        .filter(|r| r.review.source == src)
-                        .collect();
-                    let local = mine.iter().filter(|r| !r.worktrees.is_empty()).count();
+                .find(|p| p.reviews.as_deref() == Some(v.review.source.as_str()))
+                .map(|p| p.name.clone()),
+            status: bucket(app, v),
+            machine: v
+                .worktrees
+                .first()
+                .map(|w| machine_of(app, w.machine.as_deref()).1)
+                .unwrap_or_else(|| "no worktree".into()),
+            node: review_node(app, v),
+        })
+        .collect();
+    sections(
+        app,
+        Tab::Reviews,
+        items,
+        &|p| p.reviews.is_some(),
+        &|sec, nodes| {
+            let local = nodes
+                .iter()
+                .filter(|n| matches!(&n.data, NodeData::Review(v) if !v.worktrees.is_empty()))
+                .count();
+            let head = match sec {
+                Section::Project(name) => {
+                    let src = app
+                        .cfg
+                        .project(name)
+                        .and_then(|p| p.reviews.clone())
+                        .unwrap_or_default();
                     // A source whose fetch failed must not read as "0 open".
                     let failed =
                         app.fleet.warnings.iter().find_map(|w| {
-                            w.strip_prefix("reviews: ").filter(|w| w.starts_with(src))
+                            w.strip_prefix("reviews: ").filter(|w| w.starts_with(&src))
                         });
-                    let summary = match failed {
-                        Some(e) if mine.is_empty() => {
-                            format!(
-                                "{src} · ⚠ {} · {local} local",
-                                e.trim_start_matches(src).trim_start_matches(": ")
-                            )
-                        }
-                        _ => format!("{src} · {} open · {local} local", mine.len()),
-                    };
-                    Some(TreeNode::new(
-                        RowKey::Project(p.name.clone()),
-                        NodeData::Project {
-                            name: p.name.clone(),
-                            summary,
-                        },
-                        mine.iter().map(|v| review_node(app, v)).collect(),
-                    ))
-                })
-                .collect()
-        }
-    }
+                    if let (Some(e), true) = (failed, nodes.is_empty()) {
+                        return format!(
+                            "{src} · ⚠ {} · {local} local",
+                            e.trim_start_matches(src.as_str()).trim_start_matches(": ")
+                        );
+                    }
+                    src
+                }
+                Section::Outside => "other sources".into(),
+                Section::Label(l) => l.to_lowercase(),
+            };
+            format!("{head} · {} open · {local} local", nodes.len())
+        },
+    )
 }
 
 pub fn draw(f: &mut Frame, area: Rect, app: &mut App, nodes: &[Node], selected: usize) {

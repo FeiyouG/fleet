@@ -18,7 +18,7 @@ return {
   ["project.prev"] = "[ p", ["project.next"] = "] p",
   ["machine.prev"] = "[ m", ["machine.next"] = "] m", ["filter.machine"] = "M",
   -- leader
-  leader = "Space", tasks = "t",
+  leader = "Space", tasks = "t", view = "v",
   -- leader menu (key after Space), by row type
   ["agent.attach"] = "a", ["agent.send"] = "m", ["agent.stop"] = "s", ["agent.rename"] = "n",
   ["agent.open_plan"] = "p", ["agent.copy_plan"] = "y",
@@ -33,4 +33,8 @@ return {
   -- server (leader menu, every row): leave the TUI and keep the fleet server running (tmux: prefix d).
   -- `q` quits; `Space q` quits and keeps the server.
   detach = "q",
+  -- view menu (key after Space v): how the current tab is organised; saved in views.json and
+  -- shared with the desktop app. `S` (sort) cycles status → updated → created → name.
+  ["view.group"] = "g", ["view.status_filter"] = "s", ["view.pin"] = "p",
+  ["view.project_up"] = "K", ["view.project_down"] = "J", ["view.reset"] = "r",
 }

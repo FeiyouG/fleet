@@ -68,10 +68,15 @@ pub struct WorktreeItem {
     /// Its agents, needs-you first (the order the tabs show).
     pub agent_keys: Vec<String>,
     pub pane_keys: Vec<String>,
-    /// Every review matched to it (open ones on its branch, else merged ones).
+    /// The open reviews matched to it (rows of `/v1/reviews`).
     pub review_keys: Vec<String>,
-    /// The one review that decides its status: the first open one, else the first.
+    /// The one review that decides its status: the first open one, else the first. Points
+    /// into `/v1/reviews` when it is open; a merged one is in `merged_reviews`.
     pub review_key: Option<String>,
+    /// When no open review is on its branch: the merged one(s) the forge reports for it.
+    /// They are not open reviews, so `/v1/reviews` does not list them.
+    #[serde(default)]
+    pub merged_reviews: Vec<ReviewRow>,
     pub last_activity: Option<DateTime<Utc>>,
     #[serde(flatten)]
     pub worktree: WorktreeRow,
@@ -80,9 +85,6 @@ pub struct WorktreeItem {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReviewItem {
     pub key: String,
-    /// False for a merged review fleet looked up only to match a worktree: it is not one
-    /// of the project's open reviews, so the Reviews tab does not list it.
-    pub listed: bool,
     pub worktree_keys: Vec<String>,
     pub agent_keys: Vec<String>,
     #[serde(flatten)]
@@ -185,9 +187,9 @@ impl Lists {
 /// Split a snapshot into lists. Every agent sits in exactly one Overview row (its
 /// worktree's, or an outside-repo group), which gives its `worktree_key`.
 pub fn split(f: &Fleet) -> Lists {
+    let listed: HashSet<String> = f.reviews.iter().map(|r| review_key(&r.review)).collect();
     let mut agents = vec![];
     let mut seen_agents = HashSet::new();
-    let mut extra_reviews: Vec<ReviewRow> = vec![];
     let mut overview_by_wt: HashMap<String, &OverviewRow> = HashMap::new();
     for row in &f.overview {
         let wk = row.worktree.as_ref().map(worktree_key);
@@ -207,9 +209,6 @@ pub fn split(f: &Fleet) -> Lists {
                     agent: a.clone(),
                 });
             }
-        }
-        for r in &row.reviews {
-            extra_reviews.push(r.clone());
         }
     }
 
@@ -236,7 +235,22 @@ pub fn split(f: &Fleet) -> Lists {
                 agent_keys: wv.agents.iter().map(agent_key).collect(),
                 pane_keys: wv.panes.iter().map(pane_key).collect(),
                 review_keys: row
-                    .map(|r| r.reviews.iter().map(review_key).collect())
+                    .map(|r| {
+                        r.reviews
+                            .iter()
+                            .map(review_key)
+                            .filter(|k| listed.contains(k))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                merged_reviews: row
+                    .map(|r| {
+                        r.reviews
+                            .iter()
+                            .filter(|x| !listed.contains(&review_key(x)))
+                            .cloned()
+                            .collect()
+                    })
                     .unwrap_or_default(),
                 review_key: wv.review.as_ref().map(review_key),
                 last_activity: row.and_then(|r| r.last_activity),
@@ -246,30 +260,16 @@ pub fn split(f: &Fleet) -> Lists {
         })
         .collect();
 
-    let mut reviews: Vec<ReviewItem> = f
+    let reviews: Vec<ReviewItem> = f
         .reviews
         .iter()
         .map(|rv| ReviewItem {
             key: review_key(&rv.review),
-            listed: true,
             worktree_keys: rv.worktrees.iter().map(worktree_key).collect(),
             agent_keys: rv.agents.iter().map(agent_key).collect(),
             review: rv.review.clone(),
         })
         .collect();
-    let mut have: HashSet<String> = reviews.iter().map(|r| r.key.clone()).collect();
-    for r in extra_reviews {
-        let k = review_key(&r);
-        if have.insert(k.clone()) {
-            reviews.push(ReviewItem {
-                key: k,
-                listed: false,
-                worktree_keys: vec![],
-                agent_keys: vec![],
-                review: r,
-            });
-        }
-    }
 
     Lists {
         meta: Meta {
@@ -333,13 +333,21 @@ pub fn assemble(l: &Lists) -> Fleet {
     for w in &l.worktrees {
         let ags = pick(&agents, &w.agent_keys);
         let pns = pick(&panes, &w.pane_keys);
+        let mut rvs = pick(&reviews, &w.review_keys);
+        rvs.extend(w.merged_reviews.iter().cloned());
+        // The joiner's rule (join.rs), so a merged review keeps deciding gc.
+        let primary = rvs
+            .iter()
+            .find(|r| !r.status.is_done())
+            .or(rvs.first())
+            .cloned();
         overview.push(OverviewRow {
             overall: w.overall,
             worktree: Some(w.worktree.clone()),
             dir: w.worktree.path.clone(),
             agents: ags.clone(),
             panes: pns.clone(),
-            reviews: pick(&reviews, &w.review_keys),
+            reviews: rvs,
             last_activity: w.last_activity,
         });
         worktree_views.push(WorktreeView {
@@ -347,10 +355,7 @@ pub fn assemble(l: &Lists) -> Fleet {
             overall: w.overall,
             agents: ags,
             panes: pns,
-            review: w
-                .review_key
-                .as_ref()
-                .and_then(|k| reviews.get(k.as_str()).map(|r| (*r).clone())),
+            review: primary,
             gc: w.gc.clone(),
         });
     }
@@ -403,7 +408,6 @@ pub fn assemble(l: &Lists) -> Fleet {
         reviews: l
             .reviews
             .iter()
-            .filter(|r| r.listed)
             .map(|r| ReviewView {
                 review: r.review.clone(),
                 worktrees: pick(&wts, &r.worktree_keys),

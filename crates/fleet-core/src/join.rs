@@ -406,6 +406,40 @@ mod tests {
         roundtrip(&f);
     }
 
+    #[test]
+    fn merged_reviews_with_the_same_number_stay_per_worktree() {
+        let merged = |branch: &str, sha: &str| ReviewRow {
+            source: "github:e2e/demo".into(),
+            id: 70,
+            display_id: "#70".into(),
+            title: "t".into(),
+            author: "me".into(),
+            source_branch: branch.into(),
+            target_branch: "main".into(),
+            draft: false,
+            ci: Ci::None,
+            approvals: vec![],
+            threads: Threads::default(),
+            status: ReviewStatus::Merged,
+            head_sha: sha.into(),
+            url: "u".into(),
+            updated_at: None,
+        };
+        let f = join(Inputs {
+            panes: vec![],
+            agents: vec![],
+            worktrees: vec![
+                wt("/r/wt/g1", Some("feat/g1")),
+                wt("/r/wt/g2", Some("feat/g2")),
+            ],
+            reviews: vec![],
+            merged: vec![merged("feat/g1", "aaa"), merged("feat/g2", "bbb")],
+            procs: None,
+            repo_sources: HashMap::from([("svc".to_string(), "github:e2e/demo".to_string())]),
+        });
+        roundtrip(&f);
+    }
+
     /// The server serves lists; the TUI joins them back. Both must give the same Fleet.
     fn roundtrip(f: &Fleet) {
         let l = crate::lists::split(f);
@@ -492,6 +526,14 @@ mod tests {
         });
         let x = f.worktrees.iter().find(|w| w.worktree.name == "x").unwrap();
         assert_eq!(x.gc, GcVerdict::Yes("merged".into()));
+        // Through the lists too: a merged review stays with its own worktree.
+        let back = crate::lists::assemble(&crate::lists::split(&f));
+        let bx = back
+            .worktrees
+            .iter()
+            .find(|w| w.worktree.name == "x")
+            .unwrap();
+        assert_eq!(bx.review.as_ref().unwrap().display_id, "!514");
         assert_eq!(x.review.as_ref().unwrap().display_id, "!514");
         // Same branch name in another forge project does not count.
         let y = f.worktrees.iter().find(|w| w.worktree.name == "y").unwrap();

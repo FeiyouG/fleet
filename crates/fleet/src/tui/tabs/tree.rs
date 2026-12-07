@@ -12,6 +12,8 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum RowKey {
     Project(String),
+    /// A section of a view grouped by status or machine (its label).
+    Group(String),
     Dir(PathBuf),
     Agent(u32),
     Session(String),

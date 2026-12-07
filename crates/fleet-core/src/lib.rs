@@ -17,6 +17,7 @@ pub mod slug;
 pub mod snapshot;
 pub mod status;
 pub mod tmux;
+pub mod views;
 pub mod worktrees;
 
 pub use config::Config;

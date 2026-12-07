@@ -2,12 +2,14 @@
 //! project's worktree).
 
 use super::{
-    in_machine_scope, machine_cell, overall_cell, render_table, review_cell, state_cell,
-    state_spans, tree_label, where_cell, Node, NodeData, RowKey, TreeNode, OUTSIDE,
+    bucket_agent, bucket_overall, created_at, in_machine_scope, machine_cell, machine_of,
+    overall_cell, render_table, review_cell, sections, state_cell, state_spans, tree_label,
+    where_cell, Item, Node, NodeData, RowKey, Section, Tab, TreeNode,
 };
-use crate::tui::app::{App, SortMode};
+use crate::tui::app::App;
 use crate::tui::util::{self, dim, trunc};
 use fleet_core::model::{Overall, WorktreeView};
+use fleet_core::views::Sort;
 use ratatui::prelude::*;
 use ratatui::widgets::{Cell, Row};
 
@@ -26,27 +28,17 @@ pub fn scoped(app: &App) -> Vec<&WorktreeView> {
                 .unwrap_or(true)
         })
         .collect();
-    match app.sort {
-        SortMode::Severity => v.sort_by(|a, b| {
+    let last = |w: &WorktreeView| w.agents.iter().filter_map(|x| x.last_activity).max();
+    match app.prefs(Tab::Worktrees).sort {
+        Sort::Status => v.sort_by(|a, b| {
             a.overall
                 .cmp(&b.overall)
-                .then(
-                    b.agents
-                        .iter()
-                        .filter_map(|x| x.last_activity)
-                        .max()
-                        .cmp(&a.agents.iter().filter_map(|x| x.last_activity).max()),
-                )
+                .then(last(b).cmp(&last(a)))
                 .then(a.worktree.name.cmp(&b.worktree.name))
         }),
-        SortMode::Activity => v.sort_by(|a, b| {
-            b.agents
-                .iter()
-                .filter_map(|x| x.last_activity)
-                .max()
-                .cmp(&a.agents.iter().filter_map(|x| x.last_activity).max())
-        }),
-        SortMode::Name => v.sort_by(|a, b| a.worktree.name.cmp(&b.worktree.name)),
+        Sort::Updated => v.sort_by_key(|w| std::cmp::Reverse(last(w))),
+        Sort::Created => v.sort_by_key(|w| -created_at(app, Some(w.worktree.path.as_path()))),
+        Sort::Name => v.sort_by(|a, b| a.worktree.name.cmp(&b.worktree.name)),
     }
     v
 }
@@ -73,69 +65,63 @@ fn section_summary(wts: &[&WorktreeView]) -> String {
 }
 
 pub fn build(app: &App) -> Vec<TreeNode> {
-    let wts = scoped(app);
-    let mut out = vec![];
-    match &app.tabs.project {
-        Some(_) => out.extend(wts.iter().map(|v| worktree_node(v))),
-        None => {
-            for p in &app.cfg.projects {
-                let mine: Vec<&WorktreeView> = wts
-                    .iter()
-                    .copied()
-                    .filter(|w| w.worktree.repo == p.name)
-                    .collect();
-                out.push(TreeNode::new(
-                    RowKey::Project(p.name.clone()),
-                    NodeData::Project {
-                        name: p.name.clone(),
-                        summary: section_summary(&mine),
-                    },
-                    mine.iter().map(|v| worktree_node(v)).collect(),
-                ));
-            }
-            // Agents outside every project: a section whose children are the agents.
-            let outside: Vec<TreeNode> = app
-                .fleet
-                .overview
+    let mut items: Vec<Item> = scoped(app)
+        .into_iter()
+        .map(|v| Item {
+            project: Some(v.worktree.repo.clone()),
+            status: bucket_overall(v.overall),
+            machine: machine_of(app, v.worktree.machine.as_deref()).1,
+            node: worktree_node(v),
+        })
+        .collect();
+    // Agents outside every project (no project scope): listed as agents.
+    if app.tabs.project.is_none() {
+        for r in app.fleet.overview.iter().filter(|r| r.worktree.is_none()) {
+            for a in r
+                .agents
                 .iter()
-                .filter(|r| r.worktree.is_none())
-                .flat_map(|r| {
-                    r.agents
-                        .iter()
-                        .filter(|a| in_machine_scope(app, a.machine.as_deref()))
-                        .map(move |a| {
-                            let pane = a
-                                .pane_target
-                                .as_ref()
-                                .and_then(|t| r.panes.iter().find(|p| p.target() == *t))
-                                .cloned();
-                            TreeNode::leaf(
-                                RowKey::Agent(a.pid),
-                                NodeData::Agent {
-                                    agent: a.clone(),
-                                    worktree: None,
-                                    review: None,
-                                    pane,
-                                    project: None,
-                                },
-                            )
-                        })
-                })
-                .collect();
-            if !outside.is_empty() {
-                let n = outside.len();
-                out.push(TreeNode::new(
-                    RowKey::Project(OUTSIDE.into()),
-                    NodeData::Project {
-                        name: OUTSIDE.into(),
-                        summary: format!("{n} agents in directories of no configured project"),
-                    },
-                    outside,
-                ));
+                .filter(|a| in_machine_scope(app, a.machine.as_deref()))
+            {
+                let pane = a
+                    .pane_target
+                    .as_ref()
+                    .and_then(|t| r.panes.iter().find(|p| p.target() == *t))
+                    .cloned();
+                items.push(Item {
+                    project: None,
+                    status: bucket_agent(a.activity, r.overall),
+                    machine: machine_of(app, a.machine.as_deref()).1,
+                    node: TreeNode::leaf(
+                        RowKey::Agent(a.pid),
+                        NodeData::Agent {
+                            agent: a.clone(),
+                            worktree: None,
+                            review: None,
+                            pane,
+                            project: None,
+                        },
+                    ),
+                });
             }
         }
     }
-    out
+    sections(app, Tab::Worktrees, items, &|_| true, &|sec, nodes| {
+        let wts: Vec<&WorktreeView> = nodes
+            .iter()
+            .filter_map(|n| match &n.data {
+                NodeData::Worktree(v) => Some(v),
+                _ => None,
+            })
+            .collect();
+        match sec {
+            Section::Outside => format!(
+                "{} agents in directories of no configured project",
+                nodes.len()
+            ),
+            _ if wts.is_empty() && !nodes.is_empty() => format!("{} agents", nodes.len()),
+            _ => section_summary(&wts),
+        }
+    })
 }
 
 pub fn draw(f: &mut Frame, area: Rect, app: &mut App, nodes: &[Node], selected: usize) {
