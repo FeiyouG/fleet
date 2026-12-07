@@ -1,6 +1,9 @@
 [workspace]
 resolver = "2"
-members = ["crates/fleet-core", "crates/fleet"]
+members = ["crates/fleet-core", "crates/fleet", "apps/desktop/src-tauri"]
+# The desktop app builds only when asked (`cargo build -p fleet-desktop`): `cargo test` and
+# `cargo clippy` for the CLI never compile Tauri.
+default-members = ["crates/fleet-core", "crates/fleet"]
 
 [workspace.package]
 version = "0.3.0"
