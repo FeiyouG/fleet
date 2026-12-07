@@ -1784,7 +1784,42 @@ pub async fn changes(engine: &Engine, addr: &Address) -> Result<Vec<FileDiff>> {
     let patch = place
         .git(&ws.path, &["diff", "--find-renames", "--no-color", &mb])
         .await?;
-    Ok(split_patch(&patch))
+    let mut files = split_patch(&patch);
+    // New files nobody added yet are changes too (`git diff` leaves them out).
+    let untracked = place
+        .git(
+            &ws.path,
+            &["ls-files", "--others", "--exclude-standard", "-z"],
+        )
+        .await
+        .unwrap_or_default();
+    for f in untracked.split('\0').filter(|f| !f.is_empty()).take(200) {
+        // `--no-index` exits 1 when the files differ: read its output either way.
+        let out = place
+            .on()
+            .exec(
+                &[
+                    "git",
+                    "diff",
+                    "--no-color",
+                    "--no-index",
+                    "--",
+                    "/dev/null",
+                    f,
+                ],
+                Some(&ws.path),
+            )
+            .await;
+        if let Ok(o) = out {
+            for mut d in split_patch(&o.stdout) {
+                d.path = f.to_string();
+                d.old_path = None;
+                d.status = "added".into();
+                files.push(d);
+            }
+        }
+    }
+    Ok(files)
 }
 
 /// The last non-empty line on an agent's screen (the Overview's "what is going on").

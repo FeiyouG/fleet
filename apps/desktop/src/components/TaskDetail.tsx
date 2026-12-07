@@ -403,9 +403,10 @@ function Overview({ task, ix, lists, active }: { task: TaskItem; ix: Index; list
           <Line k="Title">{task.review.title}</Line>
           <Line k="State">
             <span className={toneClass[reviewInfo[task.review.status].tone]}>{reviewInfo[task.review.status].label}</span>
-            <span className="text-ink-3"> · CI </span>
+          </Line>
+          <Line k="CI">
             <span className={toneClass[ciInfo[task.review.ci].tone]}>
-              {ciInfo[task.review.ci].glyph} {ciInfo[task.review.ci].label}
+              {ciInfo[task.review.ci].glyph} {ciInfo[task.review.ci].label.replace(/^CI /, "")}
             </span>
           </Line>
           <Line k="Threads">
@@ -564,7 +565,8 @@ function WorkspaceLine({
         ))}
         {wt && (
           <span className="num">
-            {wt.dirty ? <span className="text-ink-2">modified</span> : "clean"} · ↑{wt.ahead} ↓{wt.behind}
+            {wt.dirty ? <span className="text-ink-2">modified</span> : "clean"} ·{" "}
+            {wt.upstream ? `↑${wt.ahead} ↓${wt.behind}` : "not on the forge"}
           </span>
         )}
         {w.pending.map((p) => (
@@ -631,9 +633,11 @@ function ProcessView({ address, w, lists, label }: { address: string; w: Workspa
   const spec: TermSpec = { kind: "address", address, viewer };
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[14px] border border-line bg-[var(--term-bg)]">
-      <div className="flex items-center gap-2 border-b border-line px-3 py-1.5 text-[12.5px] text-ink-3">
-        <span className="font-mono text-ink-2">{label}</span>
-        <span className="ml-auto">Leaving this view detaches. It keeps running.</span>
+      <div
+        className="flex items-center gap-2 border-b border-line px-3 py-1.5 text-[12.5px] text-ink-3"
+        title="Leaving this view detaches; it keeps running."
+      >
+        <span className="truncate font-mono text-ink-2">{label}</span>
       </div>
       <div className="min-h-0 flex-1">
         {woken ? (
@@ -681,7 +685,7 @@ function AgentsTab({ task, ix, lists, wss }: { task: TaskItem; ix: Index; lists:
                 title="Change the model (⌘M): it resumes its conversation"
                 onClick={() => app.open({ kind: "model", address: cur.address, current: run?.model ?? a.model })}
               >
-                {(run?.model ?? a.model ?? "model").split("/").pop()}
+                {(run?.model ?? a.model)?.split("/").pop() ?? "default model"}
               </Button>
               <Button
                 variant="ghost"
@@ -792,12 +796,23 @@ function TerminalsTab({ task, ix, lists }: { task: TaskItem; ix: Index; lists: L
   const wss = workspacesOf(ix, task);
   const cur = all.find((x) => x.term.key === focus.term) ?? all.find((x) => x.ws.key === focus.ws) ?? all[0];
   const [where, setWhere] = useState<string>("");
-  const add = () => {
+  // A terminal just added opens as soon as the lists have it.
+  const [made, setMade] = useState<string | null>(null);
+  useEffect(() => {
+    if (!made) return;
+    const t = [...ix.terminals.values()].find((x) => x.address === made);
+    if (t) {
+      setFocus({ term: t.key, ws: t.workspace_key });
+      setMade(null);
+    }
+  }, [made, ix, setFocus]);
+  const add = async () => {
     const ws = wss.find((w) => w.key === where);
-    void app.run(
+    const a = await app.run(
       "new terminal",
       () => (ws ? actions.termAdd(ws.address) : actions.termAdd(task.name, { mine: true })),
     );
+    if (a) setMade(a);
   };
   return (
     <>
@@ -892,7 +907,7 @@ function ChangesTab({ ix, wss }: { ix: Index; wss: WorkspaceItem[] }) {
           <span className="ml-auto flex items-center gap-1">
             {wt && (
               <span className="num px-2 text-[13px] text-ink-3">
-                ↑{wt.ahead} ↓{wt.behind}
+                {wt.upstream ? `↑${wt.ahead} ↓${wt.behind}` : "not on the forge"}
               </span>
             )}
             <Button variant="ghost" onClick={() => setN((x) => x + 1)} title="Refresh">
@@ -914,7 +929,7 @@ function ChangesTab({ ix, wss }: { ix: Index; wss: WorkspaceItem[] }) {
         {files && files.length > 0 && (
           <section className="overflow-hidden rounded-[14px] border border-line bg-raised">
             <div className="flex items-center gap-2 px-4 py-2.5 text-[14px]">
-              <span className="font-semibold">{files.length} files</span>
+              <span className="font-semibold">{files.length === 1 ? "1 file" : `${files.length} files`}</span>
               <span className="num text-[13px]">
                 <span className="text-ok">+{added}</span> <span className="text-bad">−{removed}</span>
               </span>

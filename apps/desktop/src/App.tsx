@@ -42,7 +42,10 @@ function Shell() {
     const onFocus = () => {
       const l = lastBanner.current;
       lastBanner.current = null;
-      if (!l || Date.now() - l.at > 120_000) return;
+      // Only right after a banner: that focus is most likely its click (the plugin reports no
+      // click on macOS). Later, coming back to the window goes where you left it.
+      if (!l || Date.now() - l.at > 30_000) return;
+      app.toast(`Opened ${l.b.title}`);
       app.setView("tasks");
       app.select({ kind: "task", task: l.b.open.task, ws: l.b.open.ws });
       setTimeout(() => app.setFocus({ tab: l.b.open.tab, ws: l.b.open.ws }), 0);
