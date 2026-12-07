@@ -32,6 +32,7 @@ export const defaultPrefs = (): ViewPrefs => ({
 });
 
 export const defaultViews = (): Views => ({
+  tasks: defaultPrefs(),
   agents: defaultPrefs(),
   worktrees: defaultPrefs(),
   reviews: defaultPrefs(),

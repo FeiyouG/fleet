@@ -55,17 +55,21 @@ function ReviewDetailPanel({ k }: { k: string }) {
         fallback={r}
         aside={
           <>
-            {wts.map((w) => (
-              <Button
-                key={w.key}
-                variant="ghost"
-                title="Open the local task"
-                onClick={() => app.select({ kind: "task", worktree: w.key })}
-              >
-                {agents.filter((a) => w.agent_keys.includes(a.key)).map(light)}
-                {w.name}
-              </Button>
-            ))}
+            {wts.map((w) => {
+              const t = ix.taskOfWorktree.get(w.key);
+              return (
+                <Button
+                  key={w.key}
+                  variant="ghost"
+                  title={t ? `Open ${t.name}` : "A worktree fleet does not track"}
+                  disabled={!t}
+                  onClick={() => t && app.select({ kind: "task", task: t.key })}
+                >
+                  {agents.filter((a) => w.agent_keys.includes(a.key)).map(light)}
+                  {t?.name ?? w.name}
+                </Button>
+              );
+            })}
             {loose.length > 0 && (
               <span className="flex items-center gap-1 px-1" title="Agents on this review without a local worktree">
                 {loose.map(light)}
@@ -143,16 +147,16 @@ function MachineDetail({ k }: { k: string }) {
       <div className="max-w-[1040px] space-y-4 px-8 py-8">
         <Panel title="Tasks" aside={m.tasks.length || undefined}>
           {m.tasks.length === 0 && <div className="px-4 py-3 text-[14px] text-ink-3">None.</div>}
-          {m.tasks.map((t) => {
-            const w = lists.worktrees.find((x) => x.name === t);
+          {m.tasks.map((name) => {
+            const t = (lists.tasks ?? []).find((x) => x.name === name && !x.untracked);
             return (
               <button
-                key={t}
+                key={name}
                 className="flex w-full items-center gap-3 px-4 py-2.5 text-left text-[14px] transition-colors hover:bg-hover"
-                onClick={() => w && app.select({ kind: "task", worktree: w.key })}
+                onClick={() => t && app.openTask(t.name)}
               >
-                <span className="font-medium">{t}</span>
-                {w && <span className="ml-auto text-[13px] text-ink-3">{w.repo}</span>}
+                <span className="font-medium">{name}</span>
+                {t?.project && <span className="ml-auto text-[13px] text-ink-3">{t.project}</span>}
               </button>
             );
           })}

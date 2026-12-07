@@ -54,11 +54,12 @@ pub async fn list(cfg: &Config) -> (Vec<Listed>, Vec<String>) {
                 for row in rows {
                     // Cloud machines fleet didn't make (no profile label) are still shown.
                     let profile = row.profile().unwrap_or(&p.name).to_string();
-                    let on: Vec<String> = tasks
+                    let mut on: Vec<String> = tasks
                         .iter()
                         .filter(|t| t.machine_id == row.id)
                         .map(|t| t.slug.clone())
                         .collect();
+                    on.dedup();
                     out.push(Listed {
                         profile,
                         row,
@@ -157,8 +158,11 @@ pub async fn create(cfg: &Config, profile: &str, name: Option<&str>) -> Result<M
 /// snapshots, and a metadata patch only when a task's state changed. Checks every
 /// `publish_secs` while an agent works, six times less often while all of them wait.
 pub async fn publish_loop(once: bool) -> Result<()> {
+    use crate::hosts::{HostRef, ProcessHost, Tmux, AGENT};
     use crate::machines::remote::MachineFile;
-    use crate::machines::state::{diff, published_for, slug_of, wt_dir, Published, KEY_PREFIX};
+    use crate::machines::state::{
+        diff, encode_terminals, published_for, slug_of, wt_dir, Published, KEY_PREFIX, WS_PREFIX,
+    };
     let mf = MachineFile::load()?;
     let cfg = Config::load()?;
     let profile = MachineConfig {
@@ -186,6 +190,18 @@ pub async fn publish_loop(once: bool) -> Result<()> {
         credentials: vec![],
     };
     let adapter = adapter_for(&profile)?;
+    // The host groups on this machine, through the local adapter.
+    let local_profile = MachineConfig {
+        name: "local".into(),
+        provider: "local".into(),
+        ..profile.clone()
+    };
+    let local = adapter_for(&local_profile)?;
+    let on = crate::machines::remote::On {
+        adapter: local.as_ref(),
+        id: "local".into(),
+    };
+    let host = Tmux { on: &on };
     let engine = crate::snapshot::Engine::new(cfg).merged_lookups(false);
     let wt = wt_dir(&mf.workdir);
     let mut prev: std::collections::BTreeMap<String, String> = adapter
@@ -193,13 +209,68 @@ pub async fn publish_loop(once: bool) -> Result<()> {
         .await?
         .metadata
         .into_iter()
-        .filter(|(k, _)| k.starts_with(KEY_PREFIX))
+        .filter(|(k, _)| k.starts_with(KEY_PREFIX) || k.starts_with(WS_PREFIX))
         .collect();
     loop {
         let f = engine.snapshot(false).await;
         let mut next = std::collections::BTreeMap::new();
         let mut busy = false;
+        // Workspaces (0.4): one entry per host group that names its workspace.
+        let procs = host.list().await.unwrap_or_default();
+        let mut groups: Vec<&str> = procs
+            .iter()
+            .map(|p| p.group.as_str())
+            .filter(|g| !crate::hosts::is_viewer_session(g))
+            .collect();
+        groups.sort();
+        groups.dedup();
+        let mut covered: Vec<std::path::PathBuf> = vec![];
+        for g in groups {
+            let at = HostRef::new(g, crate::registry::Layout::Windows);
+            let Some(ws_id) = host.env(&at, crate::cmd::task::WS_ENV).await else {
+                continue;
+            };
+            let agent =
+                f.overview.iter().flat_map(|r| r.agents.iter()).find(|a| {
+                    a.pane_target.as_deref().and_then(|t| t.split(':').next()) == Some(g)
+                });
+            let cwd = procs
+                .iter()
+                .find(|p| p.group == g && p.name == AGENT)
+                .or_else(|| procs.iter().find(|p| p.group == g))
+                .map(|p| std::path::PathBuf::from(&p.cwd));
+            let wtv = f.worktrees.iter().find(|v| {
+                cwd.as_ref()
+                    .is_some_and(|c| c.starts_with(&v.worktree.path) && !v.worktree.is_main)
+            });
+            if let Some(v) = wtv {
+                covered.push(v.worktree.path.clone());
+            }
+            busy |= agent
+                .map(|a| a.activity == crate::model::Activity::Working)
+                .unwrap_or(false);
+            let line = host.capture(&at, AGENT, 40).await.ok().and_then(|t| {
+                t.lines()
+                    .map(str::trim_end)
+                    .rfind(|l| !l.trim().is_empty())
+                    .map(|l| l.chars().take(160).collect::<String>())
+            });
+            let terms: Vec<(String, bool)> = procs
+                .iter()
+                .filter(|p| p.group == g && p.name != AGENT)
+                .map(|p| (p.name.clone(), !is_shell(&p.command)))
+                .collect();
+            let mut p = published_for(agent, wtv.map(|v| &v.worktree));
+            p.l = line;
+            p.x = encode_terminals(&terms);
+            p.r = crate::cmd::rename::requested(&ws_id);
+            next.insert(Published::ws_key(&ws_id), p.encode());
+        }
+        // Groups from before 0.4: per checkout folder.
         for v in &f.worktrees {
+            if covered.contains(&v.worktree.path) {
+                continue;
+            }
             let Some(slug) = slug_of(&v.worktree.path, &wt) else {
                 continue;
             };
@@ -243,6 +314,14 @@ pub async fn publish_loop(once: bool) -> Result<()> {
         };
         tokio::time::sleep(Duration::from_secs(secs)).await;
     }
+}
+
+/// A login shell is back in the window: the terminal's program is not running.
+fn is_shell(cmd: &str) -> bool {
+    matches!(
+        cmd.trim_start_matches('-'),
+        "sh" | "bash" | "zsh" | "fish" | "dash" | "ksh" | "tcsh" | "nu"
+    )
 }
 
 /// `fleet machine snapshot PROFILE --project P`: a fresh machine from the profile's

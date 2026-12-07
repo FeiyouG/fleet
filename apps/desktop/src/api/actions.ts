@@ -2,7 +2,7 @@
 // app shell (src-tauri/src/actions.rs); then the server is asked to tick so the window updates.
 import { invoke } from "@tauri-apps/api/core";
 import { shell } from "./shell";
-import type { ClosePreview, ConfigInfo, ViewName, ViewPrefs, Views } from "./types";
+import type { AddrClosePreview, ClosePreview, ConfigInfo, FileChange, ViewName, ViewPrefs, Views } from "./types";
 
 async function then<T>(p: Promise<T>, machines = false): Promise<T> {
   const v = await p;
@@ -21,10 +21,37 @@ export interface StartReq {
   machine?: string;
 }
 
+export interface NewTaskReq {
+  project: string;
+  prompt: string;
+  preset?: string;
+  name?: string;
+  agent?: string;
+  mode?: string;
+  model?: string;
+  machine?: string;
+  context?: string;
+  /** A review preset's MR/PR id or URL. */
+  review?: string;
+}
+
+export interface AgentAddReq {
+  task: string;
+  agent?: string;
+  mode?: string;
+  model?: string;
+  machine?: string;
+  name?: string;
+  prompt?: string;
+}
+
 export type TermSpec =
   | { kind: "tmux"; target: string }
   | { kind: "fleet"; name: string }
-  | { kind: "shell"; cwd: string };
+  | { kind: "shell"; cwd: string }
+  /** A task's agent (`task/ws`) or terminal (`task/ws/term-2`), in its own viewer session:
+   *  closing the view detaches, the process keeps running. */
+  | { kind: "address"; address: string; viewer: string };
 
 export const actions = {
   configInfo: () => invoke<ConfigInfo>("config_info"),
@@ -54,6 +81,37 @@ export const actions = {
   focus: (target: string) => invoke<void>("focus", { target }),
   machine: (name: string, verb: string) =>
     then(invoke<string>("machine_action", { name, verb }), true),
+  // ── tasks by address (spec: task-ui); the same calls as `fleet <verb> <address>` ──
+  newTask: (req: NewTaskReq) =>
+    then(invoke<{ task: string; address: string; machine: string; rereviewed: boolean }>("new_task", { req })),
+  agentAdd: (req: AgentAddReq) => then(invoke<string>("agent_add", { req })),
+  termAdd: (address: string, o: { mine?: boolean; machine?: string; name?: string; command?: string } = {}) =>
+    then(
+      invoke<string>("term_add", {
+        address,
+        mine: !!o.mine,
+        machine: o.machine ?? null,
+        name: o.name ?? null,
+        command: o.command ?? null,
+      }),
+    ),
+  taskStop: (address: string) => then(invoke<void>("task_stop", { address })),
+  taskRestart: (address: string, mode?: string) =>
+    then(invoke<void>("task_restart", { address, mode: mode ?? null })),
+  taskModel: (address: string, model: string) => then(invoke<void>("task_model", { address, model })),
+  taskModels: (address: string) => invoke<string[]>("task_models", { address }),
+  taskSend: (address: string, text: string, mode?: string, model?: string) =>
+    then(invoke<void>("task_send", { address, text, mode: mode ?? null, model: model ?? null })),
+  taskEdit: (task: string, o: { title?: string; context?: string }) =>
+    then(invoke<void>("task_edit", { taskName: task, title: o.title ?? null, context: o.context ?? null })),
+  taskPush: (address: string) => then(invoke<string>("task_push", { address })),
+  taskPull: (address: string, from?: string) => then(invoke<void>("task_pull", { address, from: from ?? null })),
+  taskChanges: (address: string) => invoke<FileChange[]>("task_changes", { address }),
+  screenLines: (addresses: string[]) => invoke<Record<string, string>>("screen_lines", { addresses }),
+  openEditor: (address: string) => invoke<string>("open_editor", { address }),
+  taskClosePlan: (address: string, force = false) =>
+    invoke<AddrClosePreview>("task_close_plan", { address, force }),
+  taskCloseApply: (token: number) => then(invoke<string>("task_close_apply", { token })),
   viewsLoad: () => invoke<Views>("views_load"),
   viewsSetPrefs: (view: ViewName, prefs: ViewPrefs) =>
     invoke<Views>("views_set_prefs", { view, prefs }),

@@ -68,6 +68,10 @@ pub struct LaunchSpec {
     pub prompt: String,
     /// A free loopback port the adapter may use if it has an HTTP API (opencode `--port`).
     pub port: u16,
+    /// Continue this conversation (the harness's own id) instead of starting one: opencode
+    /// `--session`, claude `--resume`, codex `resume`. `system` and `prompt` are then sent as
+    /// the first new message only when not empty.
+    pub resume: Option<String>,
 }
 
 impl LaunchSpec {

@@ -2,6 +2,7 @@
 
 pub mod agent_hook;
 pub mod close;
+pub mod close_addr;
 pub mod creds;
 pub mod gc;
 pub mod machine;
@@ -13,6 +14,7 @@ pub mod review;
 pub mod send;
 pub mod setup;
 pub mod start;
+pub mod task;
 pub mod txn;
 
 use anyhow::{Context, Result};

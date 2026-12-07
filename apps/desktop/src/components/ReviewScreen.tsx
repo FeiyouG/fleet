@@ -422,7 +422,7 @@ function numbered(diff: string) {
   });
 }
 
-function FileDiff({ f }: { f: FileChange }) {
+export function FileDiff({ f }: { f: FileChange }) {
   const [open, setOpen] = useState(false);
   const total = f.added + f.removed;
   // Five squares, like the forge's diffstat: how big the change is, then how much of it is new.

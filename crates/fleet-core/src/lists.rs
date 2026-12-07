@@ -6,10 +6,11 @@
 //! lists back into the exact same `Fleet`, so the TUI's tabs (built on `Fleet`) keep working
 //! unchanged on top of the lists.
 //!
-//! Keys are strings that stay stable across ticks: `agent:<machine>:<pid>`,
-//! `pane:<machine>:<session:w.p>`, `wt:<machine>:<path>`, `<source>!<id>` for a review,
-//! `<profile>:<id>` for a machine, the slug for a task. `<machine>` is `local` for this
-//! computer. The field is `key`, not `id`, because review and machine rows already carry an
+//! Keys are strings that stay stable across ticks: `agent:<id>` for a run of an agent fleet
+//! started (`agent:<machine>:<pid>` for one it did not), `pane:<machine>:<session:w.p>`,
+//! `wt:<machine>:<path>`, `<source>!<id>` for a review, `<profile>:<id>` for a machine,
+//! `task:<id>`, `ws:<id>` and `term:<id>` for tasks, workspaces and terminals (ids never change
+//! on rename). `<machine>` is `local` for this computer. The field is `key`, not `id`, because review and machine rows already carry an
 //! `id` of their own (the forge's number, the provider's id).
 
 use crate::join::{overview_order, pane_of, sort_agents};
@@ -22,7 +23,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 /// Every list the server serves, in a fixed order (also the order of `changed` events).
-pub const RESOURCES: [&str; 7] = [
+pub const RESOURCES: [&str; 9] = [
     "meta",
     "agents",
     "panes",
@@ -30,6 +31,8 @@ pub const RESOURCES: [&str; 7] = [
     "reviews",
     "machines",
     "tasks",
+    "workspaces",
+    "terminals",
 ];
 
 /// `GET /v1/meta`: when the snapshot was taken and what went wrong collecting it.
@@ -100,11 +103,40 @@ pub struct MachineItem {
     pub machine: MachineRow,
 }
 
+/// `GET /v1/tasks`: a task with its rolled-up state; its workspaces are in `/v1/workspaces`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskItem {
     pub key: String,
+    pub address: String,
+    pub workspace_keys: Vec<String>,
+    /// Its agents' runs in `/v1/agents`.
+    pub agent_keys: Vec<String>,
+    pub review_key: Option<String>,
     #[serde(flatten)]
-    pub task: TaskBrief,
+    pub task: TaskView,
+}
+
+/// `GET /v1/workspaces`: one checkout on one machine, its agent record (with `run_key`
+/// pointing at its live run) and its terminals.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkspaceItem {
+    pub key: String,
+    pub task_key: String,
+    pub worktree_key: Option<String>,
+    /// The agent's live run in `/v1/agents`.
+    pub run_key: Option<String>,
+    pub terminal_keys: Vec<String>,
+    #[serde(flatten)]
+    pub workspace: WorkspaceView,
+}
+
+/// `GET /v1/terminals`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TerminalItem {
+    pub key: String,
+    pub workspace_key: String,
+    #[serde(flatten)]
+    pub terminal: TerminalView,
 }
 
 /// One list as served: `{"items": [...]}` (an object, so fields can be added later).
@@ -123,6 +155,8 @@ pub struct Lists {
     pub reviews: Vec<ReviewItem>,
     pub machines: Vec<MachineItem>,
     pub tasks: Vec<TaskItem>,
+    pub workspaces: Vec<WorkspaceItem>,
+    pub terminals: Vec<TerminalItem>,
 }
 
 fn machine_part(m: &Option<String>) -> &str {
@@ -130,7 +164,19 @@ fn machine_part(m: &Option<String>) -> &str {
 }
 
 pub fn agent_key(a: &AgentRow) -> String {
-    format!("agent:{}:{}", machine_part(&a.machine), a.pid)
+    match &a.agent_id {
+        Some(id) => format!("agent:{id}"),
+        None => format!("agent:{}:{}", machine_part(&a.machine), a.pid),
+    }
+}
+pub fn task_key(t: &TaskView) -> String {
+    format!("task:{}", t.id)
+}
+pub fn workspace_key(w: &WorkspaceView) -> String {
+    format!("ws:{}", w.id)
+}
+pub fn terminal_key(t: &TerminalView) -> String {
+    format!("term:{}", t.id)
 }
 pub fn pane_key(p: &PaneRow) -> String {
     format!("pane:{}:{}", machine_part(&p.machine), p.target())
@@ -163,6 +209,8 @@ impl Lists {
             "reviews" => out(&self.reviews),
             "machines" => out(&self.machines),
             "tasks" => out(&self.tasks),
+            "workspaces" => out(&self.workspaces),
+            "terminals" => out(&self.terminals),
             _ => return None,
         };
         v.ok()
@@ -178,6 +226,8 @@ impl Lists {
             "reviews" => self.reviews = serde_json::from_slice::<Items<_>>(body)?.items,
             "machines" => self.machines = serde_json::from_slice::<Items<_>>(body)?.items,
             "tasks" => self.tasks = serde_json::from_slice::<Items<_>>(body)?.items,
+            "workspaces" => self.workspaces = serde_json::from_slice::<Items<_>>(body)?.items,
+            "terminals" => self.terminals = serde_json::from_slice::<Items<_>>(body)?.items,
             _ => {}
         }
         Ok(())
@@ -292,11 +342,58 @@ pub fn split(f: &Fleet) -> Lists {
             })
             .collect(),
         tasks: f
-            .tasks
+            .task_views
             .iter()
-            .map(|t| TaskItem {
-                key: t.slug.clone(),
-                task: t.clone(),
+            .map(|t| {
+                let mut task = t.clone();
+                task.workspaces = vec![];
+                TaskItem {
+                    key: task_key(t),
+                    address: t.name.clone(),
+                    workspace_keys: t.workspaces.iter().map(workspace_key).collect(),
+                    agent_keys: t
+                        .agents()
+                        .filter_map(|a| a.run.as_ref())
+                        .map(agent_key)
+                        .collect(),
+                    review_key: t.review.as_ref().map(review_key),
+                    task,
+                }
+            })
+            .collect(),
+        workspaces: f
+            .task_views
+            .iter()
+            .flat_map(|t| {
+                t.workspaces.iter().map(move |w| {
+                    let mut ws = w.clone();
+                    ws.terminals = vec![];
+                    let run_key = ws
+                        .agent
+                        .as_mut()
+                        .and_then(|a| a.run.take())
+                        .map(|r| agent_key(&r));
+                    WorkspaceItem {
+                        key: workspace_key(w),
+                        task_key: task_key(t),
+                        worktree_key: w.worktree.as_ref().map(worktree_key),
+                        run_key,
+                        terminal_keys: w.terminals.iter().map(terminal_key).collect(),
+                        workspace: ws,
+                    }
+                })
+            })
+            .collect(),
+        terminals: f
+            .task_views
+            .iter()
+            .flat_map(|t| t.workspaces.iter())
+            .flat_map(|w| {
+                w.terminals.iter().map(move |x| TerminalItem {
+                    key: terminal_key(x),
+                    workspace_key: workspace_key(w),
+                    terminal: x.clone(),
+                })
             })
             .collect(),
     }
@@ -423,7 +520,208 @@ pub fn assemble(l: &Lists) -> Fleet {
                 tasks: m.tasks.clone(),
             })
             .collect(),
-        tasks: l.tasks.iter().map(|t| t.task.clone()).collect(),
+        task_views: task_views(l, &agents),
+        tasks: vec![],
         warnings: l.meta.warnings.clone(),
+        remote_ws: Default::default(),
+    }
+    .with_briefs()
+}
+
+/// The task layer from its three lists, agents' runs put back from `/v1/agents`.
+fn task_views(l: &Lists, agents: &HashMap<&str, &AgentRow>) -> Vec<TaskView> {
+    let terms: HashMap<&str, &TerminalView> = l
+        .terminals
+        .iter()
+        .map(|t| (t.key.as_str(), &t.terminal))
+        .collect();
+    let wss: HashMap<&str, &WorkspaceItem> =
+        l.workspaces.iter().map(|w| (w.key.as_str(), w)).collect();
+    l.tasks
+        .iter()
+        .map(|t| {
+            let mut v = t.task.clone();
+            v.workspaces = t
+                .workspace_keys
+                .iter()
+                .filter_map(|k| wss.get(k.as_str()))
+                .map(|w| {
+                    let mut ws = w.workspace.clone();
+                    if let (Some(a), Some(k)) = (ws.agent.as_mut(), &w.run_key) {
+                        a.run = agents.get(k.as_str()).map(|r| (*r).clone());
+                    }
+                    ws.terminals = w
+                        .terminal_keys
+                        .iter()
+                        .filter_map(|k| terms.get(k.as_str()).map(|x| (*x).clone()))
+                        .collect();
+                    ws
+                })
+                .collect();
+            v
+        })
+        .collect()
+}
+
+impl Fleet {
+    fn with_briefs(mut self) -> Self {
+        self.tasks = crate::snapshot::briefs(&self.task_views);
+        self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{
+        Activity, AgentView, Overall, OverviewRow, TaskState, TerminalView, WorkspaceView,
+    };
+    use crate::registry::Layout;
+
+    fn run(pid: u32, id: &str) -> AgentRow {
+        AgentRow {
+            machine: None,
+            adapter: "opencode".into(),
+            pid,
+            cwd: format!("/w/fix-a+{id}").into(),
+            session_id: Some(format!("ses_{pid}")),
+            title: Some("t".into()),
+            mode: Some("plan".into()),
+            model: Some("m".into()),
+            activity: Activity::Working,
+            running_tool: None,
+            plan_url: None,
+            plan_title: None,
+            port: None,
+            last_activity: None,
+            pane_target: Some(format!("fix-a+{id}:agent.0")),
+            pending: vec![],
+            control_url: None,
+            control_token: None,
+            agent_id: Some(format!("a_{id}")),
+            address: Some(format!("fix-a/{id}")),
+        }
+    }
+
+    fn ws(id: &str, r: Option<AgentRow>, terms: &[&str]) -> WorkspaceView {
+        WorkspaceView {
+            id: format!("w_{id}"),
+            task_id: "t_1".into(),
+            name: id.into(),
+            address: format!("fix-a/{id}"),
+            machine: "laptop".into(),
+            machine_id: "laptop".into(),
+            machine_name: "laptop".into(),
+            remote: false,
+            path: format!("/w/fix-a+{id}").into(),
+            local_branch: Some(format!("fix/a+{id}")),
+            worktree: None,
+            agent: r.map(|r| AgentView {
+                id: format!("a_{id}"),
+                name: id.into(),
+                address: format!("fix-a/{id}"),
+                harness: "opencode".into(),
+                profile: "opencode".into(),
+                model: Some("m".into()),
+                mode: Some("plan".into()),
+                conversation_id: r.session_id.clone(),
+                activity: r.activity,
+                stopped: None,
+                paused: false,
+                untracked: false,
+                run: Some(r),
+            }),
+            terminals: terms
+                .iter()
+                .map(|t| TerminalView {
+                    id: format!("x_{id}{t}"),
+                    name: t.to_string(),
+                    address: format!("fix-a/{id}/{t}"),
+                    command: None,
+                    running: true,
+                })
+                .collect(),
+            pending: vec![],
+            screen_line: None,
+            host: format!("fix-a+{id}"),
+            layout: Layout::Windows,
+        }
+    }
+
+    /// The task lists round-trip: `assemble(split(f))` gives back the same task views, with
+    /// each agent's live run put back from `/v1/agents`.
+    #[test]
+    fn task_lists_round_trip() {
+        let (a, b) = (run(11, "opencode"), run(12, "claude"));
+        let task = TaskView {
+            id: "t_1".into(),
+            name: "fix-a".into(),
+            old_names: vec!["wip-x7k2".into()],
+            project: Some("demo".into()),
+            kind: "start".into(),
+            branch: Some("fix/a".into()),
+            base: Some("main".into()),
+            title: Some("Fix the limiter".into()),
+            prompt: Some("fix it".into()),
+            context: Some("ctx".into()),
+            preset: Some("start".into()),
+            machine: Some("laptop".into()),
+            review: None,
+            state: TaskState::Working,
+            untracked: false,
+            created_at: None,
+            last_activity: None,
+            workspaces: vec![
+                ws("opencode", Some(a.clone()), &["term-1", "term-2"]),
+                ws("claude", Some(b.clone()), &["term-1"]),
+                ws("me", None, &["term-1"]),
+            ],
+        };
+        let parked = TaskView {
+            id: "t_2".into(),
+            name: "parked".into(),
+            workspaces: vec![],
+            state: TaskState::Parked,
+            ..task.clone()
+        };
+        let f = Fleet {
+            overview: vec![OverviewRow {
+                overall: Overall::Working,
+                worktree: None,
+                dir: "/w".into(),
+                agents: vec![a, b],
+                panes: vec![],
+                reviews: vec![],
+                last_activity: None,
+            }],
+            task_views: vec![task, parked],
+            ..Default::default()
+        };
+        let l = split(&f);
+        assert_eq!(l.tasks.len(), 2);
+        assert_eq!(l.workspaces.len(), 3);
+        assert_eq!(l.terminals.len(), 4);
+        assert_eq!(l.tasks[0].key, "task:t_1");
+        assert_eq!(
+            l.tasks[0].agent_keys,
+            vec!["agent:a_opencode", "agent:a_claude"]
+        );
+        assert!(l.tasks[0].task.workspaces.is_empty(), "not sent twice");
+        assert!(l.workspaces[0]
+            .workspace
+            .agent
+            .as_ref()
+            .unwrap()
+            .run
+            .is_none());
+        assert_eq!(l.workspaces[0].run_key.as_deref(), Some("agent:a_opencode"));
+        // Through JSON, as the server sends it.
+        let mut back = Lists::default();
+        for n in RESOURCES {
+            back.set(n, &l.body(n).unwrap()).unwrap();
+        }
+        let g = assemble(&back);
+        assert_eq!(g.task_views, f.task_views);
+        assert_eq!(g.tasks.len(), 3, "a brief per workspace");
     }
 }

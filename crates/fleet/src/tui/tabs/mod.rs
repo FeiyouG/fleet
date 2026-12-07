@@ -1,8 +1,8 @@
 pub mod agents;
 pub mod machines;
 pub mod reviews;
+pub mod tasks;
 pub mod tree;
-pub mod worktrees;
 
 use super::app::App;
 use super::keys::Key;
@@ -17,19 +17,20 @@ pub use tree::{Node, NodeData, RowKey, TreeNode};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
+    Tasks,
     Agents,
     Machines,
-    Worktrees,
     Reviews,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 4] = [Tab::Agents, Tab::Machines, Tab::Worktrees, Tab::Reviews];
+    /// Tasks first (spec: task-ui, "Tasks first"); the number keys follow this order.
+    pub const ALL: [Tab; 4] = [Tab::Tasks, Tab::Agents, Tab::Machines, Tab::Reviews];
     pub fn title(self) -> &'static str {
         match self {
+            Tab::Tasks => "Tasks",
             Tab::Agents => "Agents",
             Tab::Machines => "Machines",
-            Tab::Worktrees => "Worktrees",
             Tab::Reviews => "Reviews",
         }
     }
@@ -66,9 +67,9 @@ impl TabState {
 
 #[derive(Debug, Clone, Default)]
 pub struct TabStates {
+    pub tasks: TabState,
     pub agents: TabState,
     pub machines: TabState,
-    pub worktrees: TabState,
     pub reviews: TabState,
     pub show_paths: bool,
     /// Project scope (`None` = all).
@@ -151,17 +152,17 @@ pub fn paused(app: &App, machine: Option<&str>) -> bool {
 impl TabStates {
     pub fn state_mut(&mut self, t: Tab) -> &mut TabState {
         match t {
+            Tab::Tasks => &mut self.tasks,
             Tab::Agents => &mut self.agents,
             Tab::Machines => &mut self.machines,
-            Tab::Worktrees => &mut self.worktrees,
             Tab::Reviews => &mut self.reviews,
         }
     }
     pub fn state(&self, t: Tab) -> &TabState {
         match t {
+            Tab::Tasks => &self.tasks,
             Tab::Agents => &self.agents,
             Tab::Machines => &self.machines,
-            Tab::Worktrees => &self.worktrees,
             Tab::Reviews => &self.reviews,
         }
     }
@@ -183,9 +184,9 @@ pub const OUTSIDE: &str = "outside projects";
 /// The `views.json` name of a tab.
 pub fn view_name(tab: Tab) -> &'static str {
     match tab {
+        Tab::Tasks => "tasks",
         Tab::Agents => "agents",
         Tab::Machines => "machines",
-        Tab::Worktrees => "worktrees",
         Tab::Reviews => "reviews",
     }
 }
@@ -384,7 +385,7 @@ pub fn nodes(app: &App) -> Vec<Node> {
     let tree = match app.tab {
         Tab::Agents => agents::build(app),
         Tab::Machines => machines::build(app),
-        Tab::Worktrees => worktrees::build(app),
+        Tab::Tasks => tasks::build(app),
         Tab::Reviews => reviews::build(app),
     };
     if app.tab == Tab::Machines {
@@ -499,7 +500,7 @@ pub fn unfold_all(app: &mut App) {
     let tree = match tab {
         Tab::Agents => agents::build(app),
         Tab::Machines => machines::build(app),
-        Tab::Worktrees => worktrees::build(app),
+        Tab::Tasks => tasks::build(app),
         Tab::Reviews => reviews::build(app),
     };
     let mut all = HashSet::new();
@@ -609,7 +610,7 @@ fn build(app: &App, tab: Tab) -> Vec<TreeNode> {
     match tab {
         Tab::Agents => agents::build(app),
         Tab::Machines => machines::build(app),
-        Tab::Worktrees => worktrees::build(app),
+        Tab::Tasks => tasks::build(app),
         Tab::Reviews => reviews::build(app),
     }
 }
@@ -683,7 +684,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     match app.tab {
         Tab::Agents => agents::draw(f, chunks[1], app, &ns, sel),
         Tab::Machines => machines::draw(f, chunks[1], app, &ns, sel),
-        Tab::Worktrees => worktrees::draw(f, chunks[1], app, &ns, sel),
+        Tab::Tasks => tasks::draw(f, chunks[1], app, &ns, sel),
         Tab::Reviews => reviews::draw(f, chunks[1], app, &ns, sel),
     }
     if app.show_detail {
@@ -1018,6 +1019,8 @@ pub fn detail(app: &App, n: &Node) -> Text<'static> {
                 )));
             }
         }
+        NodeData::Task(t) => lines.extend(tasks::detail(t)),
+        NodeData::Workspace { task, view, .. } => lines.extend(tasks::ws_detail(task, view)),
     }
     Text::from(lines)
 }
@@ -1138,27 +1141,7 @@ fn draw_header(f: &mut Frame, area: Rect, app: &App) {
                 ms.len() - running
             )
         }
-        Tab::Worktrees => {
-            let wts = worktrees::scoped(app);
-            let needs = wts
-                .iter()
-                .filter(|w| w.overall == Overall::NeedsYou)
-                .count();
-            let failed = wts.iter().filter(|w| w.overall == Overall::Failed).count();
-            let ready = wts.iter().filter(|w| w.overall == Overall::Ready).count();
-            let stale = wts
-                .iter()
-                .filter(|w| matches!(w.gc, fleet_core::model::GcVerdict::Yes(_)))
-                .count();
-            format!(
-                "{} worktrees · {} need you · {} failed · {} ready · {} stale",
-                wts.len(),
-                needs,
-                failed,
-                ready,
-                stale
-            )
-        }
+        Tab::Tasks => tasks::header(app),
         Tab::Reviews => {
             let rows = reviews::scoped(app);
             let failed = rows
@@ -1252,11 +1235,10 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
                 ("] m", "machine scope"),
                 ("Space", "pause · resume · keep · …"),
             ],
-            Tab::Worktrees => &[
-                ("Enter", "attach / shell"),
-                ("l/h", "unfold/fold"),
-                ("w x", "close task"),
-                ("w g", "gc"),
+            Tab::Tasks => &[
+                ("Enter", "unfold / attach"),
+                ("Space", "attach · send · stop · close · add agent · …"),
+                ("Space t", "new task"),
             ],
             Tab::Reviews => &[
                 ("Enter", "unfold (local) / review (none)"),
@@ -1466,32 +1448,6 @@ pub fn task_of(app: &App, a: &fleet_core::model::AgentRow) -> Option<String> {
         .find(|t| Some(t.tmux_session.as_str()) == session)
         .or_else(|| tasks().find(|t| a.cwd.starts_with(&t.path)))
         .map(|t| t.slug.clone())
-}
-
-/// A worktree's STATE in the shared vocabulary: `◆ NEEDS YOU`, `✓ READY`, `● WORKING`, …
-pub fn overall_cell(
-    o: Overall,
-    gc: &fleet_core::model::GcVerdict,
-) -> ratatui::widgets::Cell<'static> {
-    let glyph = match o {
-        Overall::NeedsYou => "◆",
-        Overall::Failed => "✕",
-        Overall::Ready | Overall::Merged => "✓",
-        Overall::Working => "●",
-        Overall::Idle => "○",
-        Overall::Dead => "■",
-    };
-    let mut spans = vec![Span::styled(
-        format!("{glyph} {}", o.label()),
-        util::overall_style(o),
-    )];
-    if let fleet_core::model::GcVerdict::Yes(r) = gc {
-        spans.push(Span::styled(
-            format!(" · gc: {r}"),
-            Style::default().fg(Color::Yellow),
-        ));
-    }
-    ratatui::widgets::Cell::from(Line::from(spans))
 }
 
 #[cfg(test)]

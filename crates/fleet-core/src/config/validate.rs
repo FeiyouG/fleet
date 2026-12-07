@@ -227,6 +227,13 @@ pub fn check(cfg: &Config) -> Issues {
             Some(p) => format!(" (project {})", p.name),
         };
         let mut by_key: BTreeMap<String, String> = BTreeMap::new();
+        for (name, _) in cfg.tasks_for(scope) {
+            if RESERVED_PRESETS.contains(&name.as_str()) {
+                i.fatal.push(format!(
+                    "preset name \"{name}\" is reserved{where_} (it is a `fleet task` verb); rename it"
+                ));
+            }
+        }
         for (name, r) in cfg.tasks_for(scope) {
             match r {
                 Err(e) if cfg.agents.is_empty() => {
@@ -304,7 +311,7 @@ pub fn skill_name(path: &Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
-fn on_path(bin: &str) -> bool {
+pub fn on_path(bin: &str) -> bool {
     if bin.contains('/') {
         return Path::new(bin).exists();
     }
@@ -313,12 +320,16 @@ fn on_path(bin: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Preset names that would clash with `fleet task <verb>` while `fleet task <preset>` works.
+pub const RESERVED_PRESETS: &[&str] = &["edit", "rename", "reopen", "gc", "adopt"];
+
 // ───────────────────────── unknown keys ─────────────────────────
 
 const TOP: &[&str] = &[
     "defaults",
     "agents",
     "tasks",
+    "presets",
     "keys",
     "projects",
     "machines",
@@ -340,6 +351,10 @@ const DEFAULTS: &[&str] = &[
     "machine",
     "mode",
     "left_pane",
+    "terminal",
+    "preset",
+    "brief",
+    "brief_review",
     "nvim_pane",
     "notify",
     "refresh_secs",
@@ -394,6 +409,7 @@ const PROJECT: &[&str] = &[
     "defaults",
     "agents",
     "tasks",
+    "presets",
     "keys",
 ];
 

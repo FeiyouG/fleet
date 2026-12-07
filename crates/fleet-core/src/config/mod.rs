@@ -65,11 +65,20 @@ pub struct Defaults {
     /// says otherwise. Shipped: `laptop`.
     #[serde(default = "default_machine")]
     pub machine: String,
+    /// The preset `fleet new "…"` uses when none is named. Shipped: `start`.
+    #[serde(default = "default_preset")]
+    pub preset: String,
     /// `plan` | `build` | `yolo`, or a harness-specific mode (an opencode agent name).
     pub mode: String,
-    /// Command typed into the LEFT (shell) pane of a new task; `None` = bare shell.
-    /// (Legacy `nvim_pane = true|false` still parses: `true` means `"nvim"`.)
-    #[serde(default, deserialize_with = "left_pane_compat", alias = "nvim_pane")]
+    /// Command typed into `term-1` of every new workspace; `None` = bare shell. Config key
+    /// `terminal` (legacy `left_pane`, and `nvim_pane = true|false`: `true` means `"nvim"`).
+    #[serde(
+        default,
+        rename = "terminal",
+        deserialize_with = "left_pane_compat",
+        alias = "left_pane",
+        alias = "nvim_pane"
+    )]
     pub left_pane: Option<String>,
     pub notify: bool,
     pub refresh_secs: u64,
@@ -78,6 +87,18 @@ pub struct Defaults {
     /// {branch} {base} {agent} {review_id} {review_url} {review_title} {source_branch}
     /// {target_branch}`.
     pub system: String,
+    /// The task brief, sent after the system text to every agent of a project task. Extra
+    /// placeholders: `{goal} {context} {workspace} {machine} {local_branch} {coworkers}
+    /// {review}`. A line whose placeholders are all empty is dropped.
+    #[serde(default)]
+    pub brief: String,
+    /// The brief for an agent of a review task.
+    #[serde(default)]
+    pub brief_review: String,
+}
+
+fn default_preset() -> String {
+    "start".into()
 }
 
 /// The fleet server: one background process per machine that runs the snapshot loop and
@@ -119,7 +140,12 @@ pub struct DefaultsPatch {
     pub agent: Option<String>,
     pub machine: Option<String>,
     pub mode: Option<String>,
-    #[serde(deserialize_with = "left_pane_compat", alias = "nvim_pane")]
+    #[serde(
+        rename = "terminal",
+        deserialize_with = "left_pane_compat",
+        alias = "left_pane",
+        alias = "nvim_pane"
+    )]
     pub left_pane: Option<String>,
     pub notify: Option<bool>,
     pub refresh_secs: Option<u64>,
@@ -421,6 +447,45 @@ pub struct ResolvedTask {
 
 // ───────────────────────── deserialize helpers ─────────────────────────
 
+/// Presets are configured as `presets` (shipped) and, until the next release, as the old
+/// `tasks` key: fold both into the `tasks` field the code reads, globally and per project.
+/// Returns one warning when the old key was used.
+fn fold_presets(v: &mut serde_json::Value) -> Vec<String> {
+    let mut old_used = false;
+    let mut fold = |obj: &mut serde_json::Map<String, serde_json::Value>| {
+        let presets = obj.remove("presets");
+        let tasks = obj.remove("tasks");
+        if tasks.is_some() {
+            old_used = true;
+        }
+        let merged = match (presets, tasks) {
+            (Some(p), Some(t)) => Some(merge::deep_merge(p, t)),
+            (p, t) => p.or(t),
+        };
+        if let Some(m) = merged {
+            obj.insert("tasks".into(), m);
+        }
+    };
+    if let Some(root) = v.as_object_mut() {
+        fold(root);
+        if let Some(serde_json::Value::Array(ps)) = root.get_mut("projects") {
+            for p in ps.iter_mut().filter_map(|p| p.as_object_mut()) {
+                fold(p);
+            }
+        }
+        if let Some(serde_json::Value::Object(ps)) = root.get_mut("projects") {
+            for p in ps.values_mut().filter_map(|p| p.as_object_mut()) {
+                fold(p);
+            }
+        }
+    }
+    if old_used {
+        vec!["`tasks` is now called `presets`; rename it in your config (the old key works until the next release)".into()]
+    } else {
+        vec![]
+    }
+}
+
 /// `left_pane = "nvim"` | `left_pane = ""` (bare shell) | legacy `nvim_pane = true|false`.
 fn left_pane_compat<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
     #[derive(Deserialize)]
@@ -559,7 +624,7 @@ impl Config {
         } else {
             None
         };
-        Self::load_layers(user.as_ref().map(|(t, e)| (t, e.as_str())))
+        Self::load_layers_with(user.as_ref().map(|(t, e)| (t, e.as_str())), true)
     }
 
     /// The shipped defaults alone (no user file). What a fresh machine runs with.
@@ -585,8 +650,13 @@ impl Config {
     }
 
     fn load_layers(user: Option<(&lua::Tree, &str)>) -> Result<Self> {
-        let merged = Self::effective_json(user)?;
-        let mut warnings = validate::unknown_keys(&merged);
+        Self::load_layers_with(user, false)
+    }
+
+    fn load_layers_with(user: Option<(&lua::Tree, &str)>, detect: bool) -> Result<Self> {
+        let mut merged = Self::effective_json(user)?;
+        let mut warnings = fold_presets(&mut merged);
+        warnings.extend(validate::unknown_keys(&merged));
         let mut cfg: Config = serde_json::from_value(merged).map_err(|e| {
             anyhow::anyhow!(
                 "{}: {e}",
@@ -595,6 +665,9 @@ impl Config {
             )
         })?;
         cfg.normalise();
+        if detect {
+            warnings.extend(cfg.detect_agent());
+        }
         let issues = cfg.validate();
         if !issues.fatal.is_empty() {
             bail!("{}", issues.fatal.join("\n"));
@@ -602,6 +675,31 @@ impl Config {
         warnings.extend(issues.warnings);
         cfg.warnings = warnings;
         Ok(cfg)
+    }
+
+    /// No default agent set: use the first of opencode, claude, codex found on PATH, defining
+    /// an agent for it when none exists (spec: tasks, "First task with no configuration").
+    fn detect_agent(&mut self) -> Vec<String> {
+        if !self.defaults.agent.is_empty() {
+            return vec![];
+        }
+        let found = crate::agents::KNOWN.iter().find(|h| {
+            let bin = self
+                .agents
+                .get(**h)
+                .and_then(|a| a.bin.clone())
+                .unwrap_or_else(|| h.to_string());
+            validate::on_path(&bin)
+        });
+        let Some(h) = found else { return vec![] };
+        self.agents
+            .entry(h.to_string())
+            .or_insert_with(|| AgentDef {
+                harness: Some(h.to_string()),
+                ..Default::default()
+            });
+        self.defaults.agent = h.to_string();
+        vec![format!("using {h} (set defaults.agent to choose)")]
     }
 
     fn normalise(&mut self) {
@@ -688,6 +786,15 @@ impl Config {
         if let Some(p) = project {
             for (a, v) in &p.keys {
                 k.insert(a.clone(), v.clone());
+            }
+        }
+        // 0.4 renamed these with the Tasks tab; a user's old binding still counts.
+        for (old, new) in [
+            ("tab.worktrees", "tab.tasks"),
+            ("goto.worktree", "goto.task"),
+        ] {
+            if let Some(v) = k.remove(old) {
+                k.insert(new.to_string(), v);
             }
         }
         k
@@ -1064,7 +1171,8 @@ mod tests {
         let c = Config::shipped().unwrap();
         assert_eq!(c.defaults.agent, "");
         assert_eq!(c.defaults.mode, "plan");
-        assert!(c.defaults.system.contains("{slug}"));
+        assert!(c.defaults.system.contains("{agent}"));
+        assert!(c.defaults.brief.contains("{slug}"));
         assert!(c.enabled_agents().is_empty());
         assert!(
             c.warnings.iter().any(|w| w.contains("no agent")),

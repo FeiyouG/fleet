@@ -1,6 +1,7 @@
 // TypeScript copies of the server's lists (crates/fleet-core/src/lists.rs and model.rs).
-// Keys are stable strings: `agent:<machine>:<pid>`, `pane:<machine>:<target>`,
-// `wt:<machine>:<path>`, `<source>!<id>`, `<profile>:<id>`, and the slug for a task.
+// Keys are stable strings: `agent:<id>` for an agent of a task (`agent:<machine>:<pid>` for
+// one fleet did not start), `pane:<machine>:<target>`, `wt:<machine>:<path>`,
+// `<source>!<id>`, `<profile>:<id>`, `task:<id>`, `ws:<id>` and `term:<id>`.
 
 export type Activity =
   | "wait_plan"
@@ -51,6 +52,10 @@ export interface AgentItem {
   pane_target: string | null;
   pending: string[];
   control_url: string | null;
+  /** The agent record this run belongs to (`a_…`); null when fleet did not start it. */
+  agent_id: string | null;
+  /** `task/workspace`, the same in every client. */
+  address: string | null;
 }
 
 export interface PaneItem {
@@ -144,15 +149,95 @@ export interface MachineItem {
   metadata: Record<string, string>;
 }
 
+export type TaskState =
+  | "needs_you"
+  | "failed"
+  | "ready"
+  | "merged"
+  | "working"
+  | "idle"
+  | "parked"
+  | "stopped";
+
+/** A workspace's agent record; `run` is filled in from `/v1/agents` by the store. */
+export interface AgentView {
+  id: string;
+  name: string;
+  address: string;
+  harness: string;
+  profile: string;
+  model: string | null;
+  mode: string | null;
+  conversation_id: string | null;
+  activity: Activity;
+  /** `stopped` (by you) or `crashed (exit 1)`; null while it runs. */
+  stopped: string | null;
+  paused: boolean;
+  untracked: boolean;
+}
+
+/** `GET /v1/tasks`: a task with its review; its workspaces are in `/v1/workspaces`. */
 export interface TaskItem {
   key: string;
-  slug: string;
+  address: string;
+  workspace_keys: string[];
+  agent_keys: string[];
+  review_key: string | null;
+  id: string;
+  name: string;
+  old_names: string[];
+  project: string | null;
+  /** `start` | `review` | `untracked`. */
+  kind: string;
+  branch: string | null;
+  base: string | null;
+  title: string | null;
+  prompt: string | null;
+  context: string | null;
   preset: string | null;
+  machine: string | null;
+  review: ReviewRow | null;
+  state: TaskState;
+  untracked: boolean;
+  created_at: string | null;
+  last_activity: string | null;
+}
+
+/** `GET /v1/workspaces`: one checkout on one machine, its agent and terminals. */
+export interface WorkspaceItem {
+  key: string;
+  task_key: string;
+  worktree_key: string | null;
+  /** The agent's live run in `/v1/agents`. */
+  run_key: string | null;
+  terminal_keys: string[];
+  id: string;
+  task_id: string;
+  name: string;
+  address: string;
   machine: string;
   machine_id: string;
+  machine_name: string;
+  remote: boolean;
   path: string;
-  tmux_session: string;
-  created_at: string | null;
+  local_branch: string | null;
+  worktree: Omit<WorktreeItem, "key" | "overall" | "gc" | "agent_keys" | "pane_keys" | "review_keys" | "review_key" | "merged_reviews" | "last_activity"> | null;
+  agent: AgentView | null;
+  pending: string[];
+  /** The agent's last screen line as its sandbox published it (sandboxes only). */
+  screen_line?: string | null;
+  host: string;
+}
+
+/** `GET /v1/terminals`. */
+export interface TerminalItem {
+  key: string;
+  workspace_key: string;
+  id: string;
+  name: string;
+  address: string;
+  command: string | null;
+  running: boolean;
 }
 
 export interface Lists {
@@ -163,6 +248,8 @@ export interface Lists {
   reviews: ReviewItem[];
   machines: MachineItem[];
   tasks: TaskItem[];
+  workspaces: WorkspaceItem[];
+  terminals: TerminalItem[];
 }
 
 export type ListName = keyof Lists;
@@ -175,6 +262,8 @@ export const LIST_NAMES: ListName[] = [
   "reviews",
   "machines",
   "tasks",
+  "workspaces",
+  "terminals",
 ];
 
 // GET /v1/reviews/{key}
@@ -226,13 +315,15 @@ export interface ViewPrefs {
   collapsed: string[];
 }
 export interface Views {
+  tasks: ViewPrefs;
   agents: ViewPrefs;
   worktrees: ViewPrefs;
   reviews: ViewPrefs;
   machines: ViewPrefs;
   projects: { order: string[]; pinned: string[] };
 }
-export type ViewName = "agents" | "worktrees" | "machines" | "reviews";
+/** The views, Tasks first (spec: task-ui, "Tasks first"). */
+export type ViewName = "tasks" | "agents" | "machines" | "reviews";
 
 // Dialog data from the shell (actions.rs)
 export interface ConfigInfo {
@@ -243,7 +334,18 @@ export interface ConfigInfo {
   machines: string[];
   default_machine: string;
   tasks: { name: string; label: string; on: string }[];
+  default_preset: string;
   warnings: string[];
+}
+
+/** `fleet close <address>`'s plan, kept under `token` until confirmed. */
+export interface AddrClosePreview {
+  token: number;
+  address: string;
+  lines: string[];
+  blockers: string[];
+  blocked: boolean;
+  parks: boolean;
 }
 export interface ClosePreview {
   token: number;

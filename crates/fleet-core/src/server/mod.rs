@@ -412,10 +412,29 @@ pub async fn run(cfg: Config, opts: Opts) -> Result<()> {
             // The first tick, and the first after a reload (a new Engine), wait for the forge:
             // a cold Engine would otherwise serve a snapshot without reviews until next tick.
             let mut cold = true;
+            // Renames agents asked for inside sandboxes, applied once each.
+            let mut renamed: std::collections::HashSet<(String, String)> = Default::default();
             loop {
                 let cold_now = st.reload_config_if_changed() || std::mem::take(&mut cold);
                 let t0 = Instant::now();
                 let f = st.engine().snapshot(cold_now).await;
+                for (ws, old, new) in crate::cmd::rename::requested_renames(&f) {
+                    if !renamed.insert((ws, new.clone())) {
+                        continue;
+                    }
+                    let cfg = st.engine().config.clone();
+                    tokio::spawn(async move {
+                        let quiet = crate::cmd::quiet();
+                        match crate::cmd::rename::rename(&cfg, &old, &new, &quiet).await {
+                            Ok(_) => {
+                                tracing::info!("renamed {old} to {new} (asked in its sandbox)")
+                            }
+                            Err(e) => tracing::warn!(
+                                "rename {old} to {new} (asked in its sandbox): {e:#}"
+                            ),
+                        }
+                    });
+                }
                 let ms = t0.elapsed().as_millis() as u64;
                 st.last_ms.store(ms.max(1), Ordering::Relaxed);
                 if st.opts.verbose {

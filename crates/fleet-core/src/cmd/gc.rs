@@ -91,7 +91,7 @@ pub async fn plan(fleet: &Fleet, cfg: &Config) -> GcPlan {
         for t in tasks {
             if covered(
                 &p,
-                &|x| matches!(x, Step::CloseTask { slug } if *slug == t.slug),
+                &|x| matches!(x, Step::CloseTask { workspace, .. } if *workspace == t.workspace_id),
             ) {
                 continue;
             }
@@ -120,11 +120,13 @@ pub async fn plan(fleet: &Fleet, cfg: &Config) -> GcPlan {
             let wt_gone = wt.map(|w| w.worktree.missing).unwrap_or(true);
             if wt_gone {
                 let mut steps = vec![Step::CloseTask {
-                    slug: t.slug.clone(),
+                    slug: t.address(),
+                    workspace: t.workspace_id.clone(),
+                    task: None,
                 }];
                 steps.extend(links);
                 p.txns.push(Txn::new(
-                    format!("close registry task {} (worktree gone)", t.slug),
+                    format!("close workspace {} (worktree gone)", t.address()),
                     steps,
                 ));
             } else if !alive && !links.is_empty() {

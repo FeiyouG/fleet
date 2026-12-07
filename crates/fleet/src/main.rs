@@ -1,5 +1,6 @@
 mod cli;
 mod tui;
+mod verbs;
 
 fn main() {
     if let Err(e) = cli::run() {
