@@ -49,6 +49,8 @@ pub struct TabState {
     pub selected: usize,
     pub filter: String,
     pub unfolded: HashSet<RowKey>,
+    /// Folded sections a cross-tab jump opened for this session only (not saved).
+    pub revealed: HashSet<String>,
     /// Reviews: preset filter index.
     pub preset: usize,
 }
@@ -388,15 +390,14 @@ pub fn nodes(app: &App) -> Vec<Node> {
     if app.tab == Tab::Machines {
         return tree::flatten(tree, &st.unfolded, &st.filter);
     }
-    // Top-level sections are open unless folded in views.json.
     let collapsed = &app.prefs(app.tab).collapsed;
     let mut unfolded = st.unfolded.clone();
     for t in &tree {
         if let Some(l) = section_label(&t.key) {
-            if collapsed.iter().any(|c| c == l) {
-                unfolded.remove(&t.key);
-            } else {
+            if section_open(l, collapsed, &st.revealed) {
                 unfolded.insert(t.key.clone());
+            } else {
+                unfolded.remove(&t.key);
             }
         }
     }
@@ -424,6 +425,7 @@ pub fn expand(app: &mut App) {
     if n.has_children && !n.unfolded {
         if is_section(tab, n) {
             let l = section_label(&n.key).unwrap_or_default().to_string();
+            app.tabs.state_mut(tab).revealed.remove(&l);
             app.update_prefs(|p| p.collapsed.retain(|c| *c != l));
         } else {
             app.tabs.state_mut(tab).unfolded.insert(n.key.clone());
@@ -442,7 +444,12 @@ pub fn collapse(app: &mut App) {
     if n.has_children && n.unfolded {
         if is_section(tab, n) {
             let l = section_label(&n.key).unwrap_or_default().to_string();
-            app.update_prefs(|p| p.collapsed.push(l));
+            app.tabs.state_mut(tab).revealed.remove(&l);
+            app.update_prefs(|p| {
+                if !p.collapsed.contains(&l) {
+                    p.collapsed.push(l)
+                }
+            });
         } else {
             app.tabs.state_mut(tab).unfolded.remove(&n.key);
         }
@@ -454,6 +461,7 @@ pub fn collapse(app: &mut App) {
 pub fn fold_all(app: &mut App) {
     let tab = app.tab;
     app.tabs.state_mut(tab).unfolded.clear();
+    app.tabs.state_mut(tab).revealed.clear();
     if tab != Tab::Machines {
         let labels: Vec<String> = nodes(app)
             .iter()
@@ -497,6 +505,7 @@ pub fn unfold_all(app: &mut App) {
     let mut all = HashSet::new();
     collect(&tree, &mut all);
     app.tabs.state_mut(tab).unfolded.extend(all);
+    app.tabs.state_mut(tab).revealed.clear();
     if tab != Tab::Machines {
         app.update_prefs(|p| p.collapsed.clear());
     }
@@ -529,9 +538,8 @@ pub fn selected_keys(app: &App) -> Vec<RowKey> {
 /// Select the first node (unfolding ancestors) that relates to any of `keys`.
 pub fn select_by_keys(app: &mut App, keys: &[RowKey]) {
     let tab = app.tab;
-    let before = app.tabs.state(tab).unfolded.clone();
-    unfold_all(app);
-    let ns = nodes(app);
+    // Search everything, open; the saved folds are not touched.
+    let ns = all_open(app);
     let related = |n: &Node| -> bool {
         let mut mine = vec![n.key.clone()];
         if let Some(w) = n.worktree() {
@@ -558,23 +566,65 @@ pub fn select_by_keys(app: &mut App, keys: &[RowKey]) {
         .filter(|(_, n)| related(n))
         .max_by_key(|(i, n)| (n.depth, usize::MAX - i))
         .map(|(i, _)| i);
-    if let Some(i) = best {
-        // Re-fold everything except the ancestors of the match.
-        let mut keep = HashSet::new();
-        let mut j = i;
-        while let Some(p) = tree::parent_index(&ns, j) {
+    // Nothing related here: leave the tab as the user left it.
+    let Some(i) = best else { return };
+    // Open only the match's ancestors: a folded section is shown for this session
+    // (`revealed`), never unfolded in views.json; nested parents fold as before.
+    let mut keep = HashSet::new();
+    let mut revealed = vec![];
+    let mut j = i;
+    while let Some(p) = tree::parent_index(&ns, j) {
+        if is_section(tab, &ns[p]) {
+            revealed.extend(section_label(&ns[p].key).map(String::from));
+        } else {
             keep.insert(ns[p].key.clone());
-            j = p;
         }
-        let st = app.tabs.state_mut(tab);
-        st.unfolded = keep;
-        let ns2 = nodes(app);
-        let st = app.tabs.state_mut(tab);
-        st.selected = ns2.iter().position(|n| n.key == ns[i].key).unwrap_or(0);
-    } else {
-        // Nothing related here: leave the tab as the user left it.
-        app.tabs.state_mut(tab).unfolded = before;
+        j = p;
     }
+    let st = app.tabs.state_mut(tab);
+    st.unfolded = keep;
+    st.revealed.extend(revealed);
+    let ns2 = nodes(app);
+    let st = app.tabs.state_mut(tab);
+    st.selected = ns2.iter().position(|n| n.key == ns[i].key).unwrap_or(0);
+}
+
+/// The current tab with every node open, sections included (what a search walks).
+fn all_open(app: &App) -> Vec<Node> {
+    fn collect(t: &[TreeNode], out: &mut HashSet<RowKey>) {
+        for n in t {
+            if !n.children.is_empty() {
+                out.insert(n.key.clone());
+                collect(&n.children, out);
+            }
+        }
+    }
+    let tree = build(app, app.tab);
+    let mut all = HashSet::new();
+    collect(&tree, &mut all);
+    tree::flatten(tree, &all, &app.tabs.state(app.tab).filter)
+}
+
+fn build(app: &App, tab: Tab) -> Vec<TreeNode> {
+    match tab {
+        Tab::Agents => agents::build(app),
+        Tab::Machines => machines::build(app),
+        Tab::Worktrees => worktrees::build(app),
+        Tab::Reviews => reviews::build(app),
+    }
+}
+
+/// Where the cursor goes after the rows changed: back on `key` if it is still there, else
+/// the old index clamped to the last row.
+pub fn reselect(ns: &[Node], key: Option<&RowKey>, old: usize) -> usize {
+    key.and_then(|k| ns.iter().position(|n| n.key == *k))
+        .unwrap_or_else(|| old.min(ns.len().saturating_sub(1)))
+}
+
+/// A top-level section is open unless folded in views.json; a section a jump revealed
+/// (`TabState.revealed`) stays open for the session.
+fn section_open(label: &str, collapsed: &[String], revealed: &HashSet<String>) -> bool {
+    !collapsed.iter().any(|c| c == label) || revealed.contains(label)
 }
 
 // ───────────────────────── selection helpers used by app.rs ─────────────────────────
@@ -1481,6 +1531,38 @@ mod organise_tests {
         t.iter()
             .map(|n| (label(n), n.children.iter().map(label).collect()))
             .collect()
+    }
+
+    #[test]
+    fn a_revealed_section_shows_without_unfolding_it() {
+        let collapsed = vec!["monid".to_string()];
+        let mut revealed = HashSet::new();
+        assert!(!section_open("monid", &collapsed, &revealed));
+        assert!(section_open("fleet", &collapsed, &revealed));
+        revealed.insert("monid".to_string());
+        assert!(section_open("monid", &collapsed, &revealed));
+    }
+
+    #[test]
+    fn reselect_follows_the_row_or_clamps() {
+        let node = |k: &str| Node {
+            key: RowKey::Project(k.into()),
+            depth: 0,
+            has_children: false,
+            unfolded: false,
+            data: NodeData::Project {
+                name: k.into(),
+                summary: String::new(),
+            },
+        };
+        // a, b, c with the cursor on b; `Space v J` makes it a, c, b.
+        let after = vec![node("a"), node("c"), node("b")];
+        let b = RowKey::Project("b".into());
+        assert_eq!(reselect(&after, Some(&b), 1), 2);
+        // A status filter left two rows and the cursor's row is gone: clamp.
+        let gone = RowKey::Project("z".into());
+        assert_eq!(reselect(&after[..2], Some(&gone), 5), 1);
+        assert_eq!(reselect(&[], None, 3), 0);
     }
 
     #[test]

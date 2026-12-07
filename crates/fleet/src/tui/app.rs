@@ -36,6 +36,8 @@ pub struct App {
     /// Group, sort, status filter and folds per view, plus project order and pins. Shared
     /// with the desktop app through `<data dir>/views.json`.
     pub views: fleet_core::views::Views,
+    /// `views.json`'s mtime when last read: another frontend's write shows here within a tick.
+    views_seen: Option<std::time::SystemTime>,
     pub loading: bool,
     pub quit: bool,
     /// mtime of this process's binary at startup; the header warns when a newer one lands.
@@ -154,6 +156,7 @@ pub async fn run(cfg: Config, project: Option<String>, server_opt: ServerOpt) ->
         status_line: None,
         show_detail: true,
         views: views_loaded,
+        views_seen: fleet_core::views::modified(),
         loading: true,
         quit: false,
         started_exe: util::exe_mtime(),
@@ -190,7 +193,7 @@ pub async fn run(cfg: Config, project: Option<String>, server_opt: ServerOpt) ->
             }
             msg = rx.recv() => {
                 match msg {
-                    Some(Msg::Snapshot(f)) => { app.notifier.observe(&f); app.unfold_new_machines(&f); app.fleet = f; app.loading = false; }
+                    Some(Msg::Snapshot(f)) => { app.notifier.observe(&f); app.unfold_new_machines(&f); app.fleet = f; app.reload_views(); app.loading = false; }
                     Some(Msg::Status(s, err)) => app.set_status(s, err),
                     Some(Msg::ClosePlan(p)) => { app.status_line = None; app.popup = Some(Popup::close(p)); }
                     Some(Msg::GcPlan(p)) => { app.status_line = None; app.popup = Some(Popup::gc(p)); }
@@ -412,17 +415,51 @@ impl App {
     }
 
     /// Change the current tab's settings and save them (shared with the desktop app).
+    /// Change the current tab's settings. Only this change is written (`views::update`
+    /// re-reads the file first), so the desktop app's changes to the same file survive.
     pub fn update_prefs(&mut self, f: impl FnOnce(&mut ViewPrefs)) {
-        if let Some(p) = self.views.view_mut(tabs::view_name(self.tab)) {
-            f(p);
-        }
-        self.save_views();
+        let name = tabs::view_name(self.tab);
+        self.update_views(|v| {
+            if let Some(p) = v.view_mut(name) {
+                f(p);
+            }
+        });
     }
 
-    pub fn save_views(&mut self) {
-        if let Err(e) = fleet_core::views::save(&self.views) {
-            self.set_status(format!("saving views: {e:#}"), true);
+    /// Change the saved views (see [`App::update_prefs`]) and keep the cursor on its row.
+    pub fn update_views(&mut self, f: impl FnOnce(&mut fleet_core::views::Views)) {
+        self.keep_selection(|app| match fleet_core::views::update(f) {
+            Ok(v) => {
+                app.views = v;
+                app.views_seen = fleet_core::views::modified();
+            }
+            Err(e) => app.set_status(format!("views: {e:#}"), true),
+        });
+    }
+
+    /// Pick up another frontend's changes to `views.json` (one `stat` per snapshot).
+    fn reload_views(&mut self) {
+        let m = fleet_core::views::modified();
+        if m == self.views_seen {
+            return;
         }
+        self.views_seen = m;
+        let (v, err) = fleet_core::views::load();
+        match err {
+            // Keep what we had; the file is reported, never overwritten.
+            Some(e) => self.set_status(e, true),
+            None => self.views = v,
+        }
+    }
+
+    /// Run `f`, which may reorder, filter or fold the rows, then put the cursor back on the
+    /// row it was on (by key), or on the last row when that one is gone.
+    pub fn keep_selection(&mut self, f: impl FnOnce(&mut Self)) {
+        let key = tabs::selected(self).map(|n| n.key);
+        f(self);
+        let ns = tabs::nodes(self);
+        let st = self.tabs.state_mut(self.tab);
+        st.selected = tabs::reselect(&ns, key.as_ref(), st.selected);
     }
 
     /// A paste goes to the open popup's text field; outside a popup it means nothing.
@@ -611,8 +648,8 @@ impl App {
             }
             ViewPin => match self.selected_project_name() {
                 Some(p) => {
-                    let on = self.views.projects.toggle_pin(&p);
-                    self.save_views();
+                    let mut on = false;
+                    self.update_views(|v| on = v.projects.toggle_pin(&p));
                     let what = if on { "pinned" } else { "unpinned" };
                     self.set_status(format!("{what} {p}"), false);
                 }
@@ -623,8 +660,7 @@ impl App {
                     let names: Vec<String> =
                         self.cfg.projects.iter().map(|p| p.name.clone()).collect();
                     let d = if matches!(a, ViewProjectUp) { -1 } else { 1 };
-                    self.views.projects.shift(&names, &p, d);
-                    self.save_views();
+                    self.update_views(|v| v.projects.shift(&names, &p, d));
                 }
                 None => self.set_status("no project on this row".into(), true),
             },
