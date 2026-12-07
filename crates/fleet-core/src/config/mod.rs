@@ -788,6 +788,15 @@ impl Config {
                 k.insert(a.clone(), v.clone());
             }
         }
+        // 0.4 renamed these with the Tasks tab; a user's old binding still counts.
+        for (old, new) in [
+            ("tab.worktrees", "tab.tasks"),
+            ("goto.worktree", "goto.task"),
+        ] {
+            if let Some(v) = k.remove(old) {
+                k.insert(new.to_string(), v);
+            }
+        }
         k
     }
 

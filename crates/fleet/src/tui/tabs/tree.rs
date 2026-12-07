@@ -2,8 +2,8 @@
 //! node, and the selected node is what `Enter`, `o`, the detail panel, etc. act on.
 
 use fleet_core::model::{
-    Activity, AgentRow, MachineView, PaneRow, PaneView, ReviewRow, ReviewView, WorktreeRow,
-    WorktreeView,
+    Activity, AgentRow, MachineView, PaneRow, PaneView, ReviewRow, ReviewView, TaskView,
+    WorkspaceView, WorktreeRow, WorktreeView,
 };
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -21,6 +21,9 @@ pub enum RowKey {
     Review(String, u64),
     Provider(String),
     Machine(String),
+    /// A task (its record id) and a workspace (its id).
+    Task(String),
+    Workspace(String),
 }
 
 #[derive(Debug, Clone)]
@@ -56,6 +59,14 @@ pub enum NodeData {
         summary: String,
     },
     Machine(MachineView),
+    Task(Box<TaskView>),
+    Workspace {
+        /// The task's name.
+        task: String,
+        untracked: bool,
+        review: Option<ReviewRow>,
+        view: WorkspaceView,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -173,6 +184,37 @@ pub fn hay(d: &NodeData) -> String {
                 .unwrap_or_default()
         ),
         NodeData::Provider { name, summary } => format!("{name} {summary}"),
+        NodeData::Task(t) => format!(
+            "{} {} {} {} {} {} {}",
+            t.name,
+            t.old_names.join(" "),
+            t.title.clone().unwrap_or_default(),
+            t.branch.clone().unwrap_or_default(),
+            t.state.label(),
+            t.review
+                .as_ref()
+                .map(|r| r.display_id.clone())
+                .unwrap_or_default(),
+            t.workspaces
+                .iter()
+                .map(|w| format!("{} {}", w.address, w.machine_name))
+                .collect::<Vec<_>>()
+                .join(" ")
+        ),
+        NodeData::Workspace { view, .. } => format!(
+            "{} {} {} {}",
+            view.address,
+            view.machine_name,
+            view.agent
+                .as_ref()
+                .map(|a| format!("{} {}", a.harness, a.state_label()))
+                .unwrap_or_default(),
+            view.terminals
+                .iter()
+                .map(|t| t.name.clone())
+                .collect::<Vec<_>>()
+                .join(" ")
+        ),
         NodeData::Machine(m) => format!(
             "{} {} {} {}",
             m.row.name,
@@ -262,7 +304,27 @@ impl Node {
             NodeData::Session { name, .. } => Some(name.clone()),
             NodeData::Pane(p) => Some(p.pane.target()),
             NodeData::Review(v) => v.agents.first().and_then(|a| a.pane_target.clone()),
+            NodeData::Task(_) | NodeData::Workspace { .. } => self
+                .agents()
+                .into_iter()
+                .find_map(|a| a.pane_target.clone()),
             NodeData::Project { .. } | NodeData::Provider { .. } | NodeData::Machine(_) => None,
+        }
+    }
+
+    /// The address a task verb takes for this row: a task, a workspace, or an agent's
+    /// workspace. `None` for untracked rows and anything that is not part of a task.
+    pub fn address(&self) -> Option<String> {
+        match &self.data {
+            NodeData::Task(t) if !t.untracked => Some(t.name.clone()),
+            NodeData::Workspace {
+                view, untracked, ..
+            } if !untracked && !view.address.is_empty() => Some(view.address.clone()),
+            NodeData::Agent { agent, .. } => agent
+                .address
+                .clone()
+                .filter(|a| !a.contains("(untracked)") && agent.agent_id.is_some()),
+            _ => None,
         }
     }
 
@@ -274,6 +336,12 @@ impl Node {
             NodeData::Session { machine, .. } => machine.clone(),
             NodeData::Pane(p) => p.pane.machine.clone(),
             NodeData::Machine(m) if m.row.provider != "local" => Some(m.row.name.clone()),
+            NodeData::Workspace { view, .. } if view.remote => Some(view.machine_name.clone()),
+            NodeData::Task(t) => t
+                .workspaces
+                .iter()
+                .find(|w| w.remote)
+                .map(|w| w.machine_name.clone()),
             _ => None,
         }
     }
@@ -291,6 +359,18 @@ impl Node {
             }
             NodeData::Pane(p) => p.agent.iter().collect(),
             NodeData::Review(v) => v.agents.iter().collect(),
+            NodeData::Task(t) => {
+                let mut v: Vec<&AgentRow> = t.agents().filter_map(|a| a.run.as_ref()).collect();
+                // Most urgent first: a waiting agent before a working one before an idle one.
+                v.sort_by_key(|a| (!a.activity.is_waiting(), a.activity != Activity::Working));
+                v
+            }
+            NodeData::Workspace { view, .. } => view
+                .agent
+                .as_ref()
+                .and_then(|a| a.run.as_ref())
+                .into_iter()
+                .collect(),
             NodeData::Project { .. } | NodeData::Provider { .. } | NodeData::Machine(_) => vec![],
         }
     }
@@ -300,6 +380,8 @@ impl Node {
             NodeData::Agent { review, .. } => review.as_ref(),
             NodeData::Worktree(v) => v.review.as_ref(),
             NodeData::Review(v) => Some(&v.review),
+            NodeData::Task(t) => t.review.as_ref(),
+            NodeData::Workspace { review, .. } => review.as_ref(),
             _ => None,
         }
     }
@@ -311,6 +393,8 @@ impl Node {
             NodeData::Session { worktree, .. } => worktree.as_ref(),
             NodeData::Pane(p) => p.worktree.as_ref(),
             NodeData::Review(v) => v.worktrees.first(),
+            NodeData::Task(t) => t.workspaces.first().and_then(|w| w.worktree.as_ref()),
+            NodeData::Workspace { view, .. } => view.worktree.as_ref(),
             NodeData::Project { .. } | NodeData::Provider { .. } | NodeData::Machine(_) => None,
         }
     }
@@ -335,6 +419,8 @@ impl Node {
                 .unwrap_or_else(|| v.review.display_id.clone()),
             NodeData::Provider { name, .. } => name.clone(),
             NodeData::Machine(m) => m.row.name.clone(),
+            NodeData::Task(t) => t.name.clone(),
+            NodeData::Workspace { task, view, .. } => format!("{task}/{}", view.name),
         }
     }
 }

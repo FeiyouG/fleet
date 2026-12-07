@@ -48,6 +48,22 @@ pub enum PopupCmd {
     /// Close a task; `plan.force` says whether blockers were overridden.
     Close(Box<ClosePlan>),
     ApplyGc(GcPlan),
+    // ── task verbs, by address (spec: task-ui, "Create and steer from the UI") ──
+    StopAddr(String),
+    RestartAddr(String),
+    AddAgent(String),
+    SetModel {
+        address: String,
+        model: String,
+    },
+    SetContext {
+        task: String,
+        context: String,
+    },
+    /// `fleet close <address>` with the plan the user saw.
+    CloseAddr(Box<fleet_core::cmd::close_addr::AddrPlan>),
+    /// The same close again with `--force` (re-planned, then applied).
+    CloseAddrForce(String),
 }
 
 pub enum Popup {
@@ -66,6 +82,8 @@ pub enum Popup {
     Start(StartForm),
     /// Everything `w x` would remove, its blockers, and (once `F` is pressed) force.
     Close(Box<ClosePlan>),
+    /// `fleet close <address>`: its plan; `y` applies it, `F` forces a blocked one.
+    CloseAddr(Box<fleet_core::cmd::close_addr::AddrPlan>),
     Message(MessageForm),
     Gc {
         plan: GcPlan,
@@ -84,6 +102,10 @@ pub enum InputKind {
     Command,
     Rename(String),
     TmuxRename(String),
+    /// A new model for the agent at this address.
+    Model(String),
+    /// A task's context.
+    Context(String),
 }
 
 pub struct StartForm {
@@ -468,6 +490,17 @@ pub fn handle(p: Popup, ev: &KeyEvent, app: &mut App) -> Outcome {
                                 Outcome::Submit(PopupCmd::TmuxRename { old, new: v })
                             }
                         }
+                        InputKind::Model(address) => {
+                            if v.is_empty() {
+                                Outcome::Close
+                            } else {
+                                Outcome::Submit(PopupCmd::SetModel { address, model: v })
+                            }
+                        }
+                        InputKind::Context(task) => Outcome::Submit(PopupCmd::SetContext {
+                            task,
+                            context: value,
+                        }),
                     }
                 }
                 KeyCode::Backspace => {
@@ -502,6 +535,16 @@ pub fn handle(p: Popup, ev: &KeyEvent, app: &mut App) -> Outcome {
                 Outcome::Close
             }
             _ => Outcome::Keep(Popup::Confirm { text, cmd }),
+        },
+        Popup::CloseAddr(plan) => match ev.code {
+            KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('q') => Outcome::Close,
+            KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter if !plan.blocked() => {
+                Outcome::Submit(PopupCmd::CloseAddr(plan))
+            }
+            KeyCode::Char('F') if plan.blocked() => {
+                Outcome::Submit(PopupCmd::CloseAddrForce(plan.address.clone()))
+            }
+            _ => Outcome::Keep(Popup::CloseAddr(plan)),
         },
         Popup::Close(plan) => {
             let (out, err) = close_keys(plan, ev.code);
@@ -1047,8 +1090,45 @@ pub fn draw(f: &mut Frame, area: Rect, p: &Popup, app: &App) {
                 rect,
             );
         }
+        Popup::CloseAddr(plan) => {
+            let mut lines: Vec<Line> = plan
+                .lines()
+                .into_iter()
+                .map(|l| {
+                    if l.trim_start().starts_with('✗') || l.starts_with("refused") {
+                        Line::from(Span::styled(l, Style::default().fg(Color::Red)))
+                    } else {
+                        Line::from(l)
+                    }
+                })
+                .collect();
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(
+                if plan.blocked() {
+                    "F = close anyway (the red items are lost) · Esc = cancel"
+                } else {
+                    "y / Enter = close · Esc = cancel"
+                },
+                dim(),
+            )));
+            let h = (lines.len() as u16 + 2).min(area.height.saturating_sub(2));
+            let rect = centered(area, 90, h);
+            f.render_widget(Clear, rect);
+            f.render_widget(
+                Paragraph::new(lines)
+                    .wrap(Wrap { trim: false })
+                    .block(frame_block("close")),
+                rect,
+            );
+        }
         Popup::Confirm { text, .. } => {
-            let rect = centered(area, 70, 5);
+            // Tall enough for the wrapped text, the blank line and the hint, plus borders.
+            let inner = 68usize;
+            let rows: usize = text
+                .lines()
+                .map(|l| l.chars().count().div_ceil(inner).max(1))
+                .sum();
+            let rect = centered(area, 70, rows as u16 + 4);
             f.render_widget(Clear, rect);
             f.render_widget(
                 Paragraph::new(vec![

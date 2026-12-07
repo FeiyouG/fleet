@@ -188,6 +188,9 @@ impl Projects {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Views {
+    /// The Tasks view (0.4). Starts as a copy of `worktrees`, the view it replaces.
+    #[serde(deserialize_with = "lenient")]
+    pub tasks: ViewPrefs,
     #[serde(deserialize_with = "lenient")]
     pub agents: ViewPrefs,
     #[serde(deserialize_with = "lenient")]
@@ -203,6 +206,7 @@ pub struct Views {
 impl Views {
     pub fn view(&self, name: &str) -> Option<&ViewPrefs> {
         match name {
+            "tasks" => Some(&self.tasks),
             "agents" => Some(&self.agents),
             "worktrees" => Some(&self.worktrees),
             "reviews" => Some(&self.reviews),
@@ -212,6 +216,7 @@ impl Views {
     }
     pub fn view_mut(&mut self, name: &str) -> Option<&mut ViewPrefs> {
         match name {
+            "tasks" => Some(&mut self.tasks),
             "agents" => Some(&mut self.agents),
             "worktrees" => Some(&mut self.worktrees),
             "reviews" => Some(&mut self.reviews),
@@ -232,8 +237,17 @@ pub fn load() -> (Views, Option<String>) {
 
 pub fn load_from(p: &std::path::Path) -> (Views, Option<String>) {
     match std::fs::read(p) {
-        Ok(b) => match serde_json::from_slice(&b) {
-            Ok(v) => (v, None),
+        Ok(b) => match serde_json::from_slice::<Views>(&b) {
+            Ok(mut v) => {
+                // Before 0.4 the Tasks view was the Worktrees view: keep its settings.
+                let has_tasks = serde_json::from_slice::<serde_json::Value>(&b)
+                    .ok()
+                    .is_some_and(|j| j.get("tasks").is_some());
+                if !has_tasks {
+                    v.tasks = v.worktrees.clone();
+                }
+                (v, None)
+            }
             Err(e) => (
                 Views::default(),
                 Some(format!("{} is not valid, using defaults: {e}", p.display())),
@@ -314,6 +328,22 @@ mod tests {
         let more = vec!["a".into(), "b".into(), "c".into(), "d".into()];
         assert_eq!(p.arrange(&more), vec!["c", "b", "a", "d"]);
         assert!(!p.toggle_pin("c"));
+    }
+
+    #[test]
+    fn tasks_view_starts_from_the_worktrees_view() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("views.json");
+        std::fs::write(&f, r#"{"worktrees":{"group":"status"}}"#).unwrap();
+        let (v, err) = load_from(&f);
+        assert!(err.is_none());
+        assert_eq!(v.tasks.group, Group::Status);
+        std::fs::write(
+            &f,
+            r#"{"worktrees":{"group":"status"},"tasks":{"group":"none"}}"#,
+        )
+        .unwrap();
+        assert_eq!(load_from(&f).0.tasks.group, Group::None);
     }
 
     #[test]

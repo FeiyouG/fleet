@@ -143,9 +143,19 @@ start() {
   # The agent must be the stub, never a real agent from your PATH.
   local pid; pid=$(agent_pid "$1")
   [ -n "$pid" ] || die "no agent for $1"
-  local exe; exe=$(lsof -a -p "$pid" -d txt -Fn 2>/dev/null | sed -n 's/^n//p' | head -1)
-  [ "$exe" = "$T/bin/opencode" ] || die "agent of $1 runs $exe, not the stub"
+  assert_stub "$pid"
 }
+# Every agent fleet starts must be the stub, never a real agent from your PATH.
+assert_stub() {
+  local exe; exe=$(lsof -a -p "$1" -d txt -Fn 2>/dev/null | sed -n 's/^n//p' | head -1)
+  [ "$exe" = "$T/bin/opencode" ] || die "agent pid $1 runs $exe, not the stub"
+}
+# The agent of a workspace host session: the process in its `agent` window.
+ws_agent() {
+  local sh; sh=$(t display -p -t "=$1:=agent" '#{pane_pid}' 2>/dev/null) || return 0
+  { ps -o command= -p "$sh" | grep -q opencode && echo "$sh"; pgrep -P "$sh" opencode; } | head -1 || true
+}
+stub_in() { sleep 1; local pid; pid=$(ws_agent "$1"); [ -n "$pid" ] || die "no agent in $1"; assert_stub "$pid"; }
 gone_all() { ! has_wt "$1" && ! has_branch "$2" && ! has_session "$(host "$1")" && ! task_open "$1"; }
 # A pending permission prompt in the agent's state file: activity WAIT:perm (busy).
 busy() { mkdir -p "$FLEET_DATA_DIR/agents"; printf '{"pid":%s,"agent":"opencode","sessions":{"s":{"pending":[{"id":"p","title":"bash","type":"bash"}]}}}' "$1" >"$FLEET_DATA_DIR/agents/$1.json"; }
@@ -390,8 +400,10 @@ check "  worktree, branch, task gone" gone_all t11 feat/t11
 echo "12. two agents on one task: + branch, plain push/pull, guard rails, stop keeps a terminal"
 f new "e2e m1" --name m1 --project demo --no-attach || die "new m1"
 check "prints the address" out_has "m1/opencode"
+stub_in "m1+opencode"
 f agent add m1 --name tester --no-attach || die "agent add"
 check "second workspace m1/tester" out_has "m1/tester"
+stub_in "m1+tester"
 check "  in its own folder" test -d "$WT/m1+tester"
 check "  on a + branch" has_branch "feat/m1+tester"
 check "  with its own host session" has_session "m1+tester"
@@ -417,12 +429,6 @@ f pull m1/opencode || die "fleet pull"
 check "fleet pull takes the forge commits" bash -c "git -C '$WT/m1' log --format=%s | grep -x c-tester >/dev/null"
 f term add m1/tester --name dev --cmd "sleep 1000" || die "term add"
 check "term add prints its address" out_has "m1/tester/dev"
-# The agent of a workspace: the process in its `agent` window (or that shell's child).
-ws_agent() {
-  local sh; sh=$(t display -p -t "=$1:=agent" '#{pane_pid}' 2>/dev/null) || return 0
-  pgrep -P "$sh" -f opencode | head -1 || true
-  ps -o command= -p "$sh" | grep -q opencode && echo "$sh" || true
-}
 tester_pid=$(ws_agent "m1+tester" | head -1)
 [ -n "$tester_pid" ] || die "no agent for m1/tester"
 f stop m1/tester || die "stop m1/tester"
@@ -468,6 +474,7 @@ check "  task branch kept on the forge" forge_has_m1
 echo "14. unpushed work held by two workspaces blocks closing the task, naming it"
 f new "e2e m2" --name m2 --project demo --no-attach || die "new m2"
 f agent add m2 --name second --no-attach || die "agent add m2"
+stub_in "m2+opencode"; stub_in "m2+second"
 f stop m2 || die "stop m2"
 git -C "$WT/m2" commit -q --allow-empty -m "c-shared"
 git -C "$WT/m2+second" merge -q --ff-only feat/m2
