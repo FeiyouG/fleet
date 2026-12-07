@@ -1067,7 +1067,7 @@ impl App {
                     if let Ok(reg) = fleet_core::registry::Registry::open() {
                         for t in reg.open_tasks().unwrap_or_default() {
                             if t.machine_id == r.id {
-                                reg.close(&t.slug).ok();
+                                reg.close(&t.workspace_id).ok();
                             }
                         }
                     }

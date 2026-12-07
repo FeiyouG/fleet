@@ -1088,7 +1088,11 @@ pub async fn add_terminal(
             match existing {
                 Some(w) => w,
                 None => {
+                    // A new workspace comes with its `term-1`: that is the terminal asked for.
                     let c = open_workspace(engine, &t.name, Some(want), None, log).await?;
+                    if command.is_none() && name.is_none() {
+                        return Ok(format!("{}/term-1", c.address));
+                    }
                     let reg = Registry::open()?;
                     reg.workspaces(&t.id, true)?
                         .into_iter()
@@ -1680,6 +1684,130 @@ pub async fn diff(engine: &Engine, addr: &Address) -> Result<String> {
         .await
 }
 
+/// One changed file of a workspace (the shape the review screens already render).
+#[derive(Debug, Clone, serde::Serialize, PartialEq, Eq)]
+pub struct FileDiff {
+    pub path: String,
+    pub old_path: Option<String>,
+    /// `added` | `deleted` | `renamed` | `modified`.
+    pub status: String,
+    pub added: u32,
+    pub removed: u32,
+    pub diff: String,
+    pub truncated: bool,
+}
+
+/// Bytes of patch kept per file.
+const DIFF_CAP: usize = 200_000;
+
+/// Split `git diff` output into files (pure, for tests).
+pub fn split_patch(patch: &str) -> Vec<FileDiff> {
+    let mut out: Vec<FileDiff> = vec![];
+    for chunk in patch.split("\ndiff --git ").enumerate().map(|(i, c)| {
+        if i == 0 {
+            c.strip_prefix("diff --git ").unwrap_or(c).to_string()
+        } else {
+            c.to_string()
+        }
+    }) {
+        if chunk.trim().is_empty() {
+            continue;
+        }
+        let head = chunk.lines().next().unwrap_or_default();
+        // `a/x b/y`
+        let (a, b) = match head.split_once(" b/") {
+            Some((a, b)) => (a.trim_start_matches("a/").to_string(), b.to_string()),
+            None => (head.to_string(), head.to_string()),
+        };
+        let mut f = FileDiff {
+            path: b.clone(),
+            old_path: (a != b).then_some(a),
+            status: "modified".into(),
+            added: 0,
+            removed: 0,
+            diff: String::new(),
+            truncated: false,
+        };
+        let mut body = vec![];
+        let mut in_hunks = false;
+        for l in chunk.lines().skip(1) {
+            if l.starts_with("new file mode") {
+                f.status = "added".into();
+            } else if l.starts_with("deleted file mode") {
+                f.status = "deleted".into();
+            } else if l.starts_with("rename from") {
+                f.status = "renamed".into();
+            }
+            if l.starts_with("@@") {
+                in_hunks = true;
+            }
+            if !in_hunks {
+                continue;
+            }
+            if l.starts_with('+') {
+                f.added += 1;
+            } else if l.starts_with('-') {
+                f.removed += 1;
+            }
+            body.push(l);
+        }
+        let mut d = body.join("\n");
+        if d.len() > DIFF_CAP {
+            let mut cut = DIFF_CAP;
+            while !d.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            d.truncate(cut);
+            f.truncated = true;
+        }
+        f.diff = d;
+        out.push(f);
+    }
+    out
+}
+
+/// What a workspace changed against its task's base: commits and uncommitted edits, per
+/// file, against the merge base with `origin/<base>`.
+pub async fn changes(engine: &Engine, addr: &Address) -> Result<Vec<FileDiff>> {
+    let (task, ws, place) = one_workspace(engine, addr).await?;
+    let base = task.base.clone().unwrap_or_else(|| "main".into());
+    place
+        .git(&ws.path, &["fetch", "--quiet", "origin", &base])
+        .await
+        .ok();
+    let base_ref = format!("origin/{base}");
+    let mb = place
+        .git(&ws.path, &["merge-base", &base_ref, "HEAD"])
+        .await
+        .map(|s| s.trim().to_string())
+        .unwrap_or(base_ref);
+    let patch = place
+        .git(&ws.path, &["diff", "--find-renames", "--no-color", &mb])
+        .await?;
+    Ok(split_patch(&patch))
+}
+
+/// The last non-empty line on an agent's screen (the Overview's "what is going on").
+pub async fn screen_line(engine: &Engine, addr: &Address) -> Result<String> {
+    let (task, ws, place) = one_workspace(engine, addr).await?;
+    let _ = task;
+    let text = Tmux { on: &place.on() }
+        .capture(&host_ref(&ws), AGENT, 40)
+        .await?;
+    Ok(text
+        .lines()
+        .map(str::trim_end)
+        .rfind(|l| !l.trim().is_empty())
+        .unwrap_or_default()
+        .to_string())
+}
+
+/// The workspace's folder on its machine, and whether that machine is this computer.
+pub async fn workspace_path(engine: &Engine, addr: &Address) -> Result<(PathBuf, bool, String)> {
+    let (_, ws, place) = one_workspace(engine, addr).await?;
+    Ok((ws.path.clone(), place.is_local(), place.name.clone()))
+}
+
 async fn one_workspace(engine: &Engine, addr: &Address) -> Result<(TaskRec, WorkspaceRec, Place)> {
     let cfg = &engine.config;
     let reg = Registry::open()?;
@@ -1846,6 +1974,21 @@ pub async fn adopt(engine: &Engine, path: &Path, name: Option<&str>) -> Result<S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn patches_split_per_file() {
+        let p = "diff --git a/x.rs b/x.rs\nindex 1..2 100644\n--- a/x.rs\n+++ b/x.rs\n@@ -1,2 +1,2 @@\n-old\n+new\n ctx\ndiff --git a/n.md b/n.md\nnew file mode 100644\n--- /dev/null\n+++ b/n.md\n@@ -0,0 +1 @@\n+hi\ndiff --git a/o.rs b/p.rs\nsimilarity index 90%\nrename from o.rs\nrename to p.rs\n";
+        let f = split_patch(p);
+        assert_eq!(f.len(), 3);
+        assert_eq!(
+            (f[0].path.as_str(), f[0].added, f[0].removed),
+            ("x.rs", 1, 1)
+        );
+        assert_eq!(f[0].diff, "@@ -1,2 +1,2 @@\n-old\n+new\n ctx");
+        assert_eq!((f[1].status.as_str(), f[1].added), ("added", 1));
+        assert_eq!(f[2].status, "renamed");
+        assert_eq!(f[2].old_path.as_deref(), Some("o.rs"));
+    }
 
     #[test]
     fn hook_is_posix_sh() {

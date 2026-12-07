@@ -3,7 +3,10 @@
 //! in-process snapshot, never on what the server last served, and asks the server to tick
 //! afterwards so the window shows the result at once.
 
-use fleet_core::cmd::{self, close, gc, machine, remote_task, rename, review, send, start};
+use fleet_core::address::Address;
+use fleet_core::cmd::{
+    self, close, close_addr, gc, machine, remote_task, rename, review, send, start, task,
+};
 use fleet_core::config::Config;
 use fleet_core::model::Fleet;
 use fleet_core::{tmux, Engine};
@@ -59,6 +62,8 @@ pub struct ConfigInfo {
     pub machines: Vec<String>,
     pub default_machine: String,
     pub tasks: Vec<TaskInfo>,
+    /// `defaults.preset`.
+    pub default_preset: String,
     pub warnings: Vec<String>,
 }
 
@@ -75,7 +80,8 @@ pub async fn config_info() -> Res<ConfigInfo> {
             on: t.on.clone().unwrap_or_else(|| "project".into()),
         })
         .collect();
-    tasks.sort_by(|a, b| (a.name != "start", &a.name).cmp(&(b.name != "start", &b.name)));
+    let first = cfg.defaults.preset.clone();
+    tasks.sort_by(|a, b| (a.name != first, &a.name).cmp(&(b.name != first, &b.name)));
     Ok(ConfigInfo {
         projects: cfg
             .projects
@@ -92,6 +98,7 @@ pub async fn config_info() -> Res<ConfigInfo> {
         machines: cfg.machines.keys().cloned().collect(),
         default_machine: cfg.defaults.machine.clone(),
         tasks,
+        default_preset: cfg.defaults.preset.clone(),
         warnings: cfg.warnings.clone(),
     })
 }
@@ -261,6 +268,7 @@ pub struct Previews {
     next: AtomicU64,
     close: Mutex<HashMap<u64, Pending>>,
     gc: Mutex<HashMap<u64, gc::GcPlan>>,
+    addr: Mutex<HashMap<u64, close_addr::AddrPlan>>,
 }
 
 enum Pending {
@@ -299,6 +307,20 @@ impl Previews {
         m.retain(|k, _| *k + 16 > t);
         m.insert(t, p);
         t
+    }
+    fn put_addr(&self, p: close_addr::AddrPlan) -> u64 {
+        let t = self.token();
+        let mut m = self.addr.lock().expect("previews");
+        m.retain(|k, _| *k + 16 > t);
+        m.insert(t, p);
+        t
+    }
+    fn take_addr(&self, t: u64) -> Res<close_addr::AddrPlan> {
+        self.addr
+            .lock()
+            .expect("previews")
+            .remove(&t)
+            .ok_or_else(|| EXPIRED.to_string())
     }
     fn take_gc(&self, t: u64) -> Res<gc::GcPlan> {
         self.gc
@@ -503,7 +525,7 @@ pub async fn machine_action(name: String, verb: String) -> Res<String> {
             if let Ok(reg) = fleet_core::registry::Registry::open() {
                 for t in reg.open_tasks().unwrap_or_default() {
                     if t.machine_id == r.id {
-                        reg.close(&t.slug).ok();
+                        reg.close(&t.workspace_id).ok();
                     }
                 }
             }
@@ -543,6 +565,313 @@ pub fn views_set_prefs(
 #[tauri::command]
 pub fn views_set_projects(projects: fleet_core::views::Projects) -> Res<fleet_core::views::Views> {
     fleet_core::views::update(|v| v.projects = projects).map_err(err)
+}
+
+// ───────────────────────── tasks by address (spec: task-ui) ─────────────────────────
+
+fn engine() -> Res<Engine> {
+    Ok(Engine::new(config()?).merged_lookups(false))
+}
+
+fn addr(a: &str) -> Res<Address> {
+    Address::parse(a).map_err(err)
+}
+
+#[derive(Deserialize)]
+pub struct NewTaskReq {
+    pub project: String,
+    pub prompt: String,
+    pub preset: Option<String>,
+    pub name: Option<String>,
+    pub agent: Option<String>,
+    pub mode: Option<String>,
+    pub model: Option<String>,
+    pub machine: Option<String>,
+    pub context: Option<String>,
+    /// A review preset's MR/PR id or URL.
+    pub review: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct CreatedInfo {
+    pub task: String,
+    pub address: String,
+    pub machine: String,
+    pub rereviewed: bool,
+}
+
+fn some(s: Option<String>) -> Option<String> {
+    s.filter(|v| !v.trim().is_empty())
+}
+
+/// `fleet new`: a task, its first workspace, `term-1` and its agent.
+#[tauri::command]
+pub async fn new_task(req: NewTaskReq) -> Res<CreatedInfo> {
+    let c = task::new_task(
+        &engine()?,
+        task::NewOpts {
+            name: some(req.name),
+            prompt: req.prompt,
+            project: req.project,
+            preset: some(req.preset),
+            choice: task::AgentChoice {
+                agent: some(req.agent),
+                mode: some(req.mode),
+                model: some(req.model),
+                skills: None,
+                machine: some(req.machine),
+            },
+            base: None,
+            context: some(req.context),
+            review: some(req.review),
+            attach: false,
+        },
+        &cmd::quiet(),
+    )
+    .await
+    .map_err(err)?;
+    Ok(CreatedInfo {
+        task: c.task,
+        address: c.address,
+        machine: c.machine,
+        rereviewed: c.rereviewed.is_some(),
+    })
+}
+
+#[derive(Deserialize)]
+pub struct AgentAddReq {
+    pub task: String,
+    pub agent: Option<String>,
+    pub mode: Option<String>,
+    pub model: Option<String>,
+    pub machine: Option<String>,
+    pub name: Option<String>,
+    pub prompt: Option<String>,
+}
+
+/// `fleet agent add`: an agent in a new workspace of the task.
+#[tauri::command]
+pub async fn agent_add(req: AgentAddReq) -> Res<String> {
+    let c = task::add_agent(
+        &engine()?,
+        task::AddAgentOpts {
+            task: req.task,
+            choice: task::AgentChoice {
+                agent: some(req.agent),
+                mode: some(req.mode),
+                model: some(req.model),
+                skills: None,
+                machine: some(req.machine),
+            },
+            prompt: some(req.prompt),
+            name: some(req.name),
+            attach: false,
+        },
+        &cmd::quiet(),
+    )
+    .await
+    .map_err(err)?;
+    Ok(c.address)
+}
+
+/// `fleet term add`: a terminal in a workspace (or your own workspace with `mine`).
+#[tauri::command]
+pub async fn term_add(
+    address: String,
+    mine: bool,
+    machine: Option<String>,
+    name: Option<String>,
+    command: Option<String>,
+) -> Res<String> {
+    task::add_terminal(
+        &engine()?,
+        &addr(&address)?,
+        mine,
+        some(machine).as_deref(),
+        some(name).as_deref(),
+        some(command).as_deref(),
+        &cmd::quiet(),
+    )
+    .await
+    .map_err(err)
+}
+
+#[tauri::command]
+pub async fn task_stop(address: String) -> Res<()> {
+    task::stop(&engine()?, &addr(&address)?, &cmd::quiet())
+        .await
+        .map_err(err)
+}
+
+#[tauri::command]
+pub async fn task_restart(address: String, mode: Option<String>) -> Res<()> {
+    task::restart(
+        &engine()?,
+        &addr(&address)?,
+        some(mode).as_deref(),
+        None,
+        true,
+        &cmd::quiet(),
+    )
+    .await
+    .map_err(err)
+}
+
+/// Change an agent's model: it resumes its conversation on the new one.
+#[tauri::command]
+pub async fn task_model(address: String, model: String) -> Res<()> {
+    task::set_model(&engine()?, &addr(&address)?, &model, true, &cmd::quiet())
+        .await
+        .map_err(err)
+}
+
+#[tauri::command]
+pub async fn task_models(address: String) -> Res<Vec<String>> {
+    task::models(&engine()?, &addr(&address)?)
+        .await
+        .map_err(err)
+}
+
+#[tauri::command]
+pub async fn task_send(
+    address: String,
+    text: String,
+    mode: Option<String>,
+    model: Option<String>,
+) -> Res<()> {
+    let msg = fleet_core::agents::SendMsg {
+        text,
+        model: some(model),
+        mode: some(mode),
+    };
+    task::send(&engine()?, &addr(&address)?, &msg, &cmd::quiet())
+        .await
+        .map_err(err)
+}
+
+#[tauri::command]
+pub fn task_edit(task_name: String, title: Option<String>, context: Option<String>) -> Res<()> {
+    task::edit(&task_name, title.as_deref(), context.as_deref()).map_err(err)
+}
+
+#[tauri::command]
+pub async fn task_push(address: String) -> Res<String> {
+    task::push(&engine()?, &addr(&address)?, &cmd::quiet())
+        .await
+        .map_err(err)
+}
+
+#[tauri::command]
+pub async fn task_pull(address: String, from: Option<String>) -> Res<()> {
+    task::pull(
+        &engine()?,
+        &addr(&address)?,
+        some(from).as_deref(),
+        true,
+        &cmd::quiet(),
+    )
+    .await
+    .map_err(err)
+}
+
+#[tauri::command]
+pub async fn task_changes(address: String) -> Res<Vec<task::FileDiff>> {
+    task::changes(&engine()?, &addr(&address)?)
+        .await
+        .map_err(err)
+}
+
+/// The last line on each agent's screen, for the Overview. Addresses that fail are left out
+/// (a stopped agent, a machine that went away).
+#[tauri::command]
+pub async fn screen_lines(addresses: Vec<String>) -> Res<HashMap<String, String>> {
+    let e = engine()?;
+    let mut out = HashMap::new();
+    for a in addresses {
+        if let Ok(ad) = Address::parse(&a) {
+            if let Ok(l) = task::screen_line(&e, &ad).await {
+                out.insert(a, l);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Open a workspace in the editor: the folder on this Mac (VS Code when installed, else
+/// Finder); a sandbox workspace through VS Code's remote SSH link to its machine.
+#[tauri::command]
+pub async fn open_editor(address: String) -> Res<String> {
+    let (path, local, machine) = task::workspace_path(&engine()?, &addr(&address)?)
+        .await
+        .map_err(err)?;
+    let p = path.to_string_lossy().into_owned();
+    if local {
+        let has_code = std::process::Command::new("sh")
+            .args(["-c", "command -v code"])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        let st = if has_code {
+            std::process::Command::new("code").arg(&p).status()
+        } else {
+            std::process::Command::new("open").arg(&p).status()
+        };
+        st.map_err(|e| e.to_string())?;
+        return Ok(format!("opened {p}"));
+    }
+    let url = format!("vscode://vscode-remote/ssh-remote+{machine}{p}");
+    std::process::Command::new("open")
+        .arg(&url)
+        .status()
+        .map_err(|e| e.to_string())?;
+    Ok(format!("opened {address} on {machine}"))
+}
+
+#[derive(Serialize)]
+pub struct AddrClosePreview {
+    pub token: u64,
+    pub address: String,
+    /// The plan as `fleet close` prints it.
+    pub lines: Vec<String>,
+    pub blockers: Vec<String>,
+    pub blocked: bool,
+    pub parks: bool,
+}
+
+/// `fleet close <address>`: the plan, kept under a token until confirmed.
+#[tauri::command]
+pub async fn task_close_plan(
+    previews: State<'_, Previews>,
+    address: String,
+    force: bool,
+) -> Res<AddrClosePreview> {
+    let plan = close_addr::plan(&engine()?, &addr(&address)?, force)
+        .await
+        .map_err(err)?;
+    let out = AddrClosePreview {
+        token: 0,
+        address: plan.address.clone(),
+        lines: plan.lines(),
+        blockers: plan.blockers(),
+        blocked: plan.blocked(),
+        parks: plan.parks,
+    };
+    let token = previews.put_addr(plan);
+    Ok(AddrClosePreview { token, ..out })
+}
+
+/// Apply exactly the plan `task_close_plan` showed under `token`.
+#[tauri::command]
+pub async fn task_close_apply(previews: State<'_, Previews>, token: u64) -> Res<String> {
+    let plan = previews.take_addr(token)?;
+    close_addr::apply(&engine()?, &plan, &cmd::quiet())
+        .await
+        .map_err(err)?;
+    Ok(if plan.parks {
+        format!("closed {} ({} is parked)", plan.address, plan.task.name)
+    } else {
+        format!("closed {}", plan.address)
+    })
 }
 
 #[cfg(test)]

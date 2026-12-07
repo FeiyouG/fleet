@@ -2,19 +2,36 @@
 // settings (views.json, shared with the TUI), the config the dialogs need, toasts, dialogs.
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { actions } from "@/api/actions";
+import { useFleet } from "@/api/server";
 import { inTauri } from "@/api/shell";
 import type { ConfigInfo, ViewName, ViewPrefs, Views } from "@/api/types";
 import { defaultViews } from "@/lib/organise";
 import type { Sel } from "@/lib/rows";
 
 export type DialogState =
-  | { kind: "start"; repo?: string }
+  /** The new-task box (⌘N). */
+  | { kind: "start"; repo?: string; preset?: string; review?: string }
+  /** Add an agent to a task (⌘⇧A). */
+  | { kind: "addAgent"; task: string }
+  /** `fleet close <address>`: its plan first, the same refusal as the CLI. */
+  | { kind: "closeAddr"; address: string }
+  /** Change an agent's model (⌘M). */
+  | { kind: "model"; address: string; current: string | null }
   /** `target`: the worktree path (or a cloud task's slug); `name` is what the dialog shows. */
   | { kind: "close"; target: string; name: string }
   | { kind: "gc" }
   | { kind: "rename"; old: string }
   | { kind: "confirm"; title: string; body: string; run: () => Promise<unknown> }
   | null;
+
+/** Where the task screen is: its tab, the agent (workspace key) and terminal (terminal key)
+ *  shown. Shortcuts act on these (⌘T, ⌘⌫, ⌘M, ⌘W). */
+export interface TaskFocus {
+  tab: TaskTab;
+  ws?: string;
+  term?: string;
+}
+export type TaskTab = "overview" | "plan" | "agents" | "terminals" | "changes" | "review";
 
 export interface Toast {
   id: number;
@@ -27,6 +44,8 @@ interface Ctx {
   setView: (v: ViewName) => void;
   sel: Sel | null;
   select: (s: Sel | null) => void;
+  focus: TaskFocus;
+  setFocus: (f: Partial<TaskFocus> | ((f: TaskFocus) => TaskFocus)) => void;
   views: Views;
   prefs: ViewPrefs;
   /** Change the organise settings of `target` (default: the current view). */
@@ -41,6 +60,9 @@ interface Ctx {
   setPalette: (v: boolean) => void;
   toasts: Toast[];
   toast: (text: string, error?: boolean) => void;
+  /** Show the task `name` (on `tab`) as soon as the lists have it: a task just made or
+   *  renamed may take a tick to appear. */
+  openTask: (name: string, tab?: TaskTab) => void;
   /** Run an action, toast its outcome. */
   run: <T>(label: string, p: () => Promise<T>) => Promise<T | undefined>;
 }
@@ -56,14 +78,33 @@ export function useApp(): Ctx {
 let toastId = 0;
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
-  const [view, setView] = useState<ViewName>("agents");
+  const [view, setView] = useState<ViewName>("tasks");
   const [sel, select] = useState<Sel | null>(null);
+  const [focus, setFocusState] = useState<TaskFocus>({ tab: "overview" });
+  const setFocus = useCallback(
+    (f: Partial<TaskFocus> | ((f: TaskFocus) => TaskFocus)) =>
+      setFocusState((cur) => (typeof f === "function" ? f(cur) : { ...cur, ...f })),
+    [],
+  );
   const [views, setViews] = useState<Views>(defaultViews());
   const [config, setConfig] = useState<ConfigInfo | null>(null);
   const [query, setQuery] = useState("");
   const [dialog, open] = useState<DialogState>(null);
   const [palette, setPalette] = useState(false);
   const [toasts, setToasts] = useState<Toast[]>([]);
+  const [wanted, setWanted] = useState<{ name: string; tab?: TaskTab; at: number } | null>(null);
+  const { lists } = useFleet();
+  useEffect(() => {
+    if (!wanted) return;
+    if (Date.now() - wanted.at > 60_000) return setWanted(null);
+    const t = (lists.tasks ?? []).find((x) => x.name === wanted.name || x.old_names.includes(wanted.name));
+    if (!t) return;
+    setView("tasks");
+    select({ kind: "task", task: t.key });
+    // After the task screen's own "where to open" choice.
+    setTimeout(() => setFocusState((f) => ({ ...f, tab: wanted.tab ?? "overview" })), 0);
+    setWanted(null);
+  }, [wanted, lists]);
 
   const toast = useCallback((text: string, error = false) => {
     const id = ++toastId;
@@ -126,6 +167,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       },
       sel,
       select,
+      focus,
+      setFocus,
       views,
       prefs: views[view],
       updatePrefs: (f, target = view) => {
@@ -150,9 +193,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setPalette,
       toasts,
       toast,
+      openTask: (name, tab) => setWanted({ name, tab, at: Date.now() }),
       run,
     }),
-    [view, sel, views, viewsOk, config, query, dialog, palette, toasts, write, toast, run],
+    [view, sel, focus, setFocus, views, viewsOk, config, query, dialog, palette, toasts, write, toast, run],
   );
   return <C.Provider value={value}>{children}</C.Provider>;
 }

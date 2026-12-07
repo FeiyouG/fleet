@@ -1,4 +1,4 @@
-// The top strip: the mark, the four views (as the TUI's tabs), the command palette and the
+// The top strip: the mark, the four views (as the TUI's tabs: Tasks first), the command palette and the
 // New button. The strip drags the window (and a double-click zooms it): Tauri's
 // `data-tauri-drag-region="deep"` covers the whole subtree, and its buttons and inputs still
 // click, because Tauri never starts a drag from an interactive element.
@@ -12,11 +12,11 @@ import { useApp } from "@/state";
 import { Wordmark } from "./Mark";
 import { Button, Kbd } from "./ui/button";
 
-// The TUI's tab order (1 Agents, 2 Machines, 3 Worktrees, 4 Reviews).
+// The TUI's tab order (1 Tasks, 2 Agents, 3 Machines, 4 Reviews).
 export const VIEWS: [ViewName, string][] = [
+  ["tasks", "Tasks"],
   ["agents", "Agents"],
   ["machines", "Machines"],
-  ["worktrees", "Worktrees"],
   ["reviews", "Reviews"],
 ];
 

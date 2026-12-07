@@ -106,3 +106,25 @@ export function ago(iso: string | null | undefined, now = Date.now()): string {
   if (s < 86400) return `${Math.floor(s / 3600)}h`;
   return `${Math.floor(s / 86400)}d`;
 }
+
+/** A task's rolled-up state (crates/fleet-core/src/model.rs `TaskState`). */
+export const taskStateInfo: Record<
+  import("@/api/types").TaskState,
+  { glyph: string; label: string; tone: Tone }
+> = {
+  needs_you: { glyph: "◆", label: "Needs you", tone: "warn" },
+  failed: { glyph: "✕", label: "Failed", tone: "bad" },
+  ready: { glyph: "✓", label: "Ready", tone: "good" },
+  merged: { glyph: "⌁", label: "Merged", tone: "merged" },
+  working: { glyph: "●", label: "Working", tone: "info" },
+  idle: { glyph: "○", label: "Idle", tone: "muted" },
+  parked: { glyph: "▫", label: "Parked", tone: "dim" },
+  stopped: { glyph: "■", label: "Stopped", tone: "dim" },
+};
+
+/** An agent record's state in words: its stop reason, else its activity. */
+export function agentStateLabel(a: { stopped: string | null; activity: Activity; paused?: boolean }): string {
+  if (a.stopped) return a.stopped;
+  if (a.paused) return `paused (${activityLabel[a.activity]})`;
+  return activityLabel[a.activity];
+}

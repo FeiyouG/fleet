@@ -13,7 +13,7 @@ import {
   agentRows,
   machinesByProvider,
   reviewRows,
-  worktreeRows,
+  taskRows,
   words,
   type ReviewRowData,
   type Sel,
@@ -24,9 +24,9 @@ import {
   activityTone,
   ago,
   ciInfo,
-  overallInfo,
   reviewInfo,
   statusInfo,
+  taskStateInfo,
   toneClass,
 } from "@/lib/status";
 import { useApp } from "@/state";
@@ -42,6 +42,7 @@ export function useSections() {
     // Config order; repos seen in the lists but not (yet) in the config the app read follow.
     const names = [...(config?.projects ?? []).map((p) => p.name)];
     for (const w of lists.worktrees) if (!names.includes(w.repo)) names.push(w.repo);
+    for (const t of lists.tasks ?? []) if (t.project && !names.includes(t.project)) names.push(t.project);
     const known = config?.projects ?? [];
     const withReviews = new Set(
       known.length ? known.filter((p) => p.reviews).map((p) => p.name) : names,
@@ -53,8 +54,8 @@ export function useSections() {
     const rows =
       view === "agents"
         ? agentRows(lists, ix)
-        : view === "worktrees"
-          ? worktreeRows(lists, ix)
+        : view === "tasks"
+          ? taskRows(lists, ix)
           : reviewRows(lists, ix, config?.projects ?? []);
     const filtered = (rows as ReturnType<typeof agentRows | typeof reviewRows>).filter((r) => {
       const d = r.data as TaskRow & ReviewRowData;
@@ -63,10 +64,14 @@ export function useSections() {
           ? words(d.review.title, d.review.display_id, d.review.author, d.review.source_branch, r.project)
           : words(
               r.name,
-              d.worktree?.branch,
+              d.task?.title,
+              d.task?.branch,
+              d.task?.old_names.join(" "),
+              d.task?.review?.display_id,
               d.agent?.title,
               d.agent?.adapter,
               d.agent?.plan_title,
+              d.workspaces.map((w) => w.address).join(" "),
               r.project,
               r.machine,
             );
@@ -273,8 +278,10 @@ function SectionBlock({ s, ix }: { s: Section<TaskRow | ReviewRowData>; ix: Inde
           {s.rows.map((r) =>
             view === "reviews" ? (
               <ReviewLine key={r.key} d={r.data as ReviewRowData} />
-            ) : (
+            ) : view === "tasks" ? (
               <TaskLine key={r.key} d={r.data as TaskRow} ix={ix} sort={prefs.sort} created={r.created} />
+            ) : (
+              <AgentLine key={r.key} d={r.data as TaskRow} />
             ),
           )}
         </div>
@@ -304,43 +311,73 @@ function Age({ v }: { v: string }) {
   return v === "—" ? null : <span className="num shrink-0 pt-px text-[12px] text-ink-3">{v}</span>;
 }
 
+/** A task: its state, name, title, review, number of agents and age; parked and untracked
+ *  tasks are marked. */
 function TaskLine({ d, ix, sort, created }: { d: TaskRow; ix: Index; sort: Sort; created: number }) {
-  const a = d.agent;
-  const w = d.worktree;
-  const glyph = a ? activityGlyph[a.activity] : w ? overallInfo[w.overall].glyph : "■";
-  const tone = a ? activityTone(a.activity) : w ? overallInfo[w.overall].tone : "dim";
-  const machine = a?.machine ?? w?.machine;
-  const age =
-    sort === "created" && created ? ago(new Date(created).toISOString()) : ago(a?.last_activity ?? w?.last_activity);
+  const t = d.task!;
+  const st = taskStateInfo[t.state];
+  const agents = d.workspaces.filter((w) => w.agent).length;
+  const sandbox = d.workspaces.find((w) => w.remote)?.machine_name;
+  const age = sort === "created" && created ? ago(new Date(created).toISOString()) : ago(t.last_activity ?? t.created_at);
   return (
     <RowShell sel={d.sel}>
-      <Glyph glyph={glyph} tone={tone} className="mt-px" />
+      <Glyph glyph={st.glyph} tone={st.tone} className="mt-px" />
       <span className="min-w-0 flex-1">
-        <span className="block truncate text-[14.5px] font-medium leading-[20px] text-ink">
-          {w?.name ?? a?.cwd.split("/").pop()}
+        <span className="flex min-w-0 items-center gap-1.5 text-[14.5px] font-medium leading-[20px] text-ink">
+          <span className="truncate">{t.name}</span>
+          {t.state === "parked" && <span className="shrink-0 text-[12px] font-normal text-ink-3">parked</span>}
+          {t.untracked && <span className="shrink-0 text-[12px] font-normal text-ink-3">untracked</span>}
         </span>
         <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[13px] leading-[18px] text-ink-2">
-          <span className="truncate">{a?.plan_title ?? a?.title ?? w?.branch ?? (a ? "no title" : "no agent")}</span>
+          <span className="truncate">{t.title ?? t.prompt ?? t.branch ?? "no title yet"}</span>
         </span>
-        {(d.review || machine) && (
-          <span className="mt-1 flex items-center gap-2">
-            {d.review && (
-              <span className="num flex items-center gap-1 text-[12px] text-ink-3">
-                {d.review.display_id}
-                {d.review.ci !== "none" && (
-                  <span className={toneClass[ciInfo[d.review.ci].tone]}>{ciInfo[d.review.ci].glyph}</span>
-                )}
-              </span>
-            )}
-            {machine && (
-              <span className="num flex items-center gap-1 text-[12px] text-ink-3" title={`on ${machine ?? ix.local}`}>
-                <Cloud size={12} strokeWidth={1.75} /> {machine}
-              </span>
-            )}
-          </span>
-        )}
+        <span className="mt-1 flex items-center gap-2 text-[12px] text-ink-3">
+          {d.review && (
+            <span className="num flex items-center gap-1">
+              {d.review.display_id}
+              {d.review.ci !== "none" && (
+                <span className={toneClass[ciInfo[d.review.ci].tone]}>{ciInfo[d.review.ci].glyph}</span>
+              )}
+            </span>
+          )}
+          <span className="num">{agents === 1 ? "1 agent" : `${agents} agents`}</span>
+          {sandbox && (
+            <span className="num flex items-center gap-1" title={`on ${sandbox ?? ix.local}`}>
+              <Cloud size={12} strokeWidth={1.75} /> {sandbox}
+            </span>
+          )}
+        </span>
       </span>
       <Age v={age} />
+    </RowShell>
+  );
+}
+
+/** An agent: its address, state, title and machine. */
+function AgentLine({ d }: { d: TaskRow }) {
+  const a = d.agent!;
+  const stopped = d.ws?.agent?.stopped;
+  return (
+    <RowShell sel={d.sel}>
+      <Glyph glyph={activityGlyph[a.activity]} tone={activityTone(a.activity)} className="mt-px" />
+      <span className="min-w-0 flex-1">
+        <span className="block truncate font-mono text-[14px] font-medium leading-[20px] text-ink">
+          {a.address ?? a.cwd.split("/").pop()}
+        </span>
+        <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[13px] leading-[18px] text-ink-2">
+          <span className="truncate">{a.plan_title ?? a.title ?? stopped ?? "no title"}</span>
+        </span>
+        <span className="mt-1 flex items-center gap-2 text-[12px] text-ink-3">
+          <span>{a.adapter}</span>
+          {a.model && <span className="truncate">{a.model.split("/").pop()}</span>}
+          {a.machine && (
+            <span className="num flex items-center gap-1">
+              <Cloud size={12} strokeWidth={1.75} /> {a.machine}
+            </span>
+          )}
+        </span>
+      </span>
+      <Age v={ago(a.last_activity)} />
     </RowShell>
   );
 }

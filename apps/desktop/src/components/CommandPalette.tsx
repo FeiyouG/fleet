@@ -1,9 +1,9 @@
 // ⌘K: every action and every task, the way the TUI's leader menu and `/` work.
 import { Command } from "cmdk";
-import { ArrowRight, GitPullRequest, Layers, Plus, RefreshCw, Search, Sparkles, Trash2 } from "lucide-react";
+import { ArrowRight, GitPullRequest, Layers, Plus, RefreshCw, Search, Sparkles, TerminalSquare, Trash2 } from "lucide-react";
 import { useFleet } from "@/api/server";
 import { shell } from "@/api/shell";
-import { activityGlyph, activityTone } from "@/lib/status";
+import { activityGlyph, activityTone, taskStateInfo } from "@/lib/status";
 import { useApp } from "@/state";
 import { Glyph } from "./Sidebar";
 import { Kbd } from "./ui/button";
@@ -49,6 +49,19 @@ export function CommandPalette() {
             <Command.Item className={item} onSelect={() => go(() => app.open({ kind: "start" }))}>
               <Plus {...icon} /> New task <Kbd className="ml-auto">⌘N</Kbd>
             </Command.Item>
+            {app.sel?.kind === "task" && (
+              <Command.Item
+                className={item}
+                onSelect={() =>
+                  go(() => {
+                    const t = lists.tasks.find((x) => x.key === (app.sel as { task: string }).task);
+                    if (t && !t.untracked) app.open({ kind: "addAgent", task: t.name });
+                  })
+                }
+              >
+                <Plus {...icon} /> Add an agent to this task <Kbd className="ml-auto">⇧⌘A</Kbd>
+              </Command.Item>
+            )}
             <Command.Item
               className={item}
               keywords={["gc", "garbage collect"]}
@@ -78,19 +91,74 @@ export function CommandPalette() {
             ))}
           </Command.Group>
           <Command.Group heading="Tasks" className={group}>
-            {lists.worktrees.map((w) => {
-              const a = w.agent_keys.length ? lists.agents.find((x) => x.key === w.agent_keys[0]) : undefined;
+            {(lists.tasks ?? []).map((t) => {
+              const st = taskStateInfo[t.state];
               return (
                 <Command.Item
-                  key={w.key}
-                  value={`${w.name} ${w.repo} ${w.branch ?? ""} ${a?.title ?? ""}`}
+                  key={t.key}
+                  value={`${t.name} ${t.old_names.join(" ")} ${t.project ?? ""} ${t.branch ?? ""} ${t.title ?? ""}`}
                   className={item}
-                  onSelect={() => go(() => app.select({ kind: "task", worktree: w.key, agent: a?.key }))}
+                  onSelect={() =>
+                    go(() => {
+                      app.setView("tasks");
+                      app.select({ kind: "task", task: t.key });
+                    })
+                  }
                 >
-                  <Glyph glyph={a ? activityGlyph[a.activity] : "■"} tone={a ? activityTone(a.activity) : "dim"} />
-                  <span className="shrink-0 font-medium text-ink">{w.name}</span>
-                  <span className="truncate text-ink-3">{a?.title ?? w.branch}</span>
-                  <span className="ml-auto shrink-0 font-mono text-[12.5px] text-ink-3">{w.repo}</span>
+                  <Glyph glyph={st.glyph} tone={st.tone} />
+                  <span className="shrink-0 font-medium text-ink">{t.name}</span>
+                  <span className="truncate text-ink-3">{t.title ?? t.branch}</span>
+                  <span className="ml-auto shrink-0 font-mono text-[12.5px] text-ink-3">{t.project}</span>
+                </Command.Item>
+              );
+            })}
+          </Command.Group>
+          <Command.Group heading="Agents" className={group}>
+            {(lists.workspaces ?? [])
+              .filter((w) => w.agent && w.address)
+              .map((w) => {
+                const run = w.run_key ? lists.agents.find((a) => a.key === w.run_key) : undefined;
+                const act = run?.activity ?? w.agent!.activity;
+                return (
+                  <Command.Item
+                    key={w.key}
+                    value={`${w.address} ${w.agent!.harness} ${run?.title ?? ""}`}
+                    className={item}
+                    onSelect={() =>
+                      go(() => {
+                        app.setView("tasks");
+                        app.select({ kind: "task", task: w.task_key, ws: w.key });
+                        setTimeout(() => app.setFocus({ tab: "agents", ws: w.key }), 0);
+                      })
+                    }
+                  >
+                    <Glyph glyph={activityGlyph[act]} tone={activityTone(act)} />
+                    <span className="shrink-0 font-mono text-ink">{w.address}</span>
+                    <span className="truncate text-ink-3">{run?.title ?? w.agent!.harness}</span>
+                  </Command.Item>
+                );
+              })}
+          </Command.Group>
+          <Command.Group heading="Terminals" className={group}>
+            {(lists.terminals ?? []).map((x) => {
+              const w = (lists.workspaces ?? []).find((y) => y.key === x.workspace_key);
+              return (
+                <Command.Item
+                  key={x.key}
+                  value={x.address}
+                  className={item}
+                  onSelect={() =>
+                    go(() => {
+                      if (!w) return;
+                      app.setView("tasks");
+                      app.select({ kind: "task", task: w.task_key });
+                      setTimeout(() => app.setFocus({ tab: "terminals", ws: w.key, term: x.key }), 0);
+                    })
+                  }
+                >
+                  <TerminalSquare {...icon} />
+                  <span className="font-mono text-ink">{x.address}</span>
+                  {!x.running && <span className="text-ink-3">ended</span>}
                 </Command.Item>
               );
             })}
