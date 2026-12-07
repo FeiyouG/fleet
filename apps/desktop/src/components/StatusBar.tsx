@@ -5,7 +5,8 @@ import { connect, useFleet } from "@/api/server";
 import { shell } from "@/api/shell";
 import type { StatusFilter } from "@/api/types";
 import { cn } from "@/lib/cn";
-import { bucketOverall } from "@/lib/organise";
+import { index } from "@/api/store";
+import { agentRows, reviewRows, worktreeRows } from "@/lib/rows";
 import { ago, statusInfo, toneBg } from "@/lib/status";
 import { useApp } from "@/state";
 
@@ -14,12 +15,17 @@ const SHOWN: StatusFilter[] = ["needs_you", "working", "ready", "failed", "idle"
 export function StatusBar() {
   const app = useApp();
   const { link, lists, error } = useFleet();
+  // Count exactly the rows the list would show for each status (agents in Agents, worktrees in
+  // Worktrees, reviews in Reviews), so a count and its filter always agree.
+  const ix = index(lists);
+  const rows =
+    app.view === "worktrees"
+      ? worktreeRows(lists, ix)
+      : app.view === "reviews"
+        ? reviewRows(lists, ix, app.config?.projects ?? [])
+        : agentRows(lists, ix);
   const counts = new Map<StatusFilter, number>();
-  for (const w of lists.worktrees) {
-    if (w.is_main) continue;
-    const b = bucketOverall(w.overall);
-    counts.set(b, (counts.get(b) ?? 0) + 1);
-  }
+  for (const r of rows) counts.set(r.status, (counts.get(r.status) ?? 0) + 1);
   const lamp = link === "attached" ? "bg-ok" : link === "error" ? "bg-bad" : "beacon bg-amber";
   return (
     <footer className="flex h-[30px] shrink-0 items-center gap-1 border-t border-line bg-panel px-3 text-[12.5px] text-ink-3">

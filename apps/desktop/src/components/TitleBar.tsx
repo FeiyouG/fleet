@@ -4,6 +4,8 @@
 // click, because Tauri never starts a drag from an interactive element.
 import { Plus, Search } from "lucide-react";
 import { useFleet } from "@/api/server";
+import { index } from "@/api/store";
+import { agentRows } from "@/lib/rows";
 import type { ViewName } from "@/api/types";
 import { cn } from "@/lib/cn";
 import { useApp } from "@/state";
@@ -21,7 +23,8 @@ export const VIEWS: [ViewName, string][] = [
 export function TitleBar() {
   const app = useApp();
   const { lists } = useFleet();
-  const needs = lists.worktrees.filter((w) => w.overall === "needs_you").length;
+  // The same rows the Agents list shows, so the badge and the list agree.
+  const needs = agentRows(lists, index(lists)).filter((r) => r.status === "needs_you").length;
   return (
     <header
       data-tauri-drag-region="deep"

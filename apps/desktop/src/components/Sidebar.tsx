@@ -237,7 +237,14 @@ function SectionBlock({ s, ix }: { s: Section<TaskRow | ReviewRowData>; ix: Inde
               size={12}
               className={cn("text-ink-3 transition-transform", !folded && "rotate-90")}
             />
-            <span className={cn("text-[12.5px] font-semibold text-ink-3", s.kind === "project" && "text-ink-2")}>{s.label}</span>
+            <span
+              className={cn(
+                "inline-block text-[12.5px] font-semibold text-ink-3",
+                s.kind === "project" ? "text-ink-2" : "lowercase first-letter:uppercase",
+              )}
+            >
+              {s.label}
+            </span>
             <span className="num text-[12px] text-ink-3">{s.rows.length}</span>
             {needs > 0 && <span className="num text-[12px] text-signal">◆{needs}</span>}
           </button>
@@ -320,7 +327,9 @@ function TaskLine({ d, ix, sort, created }: { d: TaskRow; ix: Index; sort: Sort;
             {d.review && (
               <span className="num flex items-center gap-1 text-[12px] text-ink-3">
                 {d.review.display_id}
-                <span className={toneClass[ciInfo[d.review.ci].tone]}>{ciInfo[d.review.ci].glyph}</span>
+                {d.review.ci !== "none" && (
+                  <span className={toneClass[ciInfo[d.review.ci].tone]}>{ciInfo[d.review.ci].glyph}</span>
+                )}
               </span>
             )}
             {machine && (
@@ -351,7 +360,9 @@ function ReviewLine({ d }: { d: ReviewRowData }) {
           {d.worktrees.length > 0 && <span className="shrink-0 text-ink-3">· local</span>}
         </span>
       </span>
-      <span className={cn("num pt-px text-[13px]", toneClass[ciInfo[r.ci].tone])}>{ciInfo[r.ci].glyph}</span>
+      {r.ci !== "none" && (
+        <span className={cn("num pt-px text-[13px]", toneClass[ciInfo[r.ci].tone])}>{ciInfo[r.ci].glyph}</span>
+      )}
       <Age v={ago(r.updated_at)} />
     </RowShell>
   );
