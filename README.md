@@ -426,6 +426,9 @@ session and updates the registry. With a name, everything is named up front.
 In the TUI (`Space t s`) the prompt box takes multi-line text: paste as much as you like (bracketed
 paste, every line kept; the title shows the line count), type Enter for a new line, `C-e` to
 write it in `$EDITOR`, `C-s` to start. `-f FILE` (`-` = stdin) does the same on the CLI.
+The `machine` field (next to `model`, ← → to change) picks where it runs; it starts on the
+task's own machine. Starting a review in the TUI asks which machine first when more than one
+profile is configured.
 
 ### Close a task
 

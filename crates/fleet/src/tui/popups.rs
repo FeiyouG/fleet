@@ -14,7 +14,13 @@ use tui_textarea::TextArea;
 pub enum PopupCmd {
     SetFilter(String),
     SetProject(Option<String>),
-    StartReview(String),
+    /// Start (or re-run) a review agent: the review id, the task (`None` = `review`), the
+    /// machine profile (`None` = the task's own).
+    StartReview {
+        id: String,
+        task: Option<String>,
+        machine: Option<String>,
+    },
     RunCommand(String),
     Start {
         task: String,
@@ -24,6 +30,8 @@ pub enum PopupCmd {
         agent: Option<String>,
         mode: Option<String>,
         model: Option<String>,
+        /// Machine profile (`machines.<name>`).
+        machine: Option<String>,
     },
     Message {
         name: String,
@@ -76,6 +84,13 @@ pub enum Popup {
         options: Vec<Option<String>>,
         selected: usize,
     },
+    /// Which machine profile a review starts on (shown when more than one is configured).
+    ReviewMachine {
+        id: String,
+        task: Option<String>,
+        options: Vec<String>,
+        selected: usize,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -99,7 +114,10 @@ pub struct StartForm {
     /// `None` = default (`agents.<name>.model`, else the CLI's own).
     pub model: Option<String>,
     pub picker: Option<Picker>,
-    /// 0 name, 1 repo, 2 agent, 3 mode, 4 model, 5 prompt
+    /// Machine profiles (`laptop`, `instabox`); the task's own is preselected.
+    pub machines: Vec<String>,
+    pub machine_idx: usize,
+    /// 0 name, 1 repo, 2 agent, 3 mode, 4 model, 5 machine, 6 prompt
     pub focus: usize,
     /// The task preset this popup starts (`start` by default).
     pub task: String,
@@ -107,8 +125,8 @@ pub struct StartForm {
     pub skills: Vec<String>,
 }
 
-const START_FIELDS: usize = 6;
-const FOCUS_PROMPT: usize = 5;
+const START_FIELDS: usize = 7;
+const FOCUS_PROMPT: usize = 6;
 
 impl StartForm {
     pub fn repo_dir(&self, cfg: &Config) -> Option<std::path::PathBuf> {
@@ -382,6 +400,9 @@ impl Popup {
         }
         f.mode = task.mode.clone();
         f.model = task.model.clone();
+        if let Some(i) = f.machines.iter().position(|m| *m == task.machine.name) {
+            f.machine_idx = i;
+        }
         if let Some(p) = &task.prompt {
             f.prompt = TextArea::from(p.lines().map(String::from).collect::<Vec<_>>());
             f.prompt.set_cursor_line_style(Style::default());
@@ -415,6 +436,11 @@ impl Popup {
             .iter()
             .position(|a| *a == cfg.defaults.agent)
             .unwrap_or(0);
+        let machines: Vec<String> = cfg.machine_profiles().into_iter().map(|m| m.name).collect();
+        let machine_idx = machines
+            .iter()
+            .position(|m| *m == cfg.defaults.machine)
+            .unwrap_or(0);
         Popup::Start(StartForm {
             name,
             prompt,
@@ -422,6 +448,8 @@ impl Popup {
             repo_idx,
             agents,
             agent_idx,
+            machines,
+            machine_idx,
             mode: cfg.defaults.mode.clone(),
             model: None,
             picker: None,
@@ -590,6 +618,43 @@ pub fn handle(p: Popup, ev: &KeyEvent, app: &mut App) -> Outcome {
             KeyCode::Enter => Outcome::Submit(PopupCmd::SetProject(options[selected].clone())),
             _ => Outcome::Keep(Popup::ProjectPick { options, selected }),
         },
+        Popup::ReviewMachine {
+            id,
+            task,
+            options,
+            mut selected,
+        } => match ev.code {
+            KeyCode::Esc | KeyCode::Char('q') => Outcome::Close,
+            KeyCode::Char('j') | KeyCode::Down | KeyCode::Tab => {
+                selected = (selected + 1).min(options.len().saturating_sub(1));
+                Outcome::Keep(Popup::ReviewMachine {
+                    id,
+                    task,
+                    options,
+                    selected,
+                })
+            }
+            KeyCode::Char('k') | KeyCode::Up | KeyCode::BackTab => {
+                selected = selected.saturating_sub(1);
+                Outcome::Keep(Popup::ReviewMachine {
+                    id,
+                    task,
+                    options,
+                    selected,
+                })
+            }
+            KeyCode::Enter => Outcome::Submit(PopupCmd::StartReview {
+                machine: options.get(selected).cloned(),
+                id,
+                task,
+            }),
+            _ => Outcome::Keep(Popup::ReviewMachine {
+                id,
+                task,
+                options,
+                selected,
+            }),
+        },
         Popup::Start(mut form) => {
             let ctrl = ev.modifiers.contains(KeyModifiers::CONTROL);
             let dir = form.repo_dir(&app.cfg);
@@ -619,6 +684,7 @@ pub fn handle(p: Popup, ev: &KeyEvent, app: &mut App) -> Outcome {
                     agent: form.agents.get(form.agent_idx).cloned(),
                     mode: Some(form.mode.clone()),
                     model: form.model.clone(),
+                    machine: form.machines.get(form.machine_idx).cloned(),
                 });
             }
             if ctrl && ev.code == KeyCode::Char('e') {
@@ -701,6 +767,7 @@ pub fn handle(p: Popup, ev: &KeyEvent, app: &mut App) -> Outcome {
                     KeyCode::Backspace | KeyCode::Delete => form.model = None,
                     _ => {}
                 },
+                5 if prev || next => form.machine_idx = step(form.machine_idx, form.machines.len()),
                 FOCUS_PROMPT => {
                     form.prompt.input(*ev);
                 }
@@ -1159,6 +1226,37 @@ pub fn draw(f: &mut Frame, area: Rect, p: &Popup, app: &App) {
             f.render_widget(Clear, rect);
             f.render_widget(List::new(items).block(frame_block("project")), rect);
         }
+        Popup::ReviewMachine {
+            id,
+            options,
+            selected,
+            ..
+        } => {
+            let items: Vec<ListItem> = options
+                .iter()
+                .enumerate()
+                .map(|(i, o)| {
+                    let style = if i == *selected {
+                        Style::default().add_modifier(Modifier::REVERSED)
+                    } else {
+                        Style::default()
+                    };
+                    let provider = app
+                        .cfg
+                        .machine(o)
+                        .map(|m| format!("  ({})", m.provider))
+                        .unwrap_or_default();
+                    ListItem::new(Line::from(vec![
+                        Span::styled(format!(" {o}"), style),
+                        Span::styled(provider, dim()),
+                    ]))
+                })
+                .collect();
+            let rect = centered(area, 56, items.len() as u16 + 2);
+            f.render_widget(Clear, rect);
+            let title = format!("start review {id} on  ·  Enter start · Esc cancel");
+            f.render_widget(List::new(items).block(frame_block(&title)), rect);
+        }
         Popup::Message(form) => {
             let text_lines = form.text.split('\n').count();
             let rect = centered(area, 90, (6 + text_lines.saturating_sub(1) as u16).min(20));
@@ -1293,6 +1391,21 @@ pub fn draw(f: &mut Frame, area: Rect, p: &Popup, app: &App) {
                     },
                     dim(),
                 ),
+                Span::styled("    machine ", focus(5)),
+                Span::raw(
+                    form.machines
+                        .get(form.machine_idx)
+                        .cloned()
+                        .unwrap_or_else(|| "(none)".into()),
+                ),
+                Span::styled(
+                    if form.machines.len() > 1 {
+                        "  ← → to change"
+                    } else {
+                        ""
+                    },
+                    dim(),
+                ),
             ]);
             f.render_widget(Paragraph::new(model_line), rows[3]);
             let mut prompt = form.prompt.clone();
@@ -1324,13 +1437,29 @@ pub fn draw(f: &mut Frame, area: Rect, p: &Popup, app: &App) {
             } else {
                 fleet_core::slug::branch_for(&name_s)
             };
-            let wt_dir = form
-                .repos
-                .get(form.repo_idx)
-                .and_then(|n| app.cfg.project(n))
-                .map(|p| p.worktrees_dir().display().to_string())
-                .unwrap_or_default();
-            let preview = format!(" → {wt_dir}/{slug} on {branch}");
+            let cloud = form
+                .machines
+                .get(form.machine_idx)
+                .and_then(|m| app.cfg.machine(m))
+                .filter(|m| m.provider != "local");
+            let wt_dir = match &cloud {
+                // Where the worktree goes on the cloud machine (`machines::remote::Layout`).
+                Some(m) => fleet_core::machines::remote::Layout::new(m, "")
+                    .workdir
+                    .join("wt")
+                    .display()
+                    .to_string(),
+                None => form
+                    .repos
+                    .get(form.repo_idx)
+                    .and_then(|n| app.cfg.project(n))
+                    .map(|p| p.worktrees_dir().display().to_string())
+                    .unwrap_or_default(),
+            };
+            let preview = match &cloud {
+                Some(m) => format!(" → {}: {wt_dir}/{slug} on {branch}", m.name),
+                None => format!(" → {wt_dir}/{slug} on {branch}"),
+            };
             let prect = Rect {
                 x: inner.x,
                 y: inner.y + inner.height.saturating_sub(1),
@@ -1438,6 +1567,28 @@ mod tests {
             "Fix the thing.\n\nSecond paragraph."
         );
         assert_eq!(form.name.lines().join(""), "");
+    }
+
+    #[test]
+    fn start_popup_offers_every_machine_with_the_tasks_own_selected() {
+        let cfg = Config::from_lua(
+            r#"return { agents = { opencode = { harness = "opencode" } }, defaults = { agent = "opencode" },
+                 machines = { instabox = { provider = "instabox" } },
+                 tasks = { start = { machine = "instabox" } } }"#,
+            "t",
+        )
+        .unwrap();
+        let task = cfg.task("start", None).unwrap();
+        let Popup::Start(f) = Popup::start_task(&cfg, None, &task) else {
+            panic!("start popup")
+        };
+        assert_eq!(f.machines, vec!["instabox", "laptop"]);
+        assert_eq!(f.machines[f.machine_idx], "instabox");
+        // Without a task override the default machine is preselected.
+        let Popup::Start(f) = Popup::start_blank(&cfg) else {
+            panic!()
+        };
+        assert_eq!(f.machines[f.machine_idx], "laptop");
     }
 
     #[test]
