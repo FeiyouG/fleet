@@ -408,3 +408,177 @@ async fn missing_key_names_the_env_var() {
     let e = api.get("/v1/machines").await.unwrap_err();
     assert!(e.to_string().contains("$FLEET_TEST_NO_SUCH_ENV"), "{e}");
 }
+
+/// Credentials reach a machine through the InstaBox adapter's `exec` + `files` only, the
+/// value never appears in an exec argv, and an unchanged digest writes nothing.
+#[tokio::test]
+async fn credentials_are_delivered_through_exec_and_files() {
+    use crate::credentials;
+    let installed = Arc::new(std::sync::Mutex::new(String::new()));
+    let inst = installed.clone();
+    let m = serve(move |r| {
+        let path = r.path.split('?').next().unwrap_or("");
+        match (r.method.as_str(), path) {
+            ("GET", "/v1/machines/box_1") => (200, machine("box_1", "ibx-fix-a", "running")),
+            ("PUT", "/v1/machines/box_1/files") => (200, json!({})),
+            ("POST", "/v1/machines/box_1/exec") => {
+                let script = r.body["argv"][2].as_str().unwrap_or("").to_string();
+                let stdout = if script.contains("cat /dev/shm/fleet/creds/.digest") {
+                    inst.lock().unwrap().clone()
+                } else {
+                    // The install script: remember the digest it records.
+                    let d = script
+                        .lines()
+                        .find_map(|l| l.strip_prefix("printf %s "))
+                        .and_then(|l| l.strip_suffix(" > .digest"))
+                        .unwrap_or("")
+                        .to_string();
+                    *inst.lock().unwrap() = d;
+                    String::new()
+                };
+                (
+                    200,
+                    json!({"exitCode": 0, "stdout": stdout, "stderr": "", "timedOut": false, "truncated": false}),
+                )
+            }
+            _ => (404, json!({})),
+        }
+    })
+    .await;
+    let dir = tmp("creds");
+    let ib = adapter(&m, &dir);
+    let mut cfg = crate::config::Config::from_lua(
+        r#"return { agents = { opencode = { harness = "opencode" } }, defaults = { agent = "opencode" },
+             credentials = { gitlab = { cmd = "printf glpat-secret", env = "GITLAB_TOKEN" } } }"#,
+        "t",
+    )
+    .unwrap();
+    cfg.warnings.clear();
+    let store = credentials::store(&cfg);
+    let names = vec!["gitlab".to_string()];
+
+    let r = credentials::push(&ib, "box_1", store.as_ref(), &names)
+        .await
+        .unwrap();
+    assert_eq!(r, credentials::Pushed::Written(vec!["gitlab".into()]));
+    let puts: Vec<_> = m
+        .requests()
+        .into_iter()
+        .filter(|r| r.method == "PUT")
+        .map(|r| r.path)
+        .collect();
+    assert_eq!(puts.len(), 2, "{puts:?}");
+    assert!(
+        puts[0].contains("path=/dev/shm/fleet/creds/gitlab.new"),
+        "{puts:?}"
+    );
+    assert!(puts[1].contains("env.sh.new"), "{puts:?}");
+    for e in m.find("POST", "/v1/machines/box_1/exec") {
+        assert!(!e.body.to_string().contains("glpat-secret"));
+    }
+
+    // Second push: same digest on the machine, one exec, nothing written.
+    let before = m.requests().len();
+    let r = credentials::push(&ib, "box_1", store.as_ref(), &names)
+        .await
+        .unwrap();
+    assert_eq!(r, credentials::Pushed::Unchanged);
+    let new: Vec<_> = m.requests()[before..]
+        .iter()
+        .filter(|r| r.method != "GET")
+        .map(|r| r.path.clone())
+        .collect();
+    assert_eq!(new, vec!["/v1/machines/box_1/exec".to_string()]);
+    std::fs::remove_dir_all(dir).ok();
+}
+
+/// `api_key` from a credential: sent as `X-API-Key`, read once across calls, and read again
+/// once after a 401 (a rotated key works without restarting fleet).
+#[tokio::test]
+async fn api_key_comes_from_a_credential() {
+    let dir = tmp("apikey");
+    let counter = dir.join("reads");
+    let keyfile = dir.join("key");
+    std::fs::write(&keyfile, "ibk_one").unwrap();
+    let m = serve(|r| {
+        if r.headers.get("x-api-key").map(String::as_str) == Some("ibk_one") {
+            (200, json!({"machines": [], "nextCursor": null}))
+        } else {
+            (
+                401,
+                json!({"error": {"code": "unauthorized", "message": "bad key"}}),
+            )
+        }
+    })
+    .await;
+    let cfg = crate::config::Config::from_lua(
+        &format!(
+            r#"return {{ agents = {{ opencode = {{ harness = "opencode" }} }}, defaults = {{ agent = "opencode" }},
+                 credentials = {{ ibx_key = {{ cmd = "echo x >> {c}; cat {k}" }} }},
+                 machines = {{ instabox = {{ provider = "instabox", api_url = "{u}", api_key = "ibx_key" }} }} }}"#,
+            c = counter.display(),
+            k = keyfile.display(),
+            u = m.url
+        ),
+        "t",
+    )
+    .unwrap();
+    let mut ib = InstaBox::from_config(&cfg.machine("instabox").unwrap()).unwrap();
+    ib.keys_dir = dir.clone();
+    ib.api.retry_cap = Duration::from_millis(5);
+    let reads = || {
+        std::fs::read_to_string(&counter)
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
+
+    ib.list().await.unwrap();
+    ib.list().await.unwrap();
+    assert_eq!(reads(), 1, "the key is read once, then cached");
+    assert!(m
+        .requests()
+        .iter()
+        .all(|r| r.headers["x-api-key"] == "ibk_one"));
+
+    // Rotated on the laptop and revoked at the provider: one 401, one re-read, success.
+    std::fs::write(&keyfile, "ibk_two").unwrap();
+    // The provider now refuses the old key.
+    drop(m);
+    let m2 = serve(|r| {
+        if r.headers.get("x-api-key").map(String::as_str) == Some("ibk_two") {
+            (200, json!({"machines": [], "nextCursor": null}))
+        } else {
+            (
+                401,
+                json!({"error": {"code": "unauthorized", "message": "bad key"}}),
+            )
+        }
+    })
+    .await;
+    ib.api.base = m2.url.clone();
+    ib.list().await.unwrap();
+    assert_eq!(reads(), 2);
+    let keys: Vec<String> = m2
+        .requests()
+        .iter()
+        .map(|r| r.headers["x-api-key"].clone())
+        .collect();
+    assert_eq!(keys[0], "ibk_one");
+    assert!(keys[1..].iter().all(|k| k == "ibk_two"), "{keys:?}");
+
+    // A provider that refuses every key: one re-read, then the 401 is reported.
+    let m3 = serve(|_| {
+        (
+            401,
+            json!({"error": {"code": "unauthorized", "message": "bad key"}}),
+        )
+    })
+    .await;
+    ib.api.base = m3.url.clone();
+    let e = ib.list().await.unwrap_err().to_string();
+    assert!(e.contains("401"), "{e}");
+    assert_eq!(reads(), 3);
+    assert_eq!(m3.requests().len(), 2);
+    std::fs::remove_dir_all(dir).ok();
+}

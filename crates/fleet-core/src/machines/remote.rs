@@ -160,20 +160,44 @@ pub fn https_url(origin: &str) -> String {
     format!("https://{host}/{path}")
 }
 
+/// Deliver credentials read earlier to the machine, logging what happened
+/// (`credentials on instabox-fix-a: pushed gitlab, opencode`). Nothing to deliver logs nothing.
+pub async fn deliver_credentials(
+    on: &On<'_>,
+    machine_name: &str,
+    creds: &crate::credentials::Values,
+    log: &crate::cmd::Progress,
+) -> Result<()> {
+    if creds.is_empty() {
+        return Ok(());
+    }
+    let r = crate::credentials::deliver(on.adapter, &on.id, creds)
+        .await
+        .with_context(|| format!("pushing credentials to {machine_name}"))?;
+    log(&format!("credentials on {machine_name}: {}", r.label()));
+    Ok(())
+}
+
+/// Shell text that loads fleet-pushed credentials, for git credential helpers (which run
+/// outside login shells): a rotated token reaches running agents on their next git call.
+const LOAD_CREDS: &str = "[ -r /dev/shm/fleet/creds/env.sh ] && . /dev/shm/fleet/creds/env.sh";
+
 /// One-time, idempotent machine setup for a project: tmux (window base-index 1), git
-/// credentials that read the proxied tokens, and the main clone.
+/// credentials that read the pushed or proxied tokens, and the main clone.
 pub async fn prepare(on: &On<'_>, layout: &Layout, origin: &str) -> Result<()> {
     let url = https_url(origin);
     let q = |p: &Path| shell_words::quote(&p.to_string_lossy()).into_owned();
     let script = format!(
         r#"set -e
+{load}
 command -v tmux >/dev/null 2>&1 || {{ sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq tmux >/dev/null; }}
 [ -f ~/.tmux.conf ] || printf "set -g base-index 1\n" > ~/.tmux.conf
-if [ -n "$GITLAB_TOKEN" ]; then git config --global credential.https://gitlab.com.helper '!f() {{ echo username=oauth2; echo "password=$GITLAB_TOKEN"; }}; f'; fi
-if [ -n "${{GITHUB_TOKEN:-$GH_TOKEN}}" ]; then git config --global credential.https://github.com.helper '!f() {{ echo username=x-access-token; echo "password=${{GITHUB_TOKEN:-$GH_TOKEN}}"; }}; f'; fi
+if [ -n "$GITLAB_TOKEN" ]; then git config --global credential.https://gitlab.com.helper '!f() {{ {load}; echo username=oauth2; echo "password=$GITLAB_TOKEN"; }}; f'; fi
+if [ -n "${{GITHUB_TOKEN:-$GH_TOKEN}}" ]; then git config --global credential.https://github.com.helper '!f() {{ {load}; echo username=x-access-token; echo "password=${{GITHUB_TOKEN:-$GH_TOKEN}}"; }}; f'; fi
 mkdir -p {wt}
 [ -d {repo}/.git ] || git clone --quiet {url} {repo}
 "#,
+        load = LOAD_CREDS,
         wt = q(&layout.workdir.join("wt")),
         repo = q(&layout.repo),
         url = shell_words::quote(&url),
@@ -426,6 +450,7 @@ mod tests {
         let cfg = crate::config::MachineConfig {
             name: "ibx".into(),
             provider: "instabox".into(),
+            api_key: None,
             api_key_env: None,
             api_url: None,
             template: None,
@@ -444,6 +469,7 @@ mod tests {
             fleet_source: String::new(),
             fleet_ref: String::new(),
             setup: vec![],
+            credentials: vec![],
         };
         let l = Layout::new(&cfg, "monid-services");
         assert_eq!(l.repo, PathBuf::from("/data/home/src/monid-services"));

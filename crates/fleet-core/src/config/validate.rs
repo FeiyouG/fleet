@@ -118,6 +118,73 @@ pub fn check(cfg: &Config) -> Issues {
             _ => {}
         }
     }
+    // credentials: one source and a target each; profiles name defined ones.
+    i.fatal.extend(crate::credentials::adapters::problems(cfg));
+    for (name, m) in &cfg.machines {
+        let listed = m.credentials.clone().unwrap_or_default();
+        for c in &listed {
+            if !cfg.credentials.contains_key(c) {
+                i.fatal.push(format!(
+                    "machines.{name}.credentials: \"{c}\" is not defined (credentials: {})",
+                    if cfg.credentials.is_empty() {
+                        "none".to_string()
+                    } else {
+                        cfg.credentials
+                            .keys()
+                            .cloned()
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    }
+                ));
+            }
+        }
+        if !listed.is_empty() && m.provider.as_deref() == Some("local") {
+            i.warnings.push(format!(
+                "machines.{name}.credentials: not pushed to a `local` machine (this computer already has them)"
+            ));
+        }
+        // A pushed credential needs somewhere to go on the machine.
+        for c in &listed {
+            let no_target = cfg
+                .credentials
+                .get(c)
+                .and_then(|d| crate::credentials::adapters::resolve(c, d).ok())
+                .map(|r| r.credential.targets.is_empty())
+                .unwrap_or(false);
+            if no_target {
+                i.fatal.push(format!(
+                    "machines.{name}.credentials: \"{c}\" has no target; give credentials.{c} env = \"VAR\" and/or path = \"home/relative/path\""
+                ));
+            }
+        }
+        // A credential and an InstaBox file secret writing the same file: two sources for one
+        // file, and fleet would move the provider's mounted copy aside.
+        let files = m.files.clone().unwrap_or_default();
+        for c in &listed {
+            let path = cfg
+                .credentials
+                .get(c)
+                .and_then(|d| crate::credentials::adapters::resolve(c, d).ok())
+                .and_then(|r| r.credential.targets.path);
+            if let Some(p) = path.filter(|p| files.contains_key(p)) {
+                i.fatal.push(format!(
+                    "machines.{name}: credential \"{c}\" and files both write ~/{p}; remove one (credentials replaces files)"
+                ));
+            }
+        }
+        if let Some(k) = &m.api_key {
+            if !cfg.credentials.contains_key(k) {
+                i.fatal.push(format!(
+                    "machines.{name}.api_key: \"{k}\" is not defined (a name under credentials)"
+                ));
+            }
+            if m.provider.as_deref() == Some("local") {
+                i.warnings.push(format!(
+                    "machines.{name}.api_key: a `local` machine has no API"
+                ));
+            }
+        }
+    }
     let machine_where = std::iter::once(("defaults.machine".to_string(), None)).chain(
         cfg.projects
             .iter()
@@ -255,9 +322,11 @@ const TOP: &[&str] = &[
     "keys",
     "projects",
     "machines",
+    "credentials",
     "server",
     "agent_args",
 ];
+const CREDENTIAL: &[&str] = &["cmd", "file", "from_env", "env", "path", "strip_refresh"];
 const SERVER: &[&str] = &[
     "enabled",
     "auto_start",
@@ -295,6 +364,7 @@ const TASK: &[&str] = &[
 ];
 const MACHINE: &[&str] = &[
     "provider",
+    "api_key",
     "api_key_env",
     "api_url",
     "template",
@@ -313,6 +383,7 @@ const MACHINE: &[&str] = &[
     "fleet_source",
     "fleet_ref",
     "setup",
+    "credentials",
 ];
 const PROJECT: &[&str] = &[
     "name",
@@ -358,6 +429,11 @@ pub fn unknown_keys(v: &Value) -> Vec<String> {
     if let Value::Object(machines) = &v["machines"] {
         for (n, m) in machines {
             obj(m, &format!("machines.{n}."), MACHINE, &mut out);
+        }
+    }
+    if let Value::Object(creds) = &v["credentials"] {
+        for (n, c) in creds {
+            obj(c, &format!("credentials.{n}."), CREDENTIAL, &mut out);
         }
     }
     if let Value::Array(projects) = &v["projects"] {

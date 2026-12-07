@@ -1,0 +1,29 @@
+-- Credentials: defined ONCE here, pushed to every cloud machine whose profile lists them
+-- (`machines.<name>.credentials = { "gitlab", "opencode" }`). The same definitions work with
+-- every provider: fleet writes them into the machine's memory (/dev/shm/fleet/creds, never
+-- disk or a snapshot) on start, review and attach. `fleet creds ls` checks them;
+-- `fleet creds push [MACHINE]` pushes by hand.
+--
+-- Each credential has exactly one SOURCE, read on this computer:
+--   cmd      = "…"   a command; its output is the value
+--   file     = "…"   a file (~ allowed)
+--   from_env = "…"   a variable in fleet's own environment
+-- and, to be pushed, at least one TARGET on the machine:
+--   env      = "VAR"            exported in every shell
+--   path     = "rel/to/home"    a file in the machine's home (a `file` source under ~
+--                               defaults to the same path)
+-- A credential with no target can still be a profile's provider key:
+--   machines.<name>.api_key = "<credential>".
+-- Sources run on this computer only when fleet pushes (start, review, attach, creds push|ls)
+-- and, for an api_key, once per fleet process; the machine never calls back.
+-- strip_refresh = true removes OAuth refresh tokens from a JSON value, so only this
+-- computer refreshes the login (and a machine can never sign it out).
+--
+--   credentials = {
+--     instabox  = { cmd = "security find-generic-password -s fleet-instabox -w" },  -- api_key
+--     gitlab    = { cmd = "security find-generic-password -s fleet-gitlab -w", env = "GITLAB_TOKEN" },
+--     github    = { cmd = "gh auth token", env = "GITHUB_TOKEN" },
+--     anthropic = { from_env = "ANTHROPIC_API_KEY", env = "ANTHROPIC_API_KEY" },
+--     opencode  = { file = "~/.local/share/opencode/auth.json", strip_refresh = true },
+--   },
+return {}

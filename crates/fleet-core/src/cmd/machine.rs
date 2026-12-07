@@ -21,6 +21,7 @@ fn endpoints(cfg: &Config) -> Vec<MachineConfig> {
             p.provider.clone(),
             p.api_url.clone(),
             p.api_key_env.clone(),
+            p.api_key.as_ref().map(|(n, _)| n.clone()),
             if p.provider == "local" {
                 Some(p.name.clone())
             } else {
@@ -163,6 +164,7 @@ pub async fn publish_loop(once: bool) -> Result<()> {
     let profile = MachineConfig {
         name: "self".into(),
         provider: mf.provider.clone(),
+        api_key: None,
         api_key_env: Some(mf.api_key_env.clone()),
         api_url: mf.api_url.clone(),
         template: None,
@@ -181,6 +183,7 @@ pub async fn publish_loop(once: bool) -> Result<()> {
         fleet_source: String::new(),
         fleet_ref: String::new(),
         setup: vec![],
+        credentials: vec![],
     };
     let adapter = adapter_for(&profile)?;
     let engine = crate::snapshot::Engine::new(cfg).merged_lookups(false);
@@ -378,22 +381,7 @@ async fn background(
     }
 }
 
-/// Logins with every refresh token removed, so only the laptop ever refreshes them.
-pub fn strip_refresh(v: &mut serde_json::Value) {
-    match v {
-        serde_json::Value::Object(m) => {
-            m.retain(|k, _| {
-                let k = k.to_ascii_lowercase().replace(['_', '-'], "");
-                k != "refresh" && k != "refreshtoken"
-            });
-            for x in m.values_mut() {
-                strip_refresh(x);
-            }
-        }
-        serde_json::Value::Array(a) => a.iter_mut().for_each(strip_refresh),
-        _ => {}
-    }
-}
+pub use crate::credentials::strip_refresh;
 
 /// `fleet creds sync`: push each profile's `files` (laptop login files) to the provider as
 /// secrets, refresh tokens removed. Returns `(secret, pushed)` per file; unchanged files
@@ -436,24 +424,6 @@ pub async fn creds_sync(cfg: &Config, only: Option<&str>) -> Result<Vec<(String,
         }
     }
     Ok(out)
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn refresh_tokens_are_removed() {
-        let mut v = serde_json::json!({
-            "anthropic": {"type": "oauth", "access": "a", "refresh": "r", "expires": 1},
-            "mcp": {"grafana": {"tokens": {"accessToken": "x", "refreshToken": "y", "refresh_token": "z"}}}
-        });
-        super::strip_refresh(&mut v);
-        let s = v.to_string();
-        assert!(
-            !s.contains("\"r\"") && !s.contains("\"y\"") && !s.contains("\"z\""),
-            "{s}"
-        );
-        assert!(s.contains("\"access\":\"a\"") && s.contains("\"accessToken\":\"x\""));
-    }
 }
 
 #[cfg(test)]

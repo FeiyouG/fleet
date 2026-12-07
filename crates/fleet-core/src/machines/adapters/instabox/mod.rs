@@ -39,11 +39,18 @@ pub struct InstaBox {
 
 impl InstaBox {
     pub fn from_config(cfg: &MachineConfig) -> Result<Self> {
+        let mut api = Api::new(
+            cfg.api_url.as_deref().unwrap_or(DEFAULT_API),
+            cfg.api_key_env.as_deref().unwrap_or(DEFAULT_KEY_ENV),
+        );
+        if let Some((name, def)) = &cfg.api_key {
+            use anyhow::Context as _;
+            let r = crate::credentials::adapters::resolve_source(def)
+                .with_context(|| format!("machines.{}.api_key (credentials.{name})", cfg.name))?;
+            api.key_source = Some(api::KeySource::new(name, r.into()));
+        }
         Ok(Self {
-            api: Api::new(
-                cfg.api_url.as_deref().unwrap_or(DEFAULT_API),
-                cfg.api_key_env.as_deref().unwrap_or(DEFAULT_KEY_ENV),
-            ),
+            api,
             keys_dir: crate::config::data_dir().join("instabox"),
             mosh: cfg.mosh,
         })

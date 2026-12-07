@@ -4,15 +4,17 @@
 -- profile; `fleet task <name> --machine <profile>` overrides it.
 --
 --   machines = {
---     ibx = {
+--     instabox = {
 --       provider = "instabox",
---       api_key_env = "INSTABOX_API_KEY",          -- env var holding the API key
+--       api_key = "instabox",                      -- API key from credentials.instabox
+--                                                  -- (unset: $INSTABOX_API_KEY, see api_key_env)
 --       snapshot = "fleet-monid-services",         -- or template = "agent-browser"
 --       size = { vcpus = 4, mem_mib = 8192 },
 --       per_task = true,                           -- one machine per agent (false: shared)
 --       idle_min = 30, max_run_min = -1,           -- pause after idle; -1 = no run cap
---       secrets = { "GITLAB_TOKEN", "ANTHROPIC_API_KEY" },   -- InstaBox proxy secrets (names)
---       files = { [".local/share/opencode/auth.json"] = "OPENCODE_AUTH" },  -- file secrets
+--       credentials = { "gitlab", "opencode" },    -- pushed by fleet (see credentials/mod.lua)
+--       secrets = { "GITLAB_TOKEN" },              -- optional: InstaBox proxy secrets (names)
+--       files = { [".local/share/opencode/auth.json"] = "OPENCODE_AUTH" },  -- optional: InstaBox file secrets
 --       workdir = "/data/home/src",                -- where repos and worktrees live
 --     },
 --   },

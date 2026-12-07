@@ -321,12 +321,14 @@ async fn start_remote(
     let origin = git::remote_url(&repo.repo, "origin")
         .await
         .context("the repo has no `origin` remote to clone on the machine")?;
+    let creds = crate::credentials::read_for_profile(cfg, &task.machine).await?;
     let machines = adapter_for(&task.machine)?;
     let m = remote::acquire(&task.machine, machines.as_ref(), &slug, log).await?;
     let on = remote::On {
         adapter: machines.as_ref(),
         id: m.id.clone(),
     };
+    remote::deliver_credentials(&on, &m.name, &creds, log).await?;
     let layout = remote::Layout::new(&task.machine, &repo.name);
     log(&format!(
         "prepare {} (tmux, git, {})",

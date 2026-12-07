@@ -22,9 +22,9 @@ A task SHALL run on the machine profile resolved in this order: CLI/popup, proje
 global task, project defaults, global defaults (`defaults.machine`).
 
 #### Scenario: Task picks a cloud profile
-- **WHEN** `tasks.review.machine = "ibx"` and the user starts the review task with no
+- **WHEN** `tasks.review.machine = "instabox"` and the user starts the review task with no
   override
-- **THEN** the agent runs on a machine created from profile `ibx`
+- **THEN** the agent runs on a machine created from profile `instabox`
 
 #### Scenario: CLI override
 - **WHEN** the user runs `fleet task review --machine laptop`
@@ -45,8 +45,8 @@ profile with `per_task = false` SHALL reuse a running machine of that profile wh
 exists, and the machine SHALL be deleted when its last task closes.
 
 #### Scenario: Per-task machine
-- **WHEN** agent `fix-a` starts on profile `ibx` with `per_task = true`
-- **THEN** a machine `ibx-fix-a` is created and holds session `fix-a` and worktree `fix-a`
+- **WHEN** agent `fix-a` starts on profile `instabox` with `per_task = true`
+- **THEN** a machine `instabox-fix-a` is created and holds session `fix-a` and worktree `fix-a`
 
 #### Scenario: Shared machine
 - **WHEN** two agents start on a `per_task = false` profile
@@ -56,7 +56,7 @@ exists, and the machine SHALL be deleted when its last task closes.
 Starting an agent SHALL fail when an open task with the same name exists on any machine.
 
 #### Scenario: Name taken remotely
-- **WHEN** `fix-a` is open on `ibx-fix-a` and the user starts `fix-a` on the laptop
+- **WHEN** `fix-a` is open on `instabox-fix-a` and the user starts `fix-a` on the laptop
 - **THEN** start fails and names the machine that already has `fix-a`
 
 ### Requirement: tmux on every machine
@@ -64,7 +64,7 @@ Every agent fleet starts SHALL run in a tmux session on its machine. `fleet mach
 SHALL report whether `tmux`, `git` and the harness are present on a machine.
 
 #### Scenario: Doctor on a machine without tmux
-- **WHEN** `fleet machine doctor ibx-fix-a` runs on a machine without tmux
+- **WHEN** `fleet machine doctor instabox-fix-a` runs on a machine without tmux
 - **THEN** it reports tmux as missing and exits non-zero
 
 ### Requirement: Machine states
@@ -73,7 +73,7 @@ Fleet SHALL report each machine's state as one of `running`, `starting`, `paused
 Listing machines MUST NOT wake a paused machine.
 
 #### Scenario: Paused machine listed
-- **WHEN** the TUI refreshes while `ibx-fix-c` is paused
+- **WHEN** the TUI refreshes while `instabox-fix-c` is paused
 - **THEN** it shows `paused` and the machine stays paused
 
 ### Requirement: Machine control without automatic pausing
@@ -82,7 +82,7 @@ for adapters that support each verb, and SHALL report "not supported" otherwise.
 SHALL NOT pause or stop a machine on its own; the provider's idle rule does.
 
 #### Scenario: Keep awake
-- **WHEN** the user runs `fleet machine keep ibx-feat-b 2h`
+- **WHEN** the user runs `fleet machine keep instabox-feat-b 2h`
 - **THEN** the provider does not idle-pause the machine for 2 hours
 
 #### Scenario: Unsupported verb
@@ -94,7 +94,7 @@ Attaching to an agent or session on a paused machine SHALL resume the machine an
 attach, keeping the tmux session and agent intact.
 
 #### Scenario: Attach after idle pause
-- **WHEN** the user attaches to `fix-c` on paused `ibx-fix-c`
+- **WHEN** the user attaches to `fix-c` on paused `instabox-fix-c`
 - **THEN** the machine resumes and the user lands in the `fix-c` session with the agent
   still waiting where it was
 
@@ -104,7 +104,7 @@ machine's provider metadata. The laptop SHALL read remote agent state from the p
 machine list, never by running a command inside a machine during a refresh.
 
 #### Scenario: Plan ready on a cloud machine
-- **WHEN** the agent on `ibx-feat-b` submits a plan
+- **WHEN** the agent on `instabox-feat-b` submits a plan
 - **THEN** the laptop shows the agent as waiting on a plan within one remote refresh, and
   the notification fires as for local agents
 

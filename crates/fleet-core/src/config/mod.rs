@@ -33,9 +33,13 @@ pub struct Config {
     pub agents: BTreeMap<String, AgentDef>,
     /// Tasks by name.
     pub tasks: BTreeMap<String, TaskDef>,
-    /// Machine profiles by the user's name for them (`laptop`, `ibx`).
+    /// Machine profiles by the user's name for them (`laptop`, `instabox`).
     #[serde(default)]
     pub machines: BTreeMap<String, MachineDef>,
+    /// Credentials by name, defined once and pushed to the machines whose profile lists them
+    /// (see `config/default/credentials/mod.lua`).
+    #[serde(default)]
+    pub credentials: BTreeMap<String, CredentialDef>,
     /// The fleet server (see `config/default/server/mod.lua`).
     #[serde(default)]
     pub server: ServerConfig,
@@ -289,6 +293,9 @@ impl From<&ResolvedAgent> for AgentConfig {
 pub struct MachineDef {
     /// `local` | `instabox`. Required.
     pub provider: Option<String>,
+    /// Credential (`credentials.<name>`) holding the provider's API key. Unset = read the
+    /// variable named by `api_key_env`.
+    pub api_key: Option<String>,
     /// Environment variable holding the provider's API key (instabox: `INSTABOX_API_KEY`).
     pub api_key_env: Option<String>,
     /// Provider API base URL (instabox: `https://api.instabox.sh`).
@@ -327,6 +334,28 @@ pub struct MachineDef {
     /// Extra shell commands `fleet machine snapshot` runs before saving (e.g. image pulls).
     #[serde(default, deserialize_with = "lua_string_list_opt")]
     pub setup: Option<Vec<String>>,
+    /// Names of `credentials.<name>` pushed to this profile's machines.
+    #[serde(default, deserialize_with = "lua_string_list_opt")]
+    pub credentials: Option<Vec<String>>,
+}
+
+/// One credential as written in config: exactly one source and at least one target
+/// (`crate::credentials::resolve` checks and resolves it).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CredentialDef {
+    /// Source: a shell command whose stdout (trailing newline removed) is the value.
+    pub cmd: Option<String>,
+    /// Source: a file on this computer (`~` expanded).
+    pub file: Option<String>,
+    /// Source: a variable in fleet's own environment.
+    pub from_env: Option<String>,
+    /// Target: a variable exported in every shell on the machine.
+    pub env: Option<String>,
+    /// Target: a file, relative to the machine's home.
+    pub path: Option<String>,
+    /// Remove OAuth refresh tokens from a JSON value (only this computer refreshes).
+    pub strip_refresh: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -340,6 +369,8 @@ pub struct SizeDef {
 pub struct MachineConfig {
     pub name: String,
     pub provider: String,
+    /// The credential holding the provider's API key (its name and definition), when set.
+    pub api_key: Option<(String, CredentialDef)>,
     pub api_key_env: Option<String>,
     pub api_url: Option<String>,
     pub template: Option<String>,
@@ -358,6 +389,8 @@ pub struct MachineConfig {
     pub fleet_source: String,
     pub fleet_ref: String,
     pub setup: Vec<String>,
+    /// Names of the credentials pushed to this profile's machines.
+    pub credentials: Vec<String>,
 }
 
 fn default_machine() -> String {
@@ -727,6 +760,10 @@ impl Config {
         let cloud = provider != "local";
         Some(MachineConfig {
             name: name.to_string(),
+            api_key: m
+                .api_key
+                .as_ref()
+                .and_then(|k| self.credentials.get(k).map(|d| (k.clone(), d.clone()))),
             api_key_env: m.api_key_env.clone(),
             api_url: m.api_url.clone(),
             template: m.template.clone(),
@@ -748,6 +785,7 @@ impl Config {
                 .unwrap_or_else(|| "https://github.com/FeiyouG/fleet".into()),
             fleet_ref: m.fleet_ref.clone().unwrap_or_else(|| "main".into()),
             setup: m.setup.clone().unwrap_or_default(),
+            credentials: m.credentials.clone().unwrap_or_default(),
             provider,
         })
     }
@@ -1235,6 +1273,92 @@ mod tests {
                 .to_string(),
         );
         assert!(e.contains("defaults.machine"), "{e}");
+    }
+
+    #[test]
+    fn credentials_config() {
+        let base = r#"agents = { opencode = { harness = "opencode" } }, defaults = { agent = "opencode" },"#;
+        // Shipped: none defined.
+        let c = Config::from_lua(&format!("return {{ {base} }}"), "t").unwrap();
+        assert!(c.credentials.is_empty());
+
+        let c = Config::from_lua(
+            &format!(
+                r#"return {{ {base} credentials = {{ gitlab = {{ cmd = "glab config get token", env = "GITLAB_TOKEN" }},
+                     oc = {{ file = "~/.local/share/opencode/auth.json", strip_refresh = true }} }},
+                     machines = {{ ibx = {{ provider = "instabox", credentials = {{ "gitlab", "oc" }} }} }} }}"#
+            ),
+            "t",
+        )
+        .unwrap();
+        assert_eq!(c.machine("ibx").unwrap().credentials, vec!["gitlab", "oc"]);
+        assert!(c.warnings.is_empty(), "{:?}", c.warnings);
+
+        let err = |src: String| Config::from_lua(&src, "t").unwrap_err().to_string();
+        let e = err(format!(
+            r#"return {{ {base} credentials = {{ g = {{ cmd = "x", from_env = "Y", env = "T" }} }} }}"#
+        ));
+        assert!(
+            e.contains("credentials.g: exactly one of cmd, file, from_env"),
+            "{e}"
+        );
+        let e = err(format!(
+            r#"return {{ {base} machines = {{ ibx = {{ provider = "instabox", credentials = {{ "gitlub" }} }} }} }}"#
+        ));
+        assert!(
+            e.contains(r#"machines.ibx.credentials: "gitlub" is not defined"#),
+            "{e}"
+        );
+
+        // A credential and an InstaBox file secret on the same file.
+        let e = err(format!(
+            r#"return {{ {base} credentials = {{ oc = {{ file = "~/.local/share/opencode/auth.json" }} }},
+                 machines = {{ instabox = {{ provider = "instabox", credentials = {{ "oc" }},
+                   files = {{ [".local/share/opencode/auth.json"] = "OPENCODE_AUTH" }} }} }} }}"#
+        ));
+        assert!(
+            e.contains(r#"machines.instabox: credential "oc" and files both write ~/.local/share/opencode/auth.json"#),
+            "{e}"
+        );
+        // A pushed credential needs a target; an api_key one does not.
+        let e = err(format!(
+            r#"return {{ {base} credentials = {{ k = {{ cmd = "x" }} }},
+                 machines = {{ instabox = {{ provider = "instabox", credentials = {{ "k" }} }} }} }}"#
+        ));
+        assert!(
+            e.contains(r#"machines.instabox.credentials: "k" has no target"#),
+            "{e}"
+        );
+        let c = Config::from_lua(
+            &format!(
+                r#"return {{ {base} credentials = {{ k = {{ cmd = "x" }} }},
+                     machines = {{ instabox = {{ provider = "instabox", api_key = "k" }} }} }}"#
+            ),
+            "t",
+        )
+        .unwrap();
+        let (n, d) = c.machine("instabox").unwrap().api_key.unwrap();
+        assert_eq!((n.as_str(), d.cmd.as_deref()), ("k", Some("x")));
+        let e = err(format!(
+            r#"return {{ {base} machines = {{ instabox = {{ provider = "instabox", api_key = "nope" }} }} }}"#
+        ));
+        assert!(
+            e.contains(r#"machines.instabox.api_key: "nope" is not defined"#),
+            "{e}"
+        );
+
+        // Listing them on the laptop profile is only a warning; a typo'd key is flagged.
+        let c = Config::from_lua(
+            &format!(
+                r#"return {{ {base} credentials = {{ g = {{ cmd = "x", env = "T", strip_refrsh = true }} }},
+                     machines = {{ laptop = {{ credentials = {{ "g" }} }} }} }}"#
+            ),
+            "t",
+        )
+        .unwrap();
+        let w = c.warnings.join("\n");
+        assert!(w.contains("not pushed to a `local` machine"), "{w}");
+        assert!(w.contains("credentials.g.strip_refrsh"), "{w}");
     }
 
     #[test]

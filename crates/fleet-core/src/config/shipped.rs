@@ -37,6 +37,10 @@ pub const FILES: &[(&str, &str)] = &[
         include_str!("../../../../config/default/machines/mod.lua"),
     ),
     (
+        "credentials/mod.lua",
+        include_str!("../../../../config/default/credentials/mod.lua"),
+    ),
+    (
         "server/mod.lua",
         include_str!("../../../../config/default/server/mod.lua"),
     ),

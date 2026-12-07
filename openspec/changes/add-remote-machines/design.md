@@ -350,7 +350,8 @@ an OAuth file, re-run at least every 8 h.
 **Why it is deferred, not final.** This path ties the config to one vendor: secret names live
 in InstaBox, and moving to another provider means re-creating every secret there.
 
-**Deferred design: the laptop pushes its own credentials (provider-neutral).**
+**Deferred design: the laptop pushes its own credentials (provider-neutral).** Built in
+`openspec/changes/portable-credentials` (2026-12-06), which supersedes the sketch below.
 
 - Config names laptop **sources**, once, at the top level; profiles list them by name:
   ```lua

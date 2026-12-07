@@ -14,6 +14,8 @@ pub struct Reach {
     pub profile: MachineConfig,
     pub adapter: Box<dyn MachineAdapter>,
     pub task: Task,
+    /// Where the profile's credentials are read (nothing is read until a push).
+    pub credentials: Box<dyn crate::credentials::CredentialStore>,
 }
 
 impl Reach {
@@ -52,11 +54,34 @@ pub fn reach(cfg: &Config, task: Task) -> Result<Reach> {
         profile,
         adapter,
         task,
+        credentials: crate::credentials::store(cfg),
     })
 }
 
-/// Attach to the task's tmux session (wakes the machine).
+/// Push the profile's credentials before you use the machine (attach). A failure is returned
+/// as a warning: you can still reach a machine whose credentials broke. Wakes a paused
+/// machine (it is about to be attached anyway).
+pub async fn refresh_credentials(r: &Reach) -> Option<String> {
+    if r.profile.credentials.is_empty() {
+        return None;
+    }
+    r.adapter.resume(&r.task.machine_id).await.ok();
+    let res = crate::credentials::push(
+        r.adapter.as_ref(),
+        &r.task.machine_id,
+        r.credentials.as_ref(),
+        &r.profile.credentials,
+    )
+    .await;
+    res.err()
+        .map(|e| format!("credentials not pushed to {}: {e:#}", r.task.machine))
+}
+
+/// Attach to the task's tmux session (wakes the machine), after pushing its credentials.
 pub async fn attach(r: &Reach) -> Result<()> {
+    if let Some(w) = refresh_credentials(r).await {
+        eprintln!("warning: {w}");
+    }
     super::start::attach_remote(&r.on(), &r.task.tmux_session).await
 }
 
