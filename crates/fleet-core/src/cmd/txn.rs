@@ -35,7 +35,8 @@ pub enum Restore {
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum Step {
     /// Registry `closed_at`. Undo: reopen.
-    CloseTask { slug: String },
+    /// `slug` is the address shown; `workspace` the workspace id closed.
+    CloseTask { slug: String, workspace: String },
     /// A `fleet agent rename` link at an old path. Undo: re-create it.
     RemoveSymlink { path: PathBuf, target: PathBuf },
     /// Kill an agent (its tmux pane, else SIGTERM) and wait for it to exit. No undo; the
@@ -129,7 +130,7 @@ impl Step {
 
     pub fn describe(&self) -> String {
         match self {
-            Step::CloseTask { slug } => format!("close registry task {slug}"),
+            Step::CloseTask { slug, .. } => format!("close workspace {slug}"),
             Step::RemoveSymlink { path, target } => {
                 format!("remove symlink {} → {}", tilde(path), tilde(target))
             }
@@ -403,7 +404,7 @@ pub struct Real;
 impl Exec for Real {
     async fn run(&self, s: &Step) -> Result<()> {
         match s {
-            Step::CloseTask { slug } => Registry::open()?.close(slug),
+            Step::CloseTask { workspace, .. } => Registry::open()?.close(workspace),
             Step::RemoveSymlink { path, .. } => match std::fs::remove_file(path) {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
                 r => r.map_err(Into::into),
@@ -447,7 +448,7 @@ impl Exec for Real {
 
     async fn undo(&self, s: &Step) -> Result<()> {
         match s {
-            Step::CloseTask { slug } => Registry::open()?.reopen(slug),
+            Step::CloseTask { workspace, .. } => Registry::open()?.reopen(workspace),
             Step::RemoveSymlink { path, target } => {
                 if path.is_symlink() {
                     return Ok(());
@@ -616,7 +617,10 @@ mod tests {
                 path: "/w/old".into(),
                 target: "/w/t".into(),
             },
-            Step::CloseTask { slug: "t".into() },
+            Step::CloseTask {
+                slug: "t".into(),
+                workspace: "w_t".into(),
+            },
         ]
     }
 

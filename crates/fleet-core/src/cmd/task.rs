@@ -1716,3 +1716,142 @@ mod tests {
         assert!(PRE_PUSH.contains("*+*"));
     }
 }
+
+// ───────────────────────── adopt ─────────────────────────
+
+/// The local machine profile's name (`laptop` unless config names it otherwise).
+pub fn local_profile_name(cfg: &Config) -> String {
+    let mut names: Vec<&String> = cfg.machines.keys().collect();
+    names.sort();
+    names
+        .into_iter()
+        .find(|n| cfg.machine(n).is_some_and(|m| m.provider == "local"))
+        .cloned()
+        .unwrap_or_else(|| "laptop".into())
+}
+
+/// `fleet task adopt <path>`: register an untracked worktree (and the agent running in it)
+/// as a task with one workspace. The agent keeps running where it is; `fleet restart` moves
+/// it into the workspace's host session.
+pub async fn adopt(engine: &Engine, path: &Path, name: Option<&str>) -> Result<String> {
+    let cfg = &engine.config;
+    let path = crate::procs::canon(path);
+    if !path.is_dir() {
+        bail!("{} is not a folder", path.display());
+    }
+    let reg = Registry::open()?;
+    if !reg.tasks_for_path(&path)?.is_empty() {
+        bail!("{} is already a workspace of an open task", path.display());
+    }
+    let common = crate::worktrees::git::git(
+        &path,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )
+    .await
+    .with_context(|| format!("{} is not a git checkout", path.display()))?;
+    let main = PathBuf::from(common.trim())
+        .parent()
+        .map(Path::to_path_buf)
+        .context("the main clone")?;
+    let project = super::close::project_for_main(cfg, &main);
+    if cfg.project(&project.name).is_none() {
+        bail!(
+            "{} belongs to {}, which is not a configured project (fleet project add)",
+            path.display(),
+            main.display()
+        );
+    }
+    let branch = crate::worktrees::git::git(&path, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .await
+        .ok()
+        .map(|b| b.trim().to_string())
+        .filter(|b| !b.is_empty());
+    let name = match name {
+        Some(n) => n.to_string(),
+        None => path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .context("folder name")?,
+    };
+    if !slug::is_valid(&name) {
+        bail!("`{name}` is not a valid task name; pass --name");
+    }
+    check_unique(&reg, &name)?;
+
+    let snap = engine.snapshot(false).await;
+    let run = snap
+        .task_views
+        .iter()
+        .filter(|t| t.untracked)
+        .flat_map(|t| t.workspaces.iter())
+        .filter(|w| !w.remote && crate::procs::canon(&w.path) == path)
+        .find_map(|w| w.agent.as_ref().and_then(|a| a.run.clone()));
+
+    let machine = local_profile_name(cfg);
+    let task = TaskRec {
+        id: new_id("t"),
+        name: name.clone(),
+        old_names: vec![],
+        project: project.name.clone(),
+        kind: "start".into(),
+        branch: branch.clone(),
+        base: Some(project.base.clone()),
+        title: run.as_ref().and_then(|r| r.title.clone()),
+        prompt: None,
+        context: None,
+        preset: None,
+        machine: machine.clone(),
+        review_source: None,
+        review_id: None,
+        head_sha: None,
+        created_at: Utc::now(),
+        closed_at: None,
+    };
+    let ws_name = run
+        .as_ref()
+        .map(|r| r.adapter.clone())
+        .unwrap_or_else(|| "me".into());
+    let ws = WorkspaceRec {
+        id: new_id("w"),
+        task_id: task.id.clone(),
+        name: ws_name.clone(),
+        machine: machine.clone(),
+        machine_id: machine.clone(),
+        machine_name: machine.clone(),
+        path: path.clone(),
+        old_paths: vec![],
+        local_branch: branch,
+        host: hosts::group_name(&name, &ws_name),
+        layout: Layout::Windows,
+        reviewed_sha: None,
+        created_at: Utc::now(),
+        closed_at: None,
+    };
+    let agent = run.as_ref().map(|r| AgentRec {
+        id: new_id("a"),
+        task_id: task.id.clone(),
+        workspace_id: ws.id.clone(),
+        name: r.adapter.clone(),
+        harness: r.adapter.clone(),
+        profile: r.adapter.clone(),
+        model: r.model.clone(),
+        mode: r.mode.clone(),
+        conversation_id: r.session_id.clone(),
+        port: r.port,
+        prompt: None,
+        brief_sha: None,
+        stopped: false,
+        created_at: Utc::now(),
+        closed_at: None,
+    });
+    let mut reg = reg;
+    reg.create_task(
+        &task,
+        Some(NewWorkspace {
+            ws,
+            agent,
+            terminals: vec![],
+        }),
+    )?;
+    Ok(format!("{name}/{ws_name}"))
+}

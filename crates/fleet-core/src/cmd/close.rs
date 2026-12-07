@@ -193,7 +193,9 @@ pub struct Target {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskFacts {
+    /// The workspace's address (`task/workspace`).
     pub slug: String,
+    pub workspace_id: String,
     pub session: String,
     /// (old path, link target) of each rename symlink still on disk.
     pub symlinks: Vec<(PathBuf, PathBuf)>,
@@ -918,7 +920,8 @@ pub async fn gather(r: &Resolved, fleet: &Fleet) -> Result<Facts> {
                 .filter(|o| o.is_symlink())
                 .filter_map(|o| std::fs::read_link(o).ok().map(|tg| (o.clone(), tg)))
                 .collect(),
-            slug: t.slug,
+            slug: t.address(),
+            workspace_id: t.workspace_id,
             session: t.tmux_session,
         })
         .collect();
@@ -1128,6 +1131,7 @@ pub fn plan(f: &Facts, opts: &CloseOpts) -> Result<ClosePlan> {
     for t in &f.tasks {
         steps.push(Step::CloseTask {
             slug: t.slug.clone(),
+            workspace: t.workspace_id.clone(),
         });
         for (path, target) in &t.symlinks {
             steps.push(Step::RemoveSymlink {
@@ -1331,6 +1335,7 @@ mod tests {
             keep_branch: None,
             tasks: vec![TaskFacts {
                 slug: "feat-x".into(),
+                workspace_id: "w_featx".into(),
                 session: "feat-x".into(),
                 symlinks: vec![("/w/wip-ab12".into(), "/w/feat-x".into())],
             }],
