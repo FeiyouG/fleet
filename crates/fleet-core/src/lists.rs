@@ -568,3 +568,158 @@ impl Fleet {
         self
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{
+        Activity, AgentView, Overall, OverviewRow, TaskState, TerminalView, WorkspaceView,
+    };
+    use crate::registry::Layout;
+
+    fn run(pid: u32, id: &str) -> AgentRow {
+        AgentRow {
+            machine: None,
+            adapter: "opencode".into(),
+            pid,
+            cwd: format!("/w/fix-a+{id}").into(),
+            session_id: Some(format!("ses_{pid}")),
+            title: Some("t".into()),
+            mode: Some("plan".into()),
+            model: Some("m".into()),
+            activity: Activity::Working,
+            running_tool: None,
+            plan_url: None,
+            plan_title: None,
+            port: None,
+            last_activity: None,
+            pane_target: Some(format!("fix-a+{id}:agent.0")),
+            pending: vec![],
+            control_url: None,
+            control_token: None,
+            agent_id: Some(format!("a_{id}")),
+            address: Some(format!("fix-a/{id}")),
+        }
+    }
+
+    fn ws(id: &str, r: Option<AgentRow>, terms: &[&str]) -> WorkspaceView {
+        WorkspaceView {
+            id: format!("w_{id}"),
+            task_id: "t_1".into(),
+            name: id.into(),
+            address: format!("fix-a/{id}"),
+            machine: "laptop".into(),
+            machine_id: "laptop".into(),
+            machine_name: "laptop".into(),
+            remote: false,
+            path: format!("/w/fix-a+{id}").into(),
+            local_branch: Some(format!("fix/a+{id}")),
+            worktree: None,
+            agent: r.map(|r| AgentView {
+                id: format!("a_{id}"),
+                name: id.into(),
+                address: format!("fix-a/{id}"),
+                harness: "opencode".into(),
+                profile: "opencode".into(),
+                model: Some("m".into()),
+                mode: Some("plan".into()),
+                conversation_id: r.session_id.clone(),
+                activity: r.activity,
+                stopped: None,
+                paused: false,
+                untracked: false,
+                run: Some(r),
+            }),
+            terminals: terms
+                .iter()
+                .map(|t| TerminalView {
+                    id: format!("x_{id}{t}"),
+                    name: t.to_string(),
+                    address: format!("fix-a/{id}/{t}"),
+                    command: None,
+                    running: true,
+                })
+                .collect(),
+            pending: vec![],
+            host: format!("fix-a+{id}"),
+            layout: Layout::Windows,
+        }
+    }
+
+    /// The task lists round-trip: `assemble(split(f))` gives back the same task views, with
+    /// each agent's live run put back from `/v1/agents`.
+    #[test]
+    fn task_lists_round_trip() {
+        let (a, b) = (run(11, "opencode"), run(12, "claude"));
+        let task = TaskView {
+            id: "t_1".into(),
+            name: "fix-a".into(),
+            old_names: vec!["wip-x7k2".into()],
+            project: Some("demo".into()),
+            kind: "start".into(),
+            branch: Some("fix/a".into()),
+            base: Some("main".into()),
+            title: Some("Fix the limiter".into()),
+            prompt: Some("fix it".into()),
+            context: Some("ctx".into()),
+            preset: Some("start".into()),
+            machine: Some("laptop".into()),
+            review: None,
+            state: TaskState::Working,
+            untracked: false,
+            created_at: None,
+            last_activity: None,
+            workspaces: vec![
+                ws("opencode", Some(a.clone()), &["term-1", "term-2"]),
+                ws("claude", Some(b.clone()), &["term-1"]),
+                ws("me", None, &["term-1"]),
+            ],
+        };
+        let parked = TaskView {
+            id: "t_2".into(),
+            name: "parked".into(),
+            workspaces: vec![],
+            state: TaskState::Parked,
+            ..task.clone()
+        };
+        let f = Fleet {
+            overview: vec![OverviewRow {
+                overall: Overall::Working,
+                worktree: None,
+                dir: "/w".into(),
+                agents: vec![a, b],
+                panes: vec![],
+                reviews: vec![],
+                last_activity: None,
+            }],
+            task_views: vec![task, parked],
+            ..Default::default()
+        };
+        let l = split(&f);
+        assert_eq!(l.tasks.len(), 2);
+        assert_eq!(l.workspaces.len(), 3);
+        assert_eq!(l.terminals.len(), 4);
+        assert_eq!(l.tasks[0].key, "task:t_1");
+        assert_eq!(
+            l.tasks[0].agent_keys,
+            vec!["agent:a_opencode", "agent:a_claude"]
+        );
+        assert!(l.tasks[0].task.workspaces.is_empty(), "not sent twice");
+        assert!(l.workspaces[0]
+            .workspace
+            .agent
+            .as_ref()
+            .unwrap()
+            .run
+            .is_none());
+        assert_eq!(l.workspaces[0].run_key.as_deref(), Some("agent:a_opencode"));
+        // Through JSON, as the server sends it.
+        let mut back = Lists::default();
+        for n in RESOURCES {
+            back.set(n, &l.body(n).unwrap()).unwrap();
+        }
+        let g = assemble(&back);
+        assert_eq!(g.task_views, f.task_views);
+        assert_eq!(g.tasks.len(), 3, "a brief per workspace");
+    }
+}
