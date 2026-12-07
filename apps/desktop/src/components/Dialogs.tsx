@@ -1,10 +1,11 @@
 // The TUI's popups as dialogs: Start, Close (shows the plan first), gc, Rename, confirm.
 import { useEffect, useState } from "react";
+import { ChevronDown, ChevronRight } from "lucide-react";
 import { actions } from "@/api/actions";
 import type { ClosePreview } from "@/api/types";
 import { useApp } from "@/state";
-import { Button } from "./ui/button";
-import { Dialog, Field, inputClass } from "./ui/dialog";
+import { Button, Kbd } from "./ui/button";
+import { Dialog, DialogFoot, Field, inputClass } from "./ui/dialog";
 
 export function Dialogs() {
   const { dialog, open } = useApp();
@@ -22,8 +23,8 @@ export function Dialogs() {
     case "confirm":
       return (
         <Dialog open onOpenChange={(v) => !v && close()} title={dialog.title} description={dialog.body}>
-          <div className="flex justify-end gap-2">
-            <Button onClick={close}>Cancel</Button>
+          <DialogFoot>
+            <Button variant="ghost" onClick={close}>Cancel</Button>
             <Button
               variant="danger"
               autoFocus
@@ -34,7 +35,7 @@ export function Dialogs() {
             >
               Confirm
             </Button>
-          </div>
+          </DialogFoot>
         </Dialog>
       );
   }
@@ -84,77 +85,67 @@ function StartDialog({ repo: initial, onClose }: { repo?: string; onClose: () =>
     });
   };
   return (
-    <Dialog open onOpenChange={(v) => !v && onClose()} title="New task" description="A new worktree and an agent working on your prompt.">
-      <div className="grid grid-cols-2 gap-3">
+    <Dialog open onOpenChange={(v) => !v && onClose()} title="New task" description="A fresh worktree and branch, and an agent working on your prompt.">
+      <textarea
+        autoFocus
+        className={`${inputClass} min-h-[148px] resize-none text-[15px] leading-[1.55]`}
+        value={prompt}
+        onChange={(e) => setPrompt(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && e.metaKey) void submit();
+        }}
+        placeholder="What should the agent do?"
+      />
+      <div className="mt-4 grid grid-cols-4 gap-2.5">
         <Field label="Project">
-          <select className={inputClass} value={repo} onChange={(e) => setRepo(e.target.value)}>
-            {cfg?.projects.map((p) => <option key={p.name}>{p.name}</option>)}
-          </select>
+          <Choice value={repo} onChange={setRepo} options={(cfg?.projects ?? []).map((p) => [p.name, p.name])} />
         </Field>
         <Field label="Task">
-          <select className={inputClass} value={task} onChange={(e) => setTask(e.target.value)}>
-            {startTasks.map((t) => (
-              <option key={t.name} value={t.name}>
-                {t.label}
-              </option>
-            ))}
-          </select>
+          <Choice value={task} onChange={setTask} options={startTasks.map((t) => [t.name, t.label])} />
         </Field>
         <Field label="Agent">
-          <select className={inputClass} value={agent} onChange={(e) => setAgent(e.target.value)}>
-            {cfg?.agents.map((a) => <option key={a}>{a}</option>)}
-          </select>
+          <Choice value={agent} onChange={setAgent} options={(cfg?.agents ?? []).map((a) => [a, a])} />
         </Field>
         <Field label="Machine">
-          <select className={inputClass} value={machine} onChange={(e) => setMachine(e.target.value)}>
-            {cfg?.machines.map((m) => <option key={m}>{m}</option>)}
-          </select>
+          <Choice value={machine} onChange={setMachine} options={(cfg?.machines ?? []).map((m) => [m, m])} />
         </Field>
-        <Field label="Mode">
-          <select className={inputClass} value={mode} onChange={(e) => setMode(e.target.value)}>
-            <option value="">default ({cfg?.default_mode})</option>
-            {modes.map((m) => <option key={m}>{m}</option>)}
-          </select>
-        </Field>
-        <Field label="Model">
-          <input
-            className={inputClass}
-            list="models"
-            value={model}
-            placeholder="default"
-            onChange={(e) => setModel(e.target.value)}
-          />
-          <datalist id="models">
-            {models.map((m) => <option key={m} value={m} />)}
-          </datalist>
-        </Field>
-        <div className="col-span-2">
-          <Field label="Name (optional: the agent picks one)">
-            <input className={inputClass} value={name} onChange={(e) => setName(e.target.value)} placeholder="fix-login-redirect" />
+      </div>
+      <details className="group mt-4">
+        <summary className="flex list-none items-center gap-1.5 text-[13.5px] font-medium text-ink-2 hover:text-ink [&::-webkit-details-marker]:hidden">
+          <ChevronRight size={13} className="transition-transform group-open:rotate-90" />
+          Name, mode and model
+        </summary>
+        <div className="mt-3 grid grid-cols-3 gap-2.5">
+          <Field label="Name">
+            <input className={inputClass} value={name} onChange={(e) => setName(e.target.value)} placeholder="the agent picks one" />
           </Field>
-        </div>
-        <div className="col-span-2">
-          <Field label="Prompt">
-            <textarea
-              autoFocus
-              className={`${inputClass} min-h-[120px] resize-y`}
-              value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && e.metaKey) void submit();
-              }}
-              placeholder="What should the agent do?"
+          <Field label="Mode">
+            <Choice
+              value={mode}
+              onChange={setMode}
+              options={[["", `default${cfg?.default_mode ? ` (${cfg.default_mode})` : ""}`], ...modes.map((m) => [m, m] as [string, string])]}
             />
           </Field>
+          <Field label="Model">
+            <input
+              className={inputClass}
+              list="models"
+              value={model}
+              placeholder="default"
+              onChange={(e) => setModel(e.target.value)}
+            />
+            <datalist id="models">
+              {models.map((m) => <option key={m} value={m} />)}
+            </datalist>
+          </Field>
         </div>
-      </div>
-      <div className="mt-3 flex items-center justify-end gap-2">
-        <span className="mr-auto text-[11px] text-zinc-500">⌘Enter starts</span>
-        <Button onClick={onClose}>Cancel</Button>
-        <Button variant="default" disabled={!repo || !prompt.trim()} onClick={submit}>
-          Start
+      </details>
+      <DialogFoot hint="The agent plans first and waits for your review.">
+        <Button variant="ghost" onClick={onClose}>Cancel</Button>
+        <Button variant="default" size="md" disabled={!repo || !prompt.trim()} onClick={submit}>
+          Launch <Kbd className="border-on-primary/25 text-on-primary/70">⌘↵</Kbd>
         </Button>
-      </div>
+      </DialogFoot>
     </Dialog>
   );
 }
@@ -169,35 +160,35 @@ function CloseDialog({ target, name, onClose }: { target: string; name: string; 
     actions.closePlan(target, force).then(setPlan, (e) => setErr(String(e)));
   }, [target, force]);
   return (
-    <Dialog open onOpenChange={(v) => !v && onClose()} title={`Close ${name}`} description="Everything below happens in one go; each step says how to undo it.">
-      {err && <div className="text-[12px] text-red-400">{err}</div>}
-      {!plan && !err && <div className="text-[12px] text-zinc-500">Planning (checks the branch is safe to delete)…</div>}
+    <Dialog open onOpenChange={(v) => !v && onClose()} title={`Close ${name}`} description="Everything below happens in one go. Each step says how to undo it.">
+      {err && <div className="text-[14px] text-bad">{err}</div>}
+      {!plan && !err && <div className="beacon text-[14px] text-ink-3">Checking the branch is safe to delete…</div>}
       {plan && (
-        <div className="space-y-2 text-[12px]">
-          <div className="text-zinc-300">{plan.title}</div>
-          <ol className="space-y-0.5">
+        <div className="space-y-3 text-[14px]">
+          <div className="text-ink">{plan.title}</div>
+          <ol className="overflow-hidden rounded-[10px] border border-line">
             {plan.steps.map(([d, u], i) => (
-              <li key={i} className="flex gap-2">
-                <span className="w-4 text-zinc-600">{i + 1}</span>
-                <span className="selectable flex-1">{d}</span>
-                <span className="text-zinc-500">{u}</span>
+              <li key={i} className="flex gap-3 border-line px-3.5 py-2.5 [&:not(:first-child)]:border-t">
+                <span className="num w-5 text-[13px] text-ink-3">{String(i + 1).padStart(2, "0")}</span>
+                <span className="selectable flex-1 text-ink">{d}</span>
+                <span className="text-[13px] text-ink-3">{u}</span>
               </li>
             ))}
           </ol>
           {plan.notes.map((n, i) => (
-            <div key={i} className="text-zinc-500">
-              note: {n}
+            <div key={i} className="text-[13.5px] text-ink-2">
+              {n}
             </div>
           ))}
           {plan.blockers.length > 0 && (
-            <div className="rounded-md border border-red-500/30 bg-red-500/10 p-2 text-red-300">
+            <div className="rounded-[10px] border border-bad/40 px-3.5 py-3 text-bad">
               <div className="font-medium">{force ? "These will be lost:" : "Refused: this would be lost"}</div>
               {plan.blockers.map((b, i) => (
-                <div key={i} className="selectable font-mono text-[11px]">
+                <div key={i} className="selectable mt-1 font-mono text-[12.5px]">
                   {b}
                 </div>
               ))}
-              <label className="mt-1 flex items-center gap-1.5 text-[11.5px]">
+              <label className="mt-2 flex items-center gap-2 text-[13.5px] text-ink">
                 <input type="checkbox" checked={force} onChange={(e) => setForce(e.target.checked)} /> Close anyway
                 (force)
               </label>
@@ -205,8 +196,8 @@ function CloseDialog({ target, name, onClose }: { target: string; name: string; 
           )}
         </div>
       )}
-      <div className="mt-3 flex justify-end gap-2">
-        <Button onClick={onClose}>Cancel</Button>
+      <DialogFoot>
+        <Button variant="ghost" onClick={onClose}>Cancel</Button>
         <Button
           variant="danger"
           disabled={!plan || plan.blocked}
@@ -217,7 +208,7 @@ function CloseDialog({ target, name, onClose }: { target: string; name: string; 
         >
           Close task
         </Button>
-      </div>
+      </DialogFoot>
     </Dialog>
   );
 }
@@ -232,26 +223,26 @@ function GcDialog({ onClose }: { onClose: () => void }) {
     actions.gcPlan().then(setP, (e) => setErr(String(e)));
   }, []);
   return (
-    <Dialog open onOpenChange={(v) => !v && onClose()} title="Clean up finished work (gc)" description="Merged and stale worktrees, closed the way Close does.">
-      {err && <div className="text-[12px] text-red-400">{err}</div>}
-      {!p && !err && <div className="text-[12px] text-zinc-500">Looking for finished worktrees…</div>}
+    <Dialog open onOpenChange={(v) => !v && onClose()} title="Finished work" description="Merged and stale worktrees, closed the way Close does.">
+      {err && <div className="text-[14px] text-bad">{err}</div>}
+      {!p && !err && <div className="beacon text-[14px] text-ink-3">Looking for finished worktrees…</div>}
       {p && (
-        <div className="space-y-1 text-[12px]">
-          {p.items.length === 0 && <div className="text-zinc-500">Nothing to clean.</div>}
+        <div className="space-y-1.5 text-[14px]">
+          {p.items.length === 0 && <div className="text-ink-3">Nothing to clean. Everything is still in use.</div>}
           {p.items.map((t, i) => (
-            <div key={i} className="selectable whitespace-pre-wrap font-mono text-[11.5px]">
+            <div key={i} className="selectable whitespace-pre-wrap rounded-[8px] border border-line px-3 py-2 font-mono text-[12.5px] text-ink">
               {t}
             </div>
           ))}
           {p.blocked.map(([n, r]) => (
-            <div key={n} className="text-zinc-500">
+            <div key={n} className="text-[13.5px] text-ink-3">
               blocked: {n} ({r})
             </div>
           ))}
         </div>
       )}
-      <div className="mt-3 flex justify-end gap-2">
-        <Button onClick={onClose}>Cancel</Button>
+      <DialogFoot>
+        <Button variant="ghost" onClick={onClose}>Cancel</Button>
         <Button
           variant="danger"
           disabled={!p || p.items.length === 0}
@@ -266,7 +257,7 @@ function GcDialog({ onClose }: { onClose: () => void }) {
         >
           Clean {p?.items.length ?? ""}
         </Button>
-      </div>
+      </DialogFoot>
     </Dialog>
   );
 }
@@ -279,7 +270,7 @@ function RenameDialog({ old, onClose }: { old: string; onClose: () => void }) {
     void app.run(`rename ${old}`, async () => `renamed to ${await actions.rename(old, v)}`);
   };
   return (
-    <Dialog open onOpenChange={(x) => !x && onClose()} title={`Rename ${old}`} description="The branch, worktree folder and tmux session follow.">
+    <Dialog open onOpenChange={(x) => !x && onClose()} title={old} description="The branch, worktree folder and tmux session follow.">
       <input
         autoFocus
         className={inputClass}
@@ -287,12 +278,41 @@ function RenameDialog({ old, onClose }: { old: string; onClose: () => void }) {
         onChange={(e) => setV(e.target.value)}
         onKeyDown={(e) => e.key === "Enter" && submit()}
       />
-      <div className="mt-3 flex justify-end gap-2">
-        <Button onClick={onClose}>Cancel</Button>
+      <DialogFoot>
+        <Button variant="ghost" onClick={onClose}>Cancel</Button>
         <Button variant="default" disabled={!v.trim() || v === old} onClick={submit}>
           Rename
         </Button>
-      </div>
+      </DialogFoot>
     </Dialog>
+  );
+}
+
+/** A select that looks like the app's inputs, with the app's own chevron. */
+function Choice({
+  value,
+  onChange,
+  options,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  options: [string, string][];
+}) {
+  return (
+    <span className="relative block">
+      <select
+        className={`${inputClass} appearance-none truncate pr-8`}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+      >
+        {options.length === 0 && <option value="">—</option>}
+        {options.map(([v, l]) => (
+          <option key={v} value={v}>
+            {l}
+          </option>
+        ))}
+      </select>
+      <ChevronDown size={14} className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-ink-3" />
+    </span>
   );
 }

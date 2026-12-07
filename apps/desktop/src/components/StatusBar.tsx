@@ -1,0 +1,77 @@
+// The telemetry strip along the bottom: the whole fleet at a glance, and the server link.
+// A count filters the list to that status; clicking it again shows everything.
+import { RefreshCw } from "lucide-react";
+import { connect, useFleet } from "@/api/server";
+import { shell } from "@/api/shell";
+import type { StatusFilter } from "@/api/types";
+import { cn } from "@/lib/cn";
+import { bucketOverall } from "@/lib/organise";
+import { ago, statusInfo, toneBg } from "@/lib/status";
+import { useApp } from "@/state";
+
+const SHOWN: StatusFilter[] = ["needs_you", "working", "ready", "failed", "idle", "merged"];
+
+export function StatusBar() {
+  const app = useApp();
+  const { link, lists, error } = useFleet();
+  const counts = new Map<StatusFilter, number>();
+  for (const w of lists.worktrees) {
+    if (w.is_main) continue;
+    const b = bucketOverall(w.overall);
+    counts.set(b, (counts.get(b) ?? 0) + 1);
+  }
+  const lamp = link === "attached" ? "bg-ok" : link === "error" ? "bg-bad" : "beacon bg-amber";
+  return (
+    <footer className="flex h-[30px] shrink-0 items-center gap-1 border-t border-line bg-panel px-3 text-[12.5px] text-ink-3">
+      {SHOWN.filter((s) => counts.get(s)).map((s) => {
+        const i = statusInfo[s];
+        const on = app.prefs.status === s;
+        return (
+          <button
+            key={s}
+            title={on ? "Show every status" : `Only ${i.label.toLowerCase()}`}
+            onClick={() => {
+              if (app.view === "machines") app.setView("agents");
+              app.updatePrefs((p) => ({ ...p, status: on ? null : s }));
+            }}
+            className={cn(
+              "flex h-[22px] items-center gap-1.5 rounded-full px-2 transition-colors hover:bg-hover hover:text-ink-2",
+              on && "bg-select text-ink",
+            )}
+          >
+            <span
+              className={cn(
+                "h-[6px] w-[6px] rounded-full",
+                toneBg[i.tone],
+                s === "needs_you" && "lamp-warn",
+                s === "working" && "lamp-info beacon",
+              )}
+            />
+            <span className="num text-ink-2">{counts.get(s)}</span>
+            {i.label.toLowerCase()}
+          </button>
+        );
+      })}
+      <span className="flex-1" />
+      {link === "error" ? (
+        <button className="flex items-center gap-1.5 px-2 text-bad" title={error ?? ""} onClick={() => connect(true)}>
+          <span className="h-[6px] w-[6px] rounded-full bg-bad" />
+          {error?.includes("version") ? "Server on another version. Restart it" : "No server. Retry"}
+        </button>
+      ) : (
+        <span className="flex items-center gap-1.5 px-2" title={error ?? undefined}>
+          <span className={cn("h-[6px] w-[6px] rounded-full", lamp)} />
+          {link === "attached" ? "Connected" : "Reconnecting"}
+          <span className="text-ink-3/70">· updated {ago(lists.meta.taken_at)} ago</span>
+        </span>
+      )}
+      <button
+        title="Refresh now (⌘R); ⇧⌘R also asks the forge"
+        onClick={() => shell.refresh().catch(() => {})}
+        className="grid h-[22px] w-[22px] place-items-center rounded-full hover:bg-hover hover:text-ink"
+      >
+        <RefreshCw size={12} strokeWidth={2} />
+      </button>
+    </footer>
+  );
+}

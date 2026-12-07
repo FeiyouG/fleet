@@ -170,8 +170,14 @@ browser can follow). It shows what the TUI shows and does what the TUI does:
   lose work), gc, push, pull, review agents, machine pause/resume/…, and `⌘K` for all of them;
 - a notification when an agent starts waiting on you or a task turns failed or ready.
 
-![Plan](apps/desktop/docs/plan.png)
-![Review](apps/desktop/docs/review.png)
+It follows the macOS appearance (light or dark). Drag the window by its header; `⌘+`, `⌘−` and
+`⌘0` scale everything and the size is remembered. Review-bot comments render as on the forge
+(folded sections, icons), with anything that could run code removed. The design is in
+[`apps/desktop/BRAND.md`](apps/desktop/BRAND.md).
+
+![A task waiting on its plan](apps/desktop/docs/plan-dark.png)
+![An MR with a review-bot thread](apps/desktop/docs/review-dark.png)
+![The same MR in light mode](apps/desktop/docs/review-light.png)
 
 It reads from the fleet server (it starts one when none runs) and makes changes itself, with the
 same code the TUI uses; there is no other backend. Run it from a checkout (needs Node 22+, pnpm
@@ -188,7 +194,7 @@ pnpm dev                                # a read-only preview in your browser at
 The app finds `fleet` on your login shell's `PATH` (or `$FLEET_BIN`) and must be the same
 version as the server; after an upgrade it offers to restart the server.
 `scripts/desktop-demo.sh` starts a scratch fleet (stub agents, one with a plan, a stub `gh` with
-one PR) to try it without touching your own tasks.
+one PR and a review-bot comment) to try it without touching your own tasks.
 
 ### Config: `~/.config/fleet/init.lua`
 

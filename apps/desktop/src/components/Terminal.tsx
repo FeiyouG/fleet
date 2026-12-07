@@ -7,6 +7,35 @@ import { actions, type TermSpec } from "@/api/actions";
 
 let seq = 0;
 
+/** The terminal follows the app's tokens (light or dark), with the ANSI colours tuned to them. */
+function themeFromTokens() {
+  const v = (n: string) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+  const dark = matchMedia("(prefers-color-scheme: dark)").matches;
+  return {
+    background: v("--term-bg"),
+    foreground: v("--ink"),
+    cursor: v("--ink"),
+    cursorAccent: v("--term-bg"),
+    selectionBackground: dark ? "rgba(255,91,31,0.28)" : "rgba(228,71,12,0.18)",
+    black: dark ? "#2c2f36" : "#15161a",
+    brightBlack: v("--ink-3"),
+    red: v("--bad"),
+    brightRed: v("--bad"),
+    green: v("--ok"),
+    brightGreen: v("--ok"),
+    yellow: v("--amber"),
+    brightYellow: v("--amber"),
+    blue: dark ? "#7fa8ff" : "#2f5bd3",
+    brightBlue: dark ? "#9dbcff" : "#3b6ae0",
+    magenta: v("--merged"),
+    brightMagenta: v("--merged"),
+    cyan: v("--scan"),
+    brightCyan: v("--scan"),
+    white: dark ? "#c9c6bf" : "#5c5b56",
+    brightWhite: v("--ink"),
+  };
+}
+
 function decode(b64: string): Uint8Array {
   const s = atob(b64);
   const out = new Uint8Array(s.length);
@@ -22,11 +51,12 @@ export function Terminal({ spec, active }: { spec: TermSpec; active: boolean }) 
     const id = `t${++seq}`;
     idRef.current = id;
     const term = new XTerm({
-      fontFamily: '"SF Mono", "JetBrains Mono", Menlo, monospace',
-      fontSize: 12,
+      fontFamily: '"Geist Mono Variable", "SF Mono", Menlo, monospace',
+      fontSize: 13.5,
+      lineHeight: 1.25,
       cursorBlink: true,
       allowProposedApi: true,
-      theme: { background: "#0b0d10", foreground: "#e4e4e7", cursor: "#67e8f9" },
+      theme: themeFromTokens(),
     });
     const fit = new FitAddon();
     fitRef.current = fit;
@@ -67,5 +97,5 @@ export function Terminal({ spec, active }: { spec: TermSpec; active: boolean }) 
   useEffect(() => {
     if (active) setTimeout(() => fitRef.current?.fit(), 0);
   }, [active]);
-  return <div ref={el} className="h-full w-full bg-[#0b0d10] p-1" />;
+  return <div ref={el} className="h-full w-full px-3 py-2" />;
 }

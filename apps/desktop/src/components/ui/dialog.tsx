@@ -7,6 +7,7 @@ export function Dialog({
   onOpenChange,
   title,
   description,
+  eyebrow,
   children,
   className,
 }: {
@@ -14,26 +15,31 @@ export function Dialog({
   onOpenChange: (v: boolean) => void;
   title: string;
   description?: string;
+  /** The small instrument label above the title. */
+  eyebrow?: string;
   children: React.ReactNode;
   className?: string;
 }) {
   return (
     <D.Root open={open} onOpenChange={onOpenChange}>
       <D.Portal>
-        <D.Overlay className="fixed inset-0 z-40 bg-black/50 backdrop-blur-[2px]" />
+        <D.Overlay className="fixed inset-0 z-40 bg-[rgb(4_5_7/0.55)] backdrop-blur-[6px]" />
         <D.Content
           className={cn(
-            "fixed left-1/2 top-[12%] z-50 w-[560px] max-w-[92vw] -translate-x-1/2 rounded-xl border border-zinc-800 bg-zinc-900 p-4 shadow-2xl outline-none",
+            "rise fixed left-1/2 top-[11%] z-50 w-[600px] max-w-[92vw] -translate-x-1/2 rounded-[16px] border border-line bg-raised shadow-pop outline-none",
             className,
           )}
         >
-          <D.Title className="text-[14px] font-semibold text-zinc-100">{title}</D.Title>
-          {description ? (
-            <D.Description className="mt-1 text-[12px] text-zinc-400">{description}</D.Description>
-          ) : (
-            <D.Description className="sr-only">{title}</D.Description>
-          )}
-          <div className="mt-3">{children}</div>
+          <div className="px-6 pt-5">
+            {eyebrow && <div className="mb-1 text-[13px] text-ink-3">{eyebrow}</div>}
+            <D.Title className="text-[20px] font-semibold tracking-[-0.02em] text-ink">{title}</D.Title>
+            {description ? (
+              <D.Description className="mt-1 text-[14px] text-ink-2">{description}</D.Description>
+            ) : (
+              <D.Description className="sr-only">{title}</D.Description>
+            )}
+          </div>
+          <div className="px-6 pb-5 pt-4">{children}</div>
         </D.Content>
       </D.Portal>
     </D.Root>
@@ -41,13 +47,23 @@ export function Dialog({
 }
 
 export const inputClass =
-  "w-full rounded-md border border-zinc-700/70 bg-zinc-950/60 px-2.5 py-1.5 text-[12px] text-zinc-100 placeholder:text-zinc-600 outline-none focus:border-cyan-600";
+  "w-full rounded-[9px] border border-line-strong bg-sunken px-3 py-2 text-[14px] text-ink placeholder:text-ink-3 outline-none transition-[border-color,box-shadow] focus:border-focus focus:shadow-[0_0_0_3px_color-mix(in_srgb,var(--focus)_22%,transparent)]";
 
 export function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <label className="flex flex-col gap-1">
-      <span className="text-[11px] font-medium uppercase tracking-wide text-zinc-500">{label}</span>
+    <label className="flex flex-col gap-1.5">
+      <span className="text-[13px] font-medium text-ink-2">{label}</span>
       {children}
     </label>
+  );
+}
+
+/** The footer row every dialog ends with: a hint on the left, buttons on the right. */
+export function DialogFoot({ hint, children }: { hint?: React.ReactNode; children: React.ReactNode }) {
+  return (
+    <div className="-mx-6 -mb-5 mt-5 flex items-center justify-end gap-2 border-t border-line px-6 py-3.5">
+      {hint && <span className="mr-auto text-[13px] text-ink-3">{hint}</span>}
+      {children}
+    </div>
   );
 }

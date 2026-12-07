@@ -1,223 +1,495 @@
 // One MR/PR drawn by the app from the forge-neutral detail the server returns
 // (GET /v1/reviews/{key}, fetched with the glab/gh login you already have): description,
 // CI jobs, threads with their comments, changed files with diffs.
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
-import { ChevronDown, ChevronRight, ExternalLink, MessageSquare } from "lucide-react";
+import { Check, ChevronRight, ExternalLink, FileCode2, GitBranch, GitPullRequest, MessageSquare } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { shell } from "@/api/shell";
-import type { FileChange, ReviewDetail, ReviewRow } from "@/api/types";
+import type { Comment, FileChange, ReviewDetail, ReviewRow, Thread } from "@/api/types";
 import { cn } from "@/lib/cn";
-import { ago, ciInfo, jobTone, reviewInfo, toneClass } from "@/lib/status";
+import { ago, ciInfo, jobTone, reviewInfo, toneBg, toneClass } from "@/lib/status";
+import { Markdown } from "./Markdown";
+import { Chip } from "./TaskDetail";
 import { Button } from "./ui/button";
 
-/** Links in forge markdown open in the browser, never in the app's own window. */
-const mdComponents = {
-  a: ({ href, children }: { href?: string; children?: React.ReactNode }) => (
-    <a
-      href={href}
-      onClick={(e) => {
-        e.preventDefault();
-        if (href) void openUrl(href);
-      }}
-    >
-      {children}
-    </a>
-  ),
-};
+const open = (url: string) => void openUrl(url).catch(() => window.open(url, "_blank"));
 
-export function ReviewScreen({ reviewKey, fallback }: { reviewKey: string; fallback: ReviewRow }) {
+export function ReviewScreen({
+  reviewKey,
+  fallback,
+  compact,
+  aside,
+}: {
+  reviewKey: string;
+  fallback: ReviewRow;
+  /** Inside a task: the task header already names the branch, so the header is smaller. */
+  compact?: boolean;
+  /** Extra controls on the right of the header (the Reviews view puts its agent actions here). */
+  aside?: React.ReactNode;
+}) {
   const q = useQuery({
     queryKey: ["review", reviewKey],
     queryFn: async () => JSON.parse(await shell.fetchReview(reviewKey)) as ReviewDetail,
   });
   const r = q.data?.review ?? fallback;
   const s = reviewInfo[r.status];
+  const forge = r.source.startsWith("gitlab") ? "GitLab" : "GitHub";
   return (
-    <div className="space-y-3 p-4">
-      <div className="flex items-start gap-2">
-        <div className="min-w-0 flex-1">
-          <div className="selectable text-[14px] font-semibold">
-            <span className="text-zinc-500">{r.display_id}</span> {r.title}
+    <div className="pb-10">
+      <header className={cn("px-8", compact ? "pt-5" : "pt-7")}>
+        <div className="flex items-start gap-4">
+          <div className="min-w-0 flex-1">
+            {!compact && <div className="text-[13px] text-ink-3">{r.source.split(":")[1] ?? r.source}</div>}
+            <h1
+              className={cn(
+                "selectable font-semibold tracking-[-0.02em] text-ink",
+                compact ? "text-[20px] leading-[1.25]" : "mt-1.5 text-[28px] leading-[1.15] tracking-[-0.03em]",
+              )}
+            >
+              <span className="num font-normal text-ink-3">{r.display_id}</span> {r.title}
+            </h1>
           </div>
-          <div className="mt-0.5 text-[11.5px] text-zinc-500">
-            <span className="selectable">
-              {r.source_branch} → {r.target_branch}
-            </span>{" "}
-            · by {r.author} · updated {ago(r.updated_at)} ago
+          <div className="flex shrink-0 items-center gap-2 pt-1">
+            {aside}
+            <Button variant="secondary" onClick={() => open(r.url)}>
+              <ExternalLink size={14} strokeWidth={1.75} /> {forge}
+            </Button>
           </div>
         </div>
-        <Button variant="ghost" onClick={() => openUrl(r.url)}>
-          <ExternalLink size={12} /> Open in browser
-        </Button>
-      </div>
-      <div className="flex flex-wrap gap-1.5 text-[11.5px]">
-        <Chip className={toneClass[s.tone]}>{s.label}</Chip>
-        {r.status !== "ci_failed" && (
-          <Chip className={toneClass[ciInfo[r.ci].tone]}>
-            {ciInfo[r.ci].glyph} {ciInfo[r.ci].label}
+        <div className="mt-4 flex flex-wrap items-center gap-1.5">
+          <Chip>
+            <GitPullRequest size={13} strokeWidth={2} className={toneClass[s.tone]} />
+            <span className={toneClass[s.tone]}>{s.label}</span>
           </Chip>
-        )}
-        <Chip>
-          {r.approvals.length ? `approved by ${r.approvals.join(", ")}` : "no approvals"}
-        </Chip>
-        <Chip className={r.threads.unresolved ? "text-amber-400" : ""}>
-          <MessageSquare size={11} className="mr-1 inline" />
-          {r.threads.unresolved} unresolved / {r.threads.total}
-        </Chip>
-      </div>
-
-      {q.isLoading && <div className="text-[12px] text-zinc-500">Loading the review…</div>}
-      {q.error && (
-        <div className="rounded-md border border-red-500/30 bg-red-500/10 p-2 text-[12px] text-red-300">
-          {String(q.error)}
+          {r.status !== "ci_failed" && (
+            <Chip>
+              <span className={toneClass[ciInfo[r.ci].tone]}>{ciInfo[r.ci].glyph}</span>
+              {ciInfo[r.ci].label}
+            </Chip>
+          )}
+          <Chip>
+            <MessageSquare size={13} strokeWidth={2} className="text-ink-3" />
+            {r.threads.unresolved ? (
+              <span className="text-signal">{r.threads.unresolved} open</span>
+            ) : (
+              <span>All resolved</span>
+            )}
+            <span className="num text-ink-3">{r.threads.total}</span>
+          </Chip>
+          <Chip>
+            <Check size={13} strokeWidth={2} className={r.approvals.length ? "text-ok" : "text-ink-3"} />
+            {r.approvals.length ? r.approvals.join(", ") : <span className="text-ink-2">No approvals</span>}
+          </Chip>
+          {!compact && (
+            <Chip>
+              <GitBranch size={13} strokeWidth={2} className="text-ink-3" />
+              <span className="selectable font-mono text-[12.5px]">
+                {r.source_branch} <span className="text-ink-3">→</span> {r.target_branch}
+              </span>
+            </Chip>
+          )}
+          <span className="num px-1.5 text-[12.5px] text-ink-3">
+            {r.author} · updated {ago(r.updated_at)} ago
+          </span>
         </div>
-      )}
-      {q.data && <Body d={q.data} />}
+      </header>
+
+      <div className="mt-2 max-w-[1040px] px-8">
+        {q.isLoading && <Skeleton />}
+        {q.error && (
+          <div className="mt-6 rounded-[10px] border border-bad/40 px-4 py-3 text-[14px] text-bad">
+            {String(q.error)}
+          </div>
+        )}
+        {q.data && <Body d={q.data} />}
+      </div>
     </div>
   );
 }
 
-function Chip({ children, className }: { children: React.ReactNode; className?: string }) {
+function Skeleton() {
   return (
-    <span className={cn("rounded-full border border-zinc-800 bg-zinc-900/70 px-2 py-0.5 text-zinc-300", className)}>
-      {children}
-    </span>
+    <div className="mt-8 space-y-3">
+      {[92, 76, 84, 60].map((w, i) => (
+        <div key={i} className="beacon h-3.5 rounded bg-sunken" style={{ width: `${w}%` }} />
+      ))}
+    </div>
   );
 }
 
-function Block({ title, children }: { title: string; children: React.ReactNode }) {
+function Section({
+  title,
+  count,
+  right,
+  children,
+}: {
+  title: string;
+  count?: React.ReactNode;
+  right?: React.ReactNode;
+  children: React.ReactNode;
+}) {
   return (
-    <section>
-      <h3 className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-zinc-500">{title}</h3>
+    <section className="mt-10">
+      <div className="mb-3.5 flex items-center gap-2.5">
+        <h2 className="text-[14px] font-semibold tracking-[-0.01em] text-ink">{title}</h2>
+        {count !== undefined && <span className="num text-[12.5px] text-ink-3">{count}</span>}
+        <span className="h-px flex-1 bg-line" />
+        {right}
+      </div>
       {children}
     </section>
   );
 }
 
+type ThreadFilter = "open" | "all";
+
 function Body({ d }: { d: ReviewDetail }) {
+  const open_ = d.threads.filter((t) => t.resolvable && !t.resolved).length;
+  const [filter, setFilter] = useState<ThreadFilter>(open_ ? "open" : "all");
+  const shown = d.threads.filter((t) => filter === "all" || !t.resolvable || !t.resolved);
   return (
     <>
-      <Block title="Description">
-        <div className="markdown selectable rounded-lg border border-zinc-800/80 bg-zinc-900/40 px-3 py-2 text-[12.5px] leading-relaxed">
-          {d.description.trim() ? (
-            <ReactMarkdown remarkPlugins={[remarkGfm]} components={mdComponents}>
-              {d.description}
-            </ReactMarkdown>
-          ) : (
-            <span className="text-zinc-500">No description.</span>
-          )}
-        </div>
-      </Block>
+      <Section title="Description">
+        {d.description.trim() ? (
+          <Collapsible max={420} on="canvas">
+            <Markdown>{d.description}</Markdown>
+          </Collapsible>
+        ) : (
+          <div className="text-[14px] text-ink-3">No description.</div>
+        )}
+      </Section>
+
       {d.pipeline.length > 0 && (
-        <Block title="Pipeline">
-          <div className="flex flex-wrap gap-1.5">
+        <Section title="Pipeline" count={d.pipeline.length}>
+          <div className="overflow-hidden rounded-[14px] border border-line bg-raised">
             {d.pipeline.map((j, i) => (
               <button
                 key={i}
-                onClick={() => j.url && openUrl(j.url)}
-                className="no-drag rounded-md border border-zinc-800 bg-zinc-900/60 px-2 py-0.5 text-[11.5px] hover:border-zinc-600"
+                onClick={() => j.url && open(j.url)}
+                className="flex w-full items-center gap-3 border-line px-4 py-2.5 text-left text-[14px] transition-colors hover:bg-hover [&:not(:first-child)]:border-t"
               >
-                <span className={toneClass[jobTone(j.status)]}>●</span> {j.stage ? `${j.stage} / ` : ""}
-                {j.name} <span className="text-zinc-500">{j.status}</span>
+                <span
+                  className={cn(
+                    "h-2 w-2 rounded-full",
+                    toneBg[jobTone(j.status)],
+                    j.status === "running" && "beacon",
+                  )}
+                />
+                {j.stage && <span className="text-ink-3">{j.stage}</span>}
+                {j.stage && <span className="text-ink-3/50">/</span>}
+                <span className="text-ink">{j.name}</span>
+                <span className={cn("ml-auto text-[13px] capitalize", toneClass[jobTone(j.status)])}>{j.status}</span>
               </button>
             ))}
           </div>
-        </Block>
+        </Section>
       )}
-      <Block title={`Threads (${d.threads.length})`}>
-        <div className="space-y-2">
-          {d.threads.length === 0 && <div className="text-[12px] text-zinc-500">No comments.</div>}
-          {d.threads.map((t, i) => (
-            <div
-              key={i}
-              className={cn(
-                "rounded-lg border bg-zinc-900/40 px-3 py-2",
-                t.resolvable && !t.resolved ? "border-amber-500/30" : "border-zinc-800/80",
-              )}
-            >
-              <div className="mb-1 flex items-center gap-2 text-[11px] text-zinc-500">
-                {t.path ? (
-                  <span className="selectable font-mono">
-                    {t.path}
-                    {t.line ? `:${t.line}` : ""}
-                  </span>
-                ) : (
-                  <span>General</span>
-                )}
-                {t.resolvable && (
-                  <span className={t.resolved ? "text-emerald-400" : "text-amber-400"}>
-                    {t.resolved ? "resolved" : "unresolved"}
-                  </span>
-                )}
-              </div>
-              {t.comments.map((c, j) => (
-                <div key={j} className="mt-1.5 text-[12.5px]">
-                  <span className="font-medium text-zinc-300">{c.author}</span>{" "}
-                  <span className="text-[11px] text-zinc-600">{ago(c.created_at)} ago</span>
-                  <div className="markdown selectable text-zinc-300">
-                    <ReactMarkdown remarkPlugins={[remarkGfm]} components={mdComponents}>
-                      {c.body}
-                    </ReactMarkdown>
-                  </div>
-                </div>
+
+      <Section
+        title="Conversation"
+        count={d.threads.length}
+        right={
+          d.threads.length > 0 && (
+            <div className="flex rounded-full bg-hover p-[3px]">
+              {(["open", "all"] as const).map((f) => (
+                <button
+                  key={f}
+                  onClick={() => setFilter(f)}
+                  className={cn(
+                    "h-6 rounded-full px-3 text-[12.5px] font-medium transition-colors",
+                    filter === f ? "bg-raised text-ink shadow-[0_0_0_1px_var(--line)]" : "text-ink-3 hover:text-ink-2",
+                  )}
+                >
+                  {f === "open" ? `Open ${open_}` : `All ${d.threads.length}`}
+                </button>
               ))}
             </div>
+          )
+        }
+      >
+        <div className="space-y-3">
+          {d.threads.length === 0 && <div className="text-[14px] text-ink-3">No comments yet.</div>}
+          {d.threads.length > 0 && shown.length === 0 && (
+            <div className="text-[14px] text-ink-3">Every thread is resolved.</div>
+          )}
+          {shown.map((t, i) => (
+            <ThreadCard key={i} t={t} />
           ))}
         </div>
-      </Block>
+      </Section>
+
       {d.truncated && (
-        <div className="text-[12px] text-amber-400">
+        <div className="mt-6 text-[14px] text-amber">
           Only the first 500 files and threads are shown. Open it on the forge for the rest.
         </div>
       )}
-      <Block title={`Files (${d.files.length})`}>
-        <div className="space-y-1">
+
+      <Section
+        title="Files"
+        count={d.files.length}
+        right={
+          <span className="num text-[12.5px]">
+            <span className="text-ok">+{d.files.reduce((n, f) => n + f.added, 0)}</span>{" "}
+            <span className="text-bad">−{d.files.reduce((n, f) => n + f.removed, 0)}</span>
+          </span>
+        }
+      >
+        <div className="overflow-hidden rounded-[14px] border border-line bg-raised">
           {d.files.map((f) => (
             <FileDiff key={f.path} f={f} />
           ))}
         </div>
-      </Block>
+      </Section>
     </>
   );
 }
 
-function FileDiff({ f }: { f: FileChange }) {
-  const [open, setOpen] = useState(false);
+const BOTS = /bot|coderabbit|renovate|dependabot|sonar|codecov/i;
+
+function ThreadCard({ t }: { t: Thread }) {
+  const resolved = t.resolvable && t.resolved;
+  const [expanded, setExpanded] = useState(!resolved);
   return (
-    <div className="rounded-md border border-zinc-800/80">
+    <article
+      className={cn(
+        "overflow-hidden rounded-[14px] border bg-raised",
+        t.resolvable && !t.resolved ? "border-line-strong" : "border-line",
+      )}
+    >
       <button
-        onClick={() => setOpen(!open)}
-        className="no-drag flex w-full items-center gap-2 px-2 py-1 text-left text-[12px] hover:bg-zinc-900"
+        onClick={() => setExpanded(!expanded)}
+        className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left transition-colors hover:bg-hover"
       >
-        {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-        <span className="w-16 text-[10.5px] uppercase text-zinc-500">{f.status}</span>
-        <span className="selectable min-w-0 flex-1 truncate font-mono text-[11.5px]">
-          {f.old_path ? `${f.old_path} → ` : ""}
-          {f.path}
-        </span>
-        <span className="text-emerald-400">+{f.added}</span>
-        <span className="text-red-400">−{f.removed}</span>
-      </button>
-      {open && (
-        <pre className="selectable max-h-[480px] overflow-auto border-t border-zinc-800/80 bg-[#0a0b0e] py-1 font-mono text-[11.5px] leading-[1.45]">
-          {f.diff.split("\n").map((l, i) => (
-            <div
-              key={i}
+        <ChevronRight size={13} className={cn("shrink-0 text-ink-3 transition-transform", expanded && "rotate-90")} />
+        {t.path ? (
+          <>
+            <FileCode2 size={14} strokeWidth={1.75} className="shrink-0 text-ink-3" />
+            <span className="selectable min-w-0 truncate font-mono text-[13px] text-ink-2">
+              {t.path}
+              {t.line ? <span className="text-ink-3">:{t.line}</span> : ""}
+            </span>
+          </>
+        ) : (
+          <>
+            <MessageSquare size={14} strokeWidth={1.75} className="shrink-0 text-ink-3" />
+            <span className="text-[13.5px] text-ink-2">General</span>
+          </>
+        )}
+        <span className="ml-auto flex shrink-0 items-center gap-3">
+          {!expanded && t.comments[0] && (
+            <span className="text-[13px] text-ink-3">
+              {t.comments[0].author}
+              {t.comments.length > 1 && ` +${t.comments.length - 1}`}
+            </span>
+          )}
+          {t.resolvable && (
+            <span
               className={cn(
-                "px-3",
-                l.startsWith("+") && "bg-emerald-500/10 text-emerald-300",
-                l.startsWith("-") && "bg-red-500/10 text-red-300",
-                l.startsWith("@@") && "text-cyan-400",
+                "flex items-center gap-1.5 rounded-full px-2 py-px text-[12.5px] font-medium",
+                t.resolved ? "text-ok" : "bg-signal-soft text-signal",
               )}
             >
-              {l || " "}
-            </div>
+              <span className={cn("h-[5px] w-[5px] rounded-full", t.resolved ? "bg-ok" : "lamp-warn bg-signal")} />
+              {t.resolved ? "Resolved" : "Open"}
+            </span>
+          )}
+        </span>
+      </button>
+      {expanded && (
+        <div className="border-t border-line">
+          {t.comments.map((c, j) => (
+            <CommentView key={j} c={c} first={j === 0} />
           ))}
-          {f.truncated && <div className="px-3 text-zinc-500">… cut here, open it in the browser for the rest</div>}
-        </pre>
+        </div>
+      )}
+    </article>
+  );
+}
+
+function Avatar({ name }: { name: string }) {
+  const bot = BOTS.test(name);
+  const letters = name
+    .replace(/[^A-Za-z0-9 _-]/g, "")
+    .split(/[\s_-]+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((w) => w[0]!.toUpperCase())
+    .join("");
+  return (
+    <span
+      className={cn(
+        "grid h-7 w-7 shrink-0 place-items-center rounded-full font-mono text-[11.5px] font-medium",
+        bot ? "border border-dashed border-line-strong text-ink-3" : "bg-select text-ink",
+      )}
+    >
+      {letters || "?"}
+    </span>
+  );
+}
+
+/** Forge user names for bots can be long ids (group_123_bot_ab12…): show a short one. */
+function displayName(a: string) {
+  if (/^group_\d+_bot_/.test(a) || /^project_\d+_bot_/.test(a)) return "bot";
+  return a.replace(/\[bot\]$/, "");
+}
+
+function CommentView({ c, first }: { c: Comment; first: boolean }) {
+  const name = displayName(c.author);
+  const bot = BOTS.test(c.author);
+  return (
+    <div className={cn("flex gap-3 px-4 py-3.5", !first && "border-t border-dashed border-line")}>
+      <Avatar name={name} />
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-2 text-[13.5px]">
+          <span className="font-medium text-ink">{name}</span>
+          {bot && (
+            <span className="rounded-full border border-line px-1.5 text-[12px] leading-[17px] text-ink-3">bot</span>
+          )}
+          <span className="num text-[12.5px] text-ink-3">{ago(c.created_at)} ago</span>
+        </div>
+        <Collapsible max={bot ? 260 : 420} className="mt-1.5">
+          <Markdown>{c.body}</Markdown>
+        </Collapsible>
+      </div>
+    </div>
+  );
+}
+
+/** Long bodies (a bot's 5,000-character walkthrough) start folded, with "Show more". */
+function Collapsible({
+  max,
+  children,
+  className,
+  on = "raised",
+}: {
+  max: number;
+  children: React.ReactNode;
+  className?: string;
+  /** The surface it sits on, so the fade matches. */
+  on?: "raised" | "canvas";
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [tall, setTall] = useState(false);
+  const [open, setOpen] = useState(false);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const check = () => setTall(el.scrollHeight > max + 40);
+    check();
+    const ro = new ResizeObserver(check);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [max]);
+  return (
+    <div className={className}>
+      <div
+        ref={ref}
+        className={cn("relative", tall && !open && "overflow-hidden")}
+        style={tall && !open ? { maxHeight: max } : undefined}
+      >
+        {children}
+        {tall && !open && (
+          <div className={cn("pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t to-transparent", on === "raised" ? "from-raised" : "from-canvas")} />
+        )}
+      </div>
+      {tall && (
+        <button onClick={() => setOpen(!open)} className="mt-2 text-[13px] font-medium text-ink-2 hover:text-ink">
+          {open ? "Show less" : "Show more"}
+        </button>
+      )}
+    </div>
+  );
+}
+
+const HUNK = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/;
+
+/** Each diff line with its old and new line numbers, as the forge shows them. */
+function numbered(diff: string) {
+  let a = 0;
+  let b = 0;
+  return diff.split("\n").map((l) => {
+    const h = HUNK.exec(l);
+    if (h) {
+      a = Number(h[1]);
+      b = Number(h[2]);
+      return { l, kind: "hunk" as const, a: "", b: "" };
+    }
+    if (l.startsWith("+")) return { l, kind: "add" as const, a: "", b: String(b++) };
+    if (l.startsWith("-")) return { l, kind: "del" as const, a: String(a++), b: "" };
+    if (l.startsWith("\\")) return { l, kind: "meta" as const, a: "", b: "" };
+    return { l, kind: "ctx" as const, a: String(a++), b: String(b++) };
+  });
+}
+
+function FileDiff({ f }: { f: FileChange }) {
+  const [open, setOpen] = useState(false);
+  const total = f.added + f.removed;
+  // Five squares, like the forge's diffstat: how big the change is, then how much of it is new.
+  const bar = total ? Math.min(5, Math.max(1, Math.ceil(Math.log10(total + 1) * 2))) : 0;
+  const adds = total ? Math.round((f.added / total) * bar) : 0;
+  return (
+    <div className="border-line [&:not(:first-child)]:border-t">
+      <button
+        onClick={() => setOpen(!open)}
+        className="flex w-full items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-hover"
+      >
+        <ChevronRight size={13} className={cn("shrink-0 text-ink-3 transition-transform", open && "rotate-90")} />
+        <span
+          className={cn(
+            "w-[64px] shrink-0 text-[12.5px]",
+            f.status === "added" ? "text-ok" : f.status === "removed" || f.status === "deleted" ? "text-bad" : "text-ink-3",
+          )}
+        >
+          {f.status}
+        </span>
+        <span className="selectable min-w-0 flex-1 truncate font-mono text-[13px] text-ink">
+          {f.old_path ? <span className="text-ink-3">{f.old_path} → </span> : null}
+          {f.path}
+        </span>
+        <span className="num shrink-0 text-[12.5px]">
+          <span className="text-ok">+{f.added}</span> <span className="text-bad">−{f.removed}</span>
+        </span>
+        <span className="flex shrink-0 gap-[2px]">
+          {Array.from({ length: 5 }, (_, i) => (
+            <span
+              key={i}
+              className={cn("h-2 w-2 rounded-[2px]", i < adds ? "bg-ok" : i < bar ? "bg-bad" : "bg-line")}
+            />
+          ))}
+        </span>
+      </button>
+      {open && (
+        <div className="selectable max-h-[560px] overflow-auto border-t border-line bg-sunken py-1.5 font-mono text-[12.5px] leading-[1.65]">
+          <table className="w-full border-collapse">
+            <tbody>
+              {numbered(f.diff).map((x, i) => (
+                <tr
+                  key={i}
+                  className={cn(
+                    x.kind === "add" && "bg-[var(--diff-add)]",
+                    x.kind === "del" && "bg-[var(--diff-del)]",
+                  )}
+                >
+                  <td className="w-12 select-none pr-2 text-right align-top text-ink-3/70">{x.a}</td>
+                  <td className="w-12 select-none pr-3 text-right align-top text-ink-3/70">{x.b}</td>
+                  <td
+                    className={cn(
+                      "whitespace-pre pr-4",
+                      x.kind === "hunk" && "py-0.5 text-scan",
+                      (x.kind === "add" || x.kind === "del") && "text-ink",
+                      x.kind === "ctx" && "text-ink-2",
+                      x.kind === "meta" && "text-ink-3",
+                    )}
+                  >
+                    {x.l || " "}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {f.truncated && <div className="px-4 py-1 text-ink-3">Cut here. Open it in the browser for the rest.</div>}
+        </div>
       )}
     </div>
   );

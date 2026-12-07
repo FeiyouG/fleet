@@ -1,9 +1,115 @@
 @import "tailwindcss";
 @import "@xterm/xterm/css/xterm.css";
+@import "@fontsource-variable/geist";
+@import "@fontsource-variable/geist-mono";
 
-@theme {
-  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
-  --font-mono: "SF Mono", "JetBrains Mono", ui-monospace, Menlo, monospace;
+/* fleet: design tokens ("Flight deck"). The guide is apps/desktop/BRAND.md.
+   Layer 1, raw values, lives only here. Layer 2, names by purpose, is what components use
+   (bg-canvas, text-ink-2, border-line, text-signal …). Dark is the hero; light follows macOS. */
+
+:root {
+  color-scheme: light;
+  /* Daylight */
+  --canvas: #f7f8fa;
+  --panel: #f0f2f5;
+  --raised: #ffffff;
+  --sunken: #eceef2;
+  --hover: rgb(12 14 18 / 0.045);
+  --select: rgb(12 14 18 / 0.07);
+  --line: rgb(12 14 18 / 0.085);
+  --line-strong: rgb(12 14 18 / 0.15);
+  --ink: #0c0e12;
+  --ink-2: #555b66;
+  --ink-3: #8a909b;
+  --primary: #0c0e12;
+  --primary-hover: #262a31;
+  --on-primary: #ffffff;
+  --signal: #b86e00;
+  --signal-soft: rgb(245 165 36 / 0.16);
+  --on-signal: #ffffff;
+  --signal-glow: rgb(245 165 36 / 0);
+  --scan: #0a7fc2;
+  --scan-glow: rgb(10 127 194 / 0);
+  --ok: #18865a;
+  --bad: #d13a45;
+  --merged: #7353de;
+  --amber: #b86e00;
+  --focus: #2f7cf6;
+  --shadow: 0 1px 2px rgb(12 14 18 / 0.06), 0 0 0 1px rgb(12 14 18 / 0.02);
+  --shadow-pop: 0 30px 70px -14px rgb(12 14 18 / 0.3), 0 0 0 1px rgb(12 14 18 / 0.06);
+  --diff-add: rgb(24 134 90 / 0.1);
+  --diff-del: rgb(209 58 69 / 0.08);
+  --term-bg: #ffffff;
+  --sky: radial-gradient(1200px 380px at 50% -160px, rgb(47 124 246 / 0.06), transparent 70%);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    /* Deep space */
+    --canvas: #0a0b0e;
+    --panel: #0d0f12;
+    --raised: #14161b;
+    --sunken: #07080a;
+    --hover: rgb(225 232 245 / 0.045);
+    --select: rgb(225 232 245 / 0.08);
+    --line: rgb(225 232 245 / 0.07);
+    --line-strong: rgb(225 232 245 / 0.13);
+    --ink: #eceef2;
+    --ink-2: #a2a8b3;
+    --ink-3: #676d78;
+    --primary: #eceef2;
+    --primary-hover: #ffffff;
+    --on-primary: #0a0b0e;
+    --signal: #f6b23e;
+    --signal-soft: rgb(246 178 62 / 0.12);
+    --on-signal: #1a1203;
+    --signal-glow: rgb(246 178 62 / 0.45);
+    --scan: #68c5ff;
+    --scan-glow: rgb(104 197 255 / 0.5);
+    --ok: #5cd69b;
+    --bad: #ff6b74;
+    --merged: #b39cff;
+    --amber: #f6b23e;
+    --focus: #68c5ff;
+    --shadow: 0 0 0 1px rgb(225 232 245 / 0.02), 0 1px 0 rgb(255 255 255 / 0.03) inset;
+    --shadow-pop: 0 40px 100px -20px rgb(0 0 0 / 0.8), 0 0 0 1px rgb(225 232 245 / 0.08);
+    --diff-add: rgb(92 214 155 / 0.09);
+    --diff-del: rgb(255 107 116 / 0.08);
+    --term-bg: #07080a;
+    --sky: radial-gradient(1100px 420px at 50% -200px, rgb(104 197 255 / 0.07), transparent 70%);
+  }
+}
+
+@theme inline {
+  --font-sans: "Geist Variable", -apple-system, system-ui, sans-serif;
+  --font-mono: "Geist Mono Variable", "SF Mono", ui-monospace, monospace;
+
+  --color-canvas: var(--canvas);
+  --color-panel: var(--panel);
+  --color-raised: var(--raised);
+  --color-sunken: var(--sunken);
+  --color-hover: var(--hover);
+  --color-select: var(--select);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-ink-3: var(--ink-3);
+  --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
+  --color-on-primary: var(--on-primary);
+  --color-signal: var(--signal);
+  --color-signal-soft: var(--signal-soft);
+  --color-focus: var(--focus);
+  --color-scan: var(--scan);
+  --color-ok: var(--ok);
+  --color-bad: var(--bad);
+  --color-merged: var(--merged);
+  --color-amber: var(--amber);
+
+  --shadow-hull: var(--shadow);
+  --shadow-pop: var(--shadow-pop);
 }
 
 html,
@@ -11,82 +117,283 @@ body,
 #root {
   height: 100%;
   margin: 0;
-  background: #0b0d10;
-  color: #e4e4e7;
+  background: var(--canvas);
+  color: var(--ink);
   font-family: var(--font-sans);
-  font-size: 13px;
+  font-size: 15px;
+  line-height: 1.5;
+  font-feature-settings: "ss01", "ss02", "cv11";
+  letter-spacing: -0.005em;
   -webkit-font-smoothing: antialiased;
   user-select: none;
   overflow: hidden;
+  cursor: default;
 }
 
-/* The macOS title bar is an overlay: this strip drags the window. */
-.drag {
-  -webkit-app-region: drag;
-}
-.no-drag {
-  -webkit-app-region: no-drag;
+button {
+  cursor: default;
 }
 
 .selectable {
   user-select: text;
 }
 
-::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
-}
-::-webkit-scrollbar-thumb {
-  background: #27272a;
-  border-radius: 4px;
+::selection {
+  background: color-mix(in srgb, var(--focus) 30%, transparent);
 }
 
+/* Small caption used above values and as section titles. Sentence case, never shouted. */
+.label {
+  font-size: 12.5px;
+  font-weight: 500;
+  letter-spacing: 0;
+  color: var(--ink-3);
+}
+
+/* Section eyebrow: the one place type is spaced out, small and quiet. */
+.eyebrow {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+
+/* The main canvas: a faint light from above, like a lit console. */
+.sky {
+  background: var(--sky), var(--canvas);
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+/* A working agent: a slow light, like an instrument that is on. */
+@keyframes beacon {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+.beacon {
+  animation: beacon 2.2s ease-in-out infinite;
+}
+
+/* Status lights: the dot glows in the dark theme, like an instrument lamp. */
+.lamp-warn {
+  box-shadow: 0 0 10px var(--signal-glow);
+}
+.lamp-info {
+  box-shadow: 0 0 10px var(--scan-glow);
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+.rise {
+  animation: rise 160ms cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+  outline: none;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--line-strong);
+  border: 3px solid transparent;
+  background-clip: padding-box;
+  border-radius: 10px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* Forge markdown: descriptions, comments, plans. */
+.markdown {
+  font-size: 15px;
+  line-height: 1.6;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.markdown > :first-child {
+  margin-top: 0;
+}
+.markdown > :last-child {
+  margin-bottom: 0;
+}
 .markdown h1,
 .markdown h2,
-.markdown h3 {
+.markdown h3,
+.markdown h4 {
   font-weight: 600;
-  margin: 0.8em 0 0.4em;
+  letter-spacing: -0.01em;
+  margin: 1.1em 0 0.4em;
+  line-height: 1.3;
 }
 .markdown h1 {
-  font-size: 1.25em;
+  font-size: 1.3em;
 }
 .markdown h2 {
-  font-size: 1.1em;
+  font-size: 1.15em;
+}
+.markdown h3,
+.markdown h4 {
+  font-size: 1em;
 }
 .markdown p,
 .markdown ul,
-.markdown ol {
-  margin: 0.4em 0;
+.markdown ol,
+.markdown pre,
+.markdown table,
+.markdown details {
+  margin: 0.55em 0;
 }
 .markdown ul {
   list-style: disc;
-  padding-left: 1.4em;
+  padding-left: 1.3em;
 }
 .markdown ol {
   list-style: decimal;
-  padding-left: 1.4em;
+  padding-left: 1.3em;
+}
+.markdown li:has(> input[type="checkbox"]) {
+  list-style: none;
+  margin-left: -1.3em;
+}
+.markdown input[type="checkbox"] {
+  accent-color: var(--ink);
+  margin: 0 0.5em 0 0;
+  vertical-align: -1px;
+}
+.markdown li::marker {
+  color: var(--ink-3);
+}
+.markdown li + li {
+  margin-top: 0.2em;
+}
+.markdown a {
+  color: var(--ink);
+  text-decoration: underline;
+  text-decoration-color: var(--line-strong);
+  text-underline-offset: 3px;
+}
+.markdown a:hover {
+  text-decoration-color: var(--ink);
 }
 .markdown code {
   font-family: var(--font-mono);
-  font-size: 0.92em;
-  background: #18181b;
-  padding: 0 4px;
+  font-size: 0.86em;
+  background: var(--sunken);
+  border: 1px solid var(--line);
+  padding: 0.05em 0.35em;
   border-radius: 4px;
 }
 .markdown pre {
-  background: #111114;
-  padding: 8px 10px;
-  border-radius: 6px;
+  background: var(--sunken);
+  border: 1px solid var(--line);
+  padding: 10px 12px;
+  border-radius: 8px;
   overflow: auto;
+  white-space: pre-wrap;
 }
-.markdown a {
-  color: #67e8f9;
+.markdown pre code {
+  background: none;
+  border: 0;
+  padding: 0;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+.markdown blockquote {
+  border-left: 2px solid var(--line-strong);
+  padding-left: 12px;
+  color: var(--ink-2);
+  margin: 0.6em 0;
 }
 .markdown table {
   border-collapse: collapse;
+  font-size: 14px;
 }
 .markdown td,
 .markdown th {
-  border: 1px solid #27272a;
-  padding: 2px 6px;
+  border: 1px solid var(--line);
+  padding: 4px 8px;
+}
+.markdown th {
+  background: var(--sunken);
+  font-weight: 600;
+}
+.markdown img {
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: middle;
+}
+.markdown hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin: 1em 0;
+}
+.markdown details {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--sunken);
+}
+.markdown details > :not(summary) {
+  margin-left: 12px;
+  margin-right: 12px;
+}
+.markdown summary {
+  list-style: none;
+  padding: 7px 12px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-2);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.markdown summary::-webkit-details-marker {
+  display: none;
+}
+.markdown summary::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform 120ms;
+  flex-shrink: 0;
+}
+.markdown details[open] > summary::before {
+  transform: rotate(45deg);
+}
+.markdown details[open] > summary {
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 8px;
+}
+.markdown dl,
+.markdown dd {
+  margin: 0;
+}
+
+/* xterm inherits the panel colour, not its own black box. */
+.xterm .xterm-viewport {
+  background: transparent !important;
 }
