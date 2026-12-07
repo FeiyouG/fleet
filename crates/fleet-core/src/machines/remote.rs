@@ -161,7 +161,7 @@ pub fn https_url(origin: &str) -> String {
 }
 
 /// Deliver credentials read earlier to the machine, logging what happened
-/// (`credentials: pushed gitlab, opencode to ibx-fix-a`). Nothing to deliver logs nothing.
+/// (`credentials on ibx-fix-a: pushed gitlab, opencode`). Nothing to deliver logs nothing.
 pub async fn deliver_credentials(
     on: &On<'_>,
     machine_name: &str,
@@ -174,7 +174,7 @@ pub async fn deliver_credentials(
     let r = crate::credentials::deliver(on.adapter, &on.id, creds)
         .await
         .with_context(|| format!("pushing credentials to {machine_name}"))?;
-    log(&format!("credentials: {} to {machine_name}", r.label()));
+    log(&format!("credentials on {machine_name}: {}", r.label()));
     Ok(())
 }
 

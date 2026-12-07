@@ -74,7 +74,7 @@ a warning and the attach MUST continue. `fleet machine snapshot` MUST NOT push c
 
 #### Scenario: Start
 - **WHEN** `fleet agent start fix-a --machine ibx` runs with `credentials = { "gitlab" }`
-- **THEN** the progress shows `credentials: pushed gitlab to ibx-fix-a` before `prepare ibx-fix-a`
+- **THEN** the progress shows `credentials on ibx-fix-a: pushed gitlab` before `prepare ibx-fix-a`
 
 #### Scenario: Broken credential
 - **WHEN** the `cmd` of a listed credential fails

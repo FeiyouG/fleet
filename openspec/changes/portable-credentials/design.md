@@ -187,8 +187,22 @@ team store.
   no value in any `exec` body, a second push makes exactly one `exec`.
 - [LOCAL] `fleet creds ls`, `ls --json`, `push laptop`, `push` with no API key, on a scratch
   config.
-- Not run: a live InstaBox machine (no API key in the implementing shell). Unverified there:
-  that `/dev/shm` exists and the files API may write to it.
+- [LIVE] InstaBox free plan, one machine from the default template, fake credential values,
+  machine deleted afterwards (2026-12-07 UTC):
+
+  | Check | Result |
+  |---|---|
+  | First push (`fleet creds push M`) | pushed gitlab, opencode, 12.4 s |
+  | `/dev/shm` | tmpfs 3.9 GiB; dir 0700, every file 0600 |
+  | Login shell | `$GITLAB_TOKEN` set |
+  | Login file | symlink to `/dev/shm/fleet/creds/opencode`; refresh token absent |
+  | Startup lines | one each in `~/.profile`, `~/.bashrc` (still one after 4 pushes) |
+  | Repeat push | `unchanged`, 2.2 s |
+  | Token changed on the laptop, `fleet creds push` (no machine named) | pushed; login shell sees the new value |
+  | Pause then resume | files kept; next push `unchanged` |
+  | `fleet agent start --machine ibx` (stub agent, public repo) | credentials step before `prepare`, start completes |
+  | git credential helper, caller with a stale `GITLAB_TOKEN` in its env | returns the current token, before and after a change |
+  | `fleet machine rm --yes` | machine deleted, task closed |
 
 ## Risks
 

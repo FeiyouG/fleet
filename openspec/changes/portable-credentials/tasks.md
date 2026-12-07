@@ -32,6 +32,6 @@
 
 ## 7. Follow-ups (not in this change)
 
-- [ ] 7.1 Live check on an InstaBox machine (`/dev/shm` and the files API)
+- [x] 7.1 Live check on an InstaBox machine (`/dev/shm` and the files API)
 - [ ] 7.2 A shared team `CredentialStore` (fleet server) and periodic pushes from the server loop
 - [ ] 7.3 Remove `files` + `fleet creds sync` once nothing uses them
