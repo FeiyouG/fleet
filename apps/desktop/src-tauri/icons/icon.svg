@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- fleet app icon. Source for every size: `pnpm tauri icon src-tauri/icons/icon.svg`.
+       The mark is src/components/Mark.tsx (24-unit grid) scaled 22x around the centre. -->
+  <defs>
+    <linearGradient id="hull" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1b1e24"/>
+      <stop offset="1" stop-color="#08090b"/>
+    </linearGradient>
+    <radialGradient id="sky" cx=".5" cy="0" r=".9">
+      <stop offset="0" stop-color="#68c5ff" stop-opacity=".22"/>
+      <stop offset="1" stop-color="#68c5ff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity=".22"/>
+      <stop offset=".4" stop-color="#ffffff" stop-opacity=".04"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity=".08"/>
+    </linearGradient>
+    <linearGradient id="lead" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#c9d1dc"/>
+    </linearGradient>
+    <clipPath id="sq"><rect x="100" y="100" width="824" height="824" rx="186"/></clipPath>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#hull)"/>
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#sky)"/>
+  <g clip-path="url(#sq)" fill="none" stroke="#e1e8f5" stroke-opacity=".06" stroke-width="3">
+    <circle cx="512" cy="540" r="170"/>
+    <circle cx="512" cy="540" r="290"/>
+    <circle cx="512" cy="540" r="410"/>
+  </g>
+  <rect x="101.5" y="101.5" width="821" height="821" rx="184.5" fill="none" stroke="url(#rim)" stroke-width="3"/>
+  <g transform="translate(512 520) scale(23) translate(-12 -11)">
+    <path d="M12 2.5 16.6 13.6 12 11.1 7.4 13.6Z" fill="url(#lead)"/>
+    <path d="M5.2 13.4 7.7 19.6 5.2 18.2 2.7 19.6Z" fill="#eceef2" fill-opacity=".42"/>
+    <path d="M18.8 13.4 21.3 19.6 18.8 18.2 16.3 19.6Z" fill="#eceef2" fill-opacity=".42"/>
+  </g>
+</svg>
