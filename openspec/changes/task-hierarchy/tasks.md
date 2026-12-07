@@ -1,8 +1,8 @@
 ## 0. Before implementing
 
-- [ ] 0.1 Archive `desktop-app` and `add-remote-machines` (both implemented), and reconcile
+- [x] 0.1 Archive `desktop-app` and `add-remote-machines` (both implemented), and reconcile
   `openspec/specs/server` (it still documents `GET /v1/fleet`).
-- [ ] 0.2 Add MODIFIED or REMOVED deltas to this change for the archived requirements it
+- [x] 0.2 Add MODIFIED or REMOVED deltas to this change for the archived requirements it
   supersedes: `tui-machines` "Tabs" and "Tree levels per tab" (Tasks first, Worktrees gone),
   "Columns"; `desktop` "Views like the TUI" and "Task detail with plan, MR and terminal";
   `machines` "tmux on every machine" (now `process-host`), "Unique agent names across
@@ -33,8 +33,10 @@ what ships.
   `reopen`, `gc`, `adopt`), `defaults.terminal` with the `left_pane` alias, `defaults.brief` and
   its review variant, `defaults.preset`; harness detection when `defaults.agent` is unset;
   `config/default/*` updated.
-- [ ] 1.4b Check that libgit2-based tools still open a clone with
+- [x] 1.4b Check that libgit2-based tools still open a clone with
   `extensions.worktreeConfig`; if not, switch D4 to a per-workspace push remote.
+  (libgit2 1.8.1 through pygit2 opens the main clone and a `+` workspace, reads the
+  workspace's `--worktree` config and its status: D4 stays. Older libgit2 was not tried.)
 - [x] 1.5 Join runs to agent rows (host process tree, then path and harness, then
   conversation id or port); untracked tasks; status roll-up (D12); strip host fields from runs.
 
@@ -51,7 +53,8 @@ what ships.
   "not pushed"; the brief and coworker notes (join, leave, push).
 - [x] 2.4 `fleet stop`, `fleet restart`, `fleet model` with `LaunchSpec.resume` (opencode
   `--session`, claude `--resume`; codex once installable), "conversation gone" error,
-  confirmation for a working agent.
+  confirmation for a working agent. (codex `resume <id>` is untested: codex was not
+  installed.)
 - [x] 2.5 `fleet close` on every address: plan, the safe-commit rule that ignores workspaces
   in the same close, parked tasks, `fleet task reopen`; `fleet task rename` (branch only before
   push) and `pending` steps; `fleet task edit`, `gc`, `adopt`.
