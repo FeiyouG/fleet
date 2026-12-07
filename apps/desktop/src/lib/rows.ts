@@ -18,6 +18,16 @@ export type Sel =
   | { kind: "review"; key: string }
   | { kind: "machine"; key: string };
 
+/** Same row? Two agents in one worktree are two rows (compare agents when both have one). */
+export function sameSel(a: Sel | null, b: Sel): boolean {
+  if (!a || a.kind !== b.kind) return false;
+  if (a.kind === "task" && b.kind === "task") {
+    if (a.agent && b.agent) return a.agent === b.agent;
+    return a.worktree ? a.worktree === b.worktree : a.agent === b.agent;
+  }
+  return "key" in a && "key" in b && a.key === b.key;
+}
+
 export interface TaskRow {
   sel: Sel;
   worktree?: WorktreeItem;

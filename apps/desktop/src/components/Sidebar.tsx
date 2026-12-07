@@ -8,6 +8,7 @@ import type { Group, Sort, StatusFilter } from "@/api/types";
 import { cn } from "@/lib/cn";
 import { arrange, GROUPS, matches, organise, SORTS, STATUS_ORDER, type Section } from "@/lib/organise";
 import {
+  sameSel,
   agentRows,
   machinesByProvider,
   reviewRows,
@@ -29,12 +30,7 @@ import {
 } from "@/lib/status";
 import { useApp } from "@/state";
 
-export function sameSel(a: Sel | null, b: Sel): boolean {
-  if (!a || a.kind !== b.kind) return false;
-  if (a.kind === "task" && b.kind === "task")
-    return a.worktree ? a.worktree === b.worktree : a.agent === b.agent;
-  return "key" in a && "key" in b && a.key === b.key;
-}
+export { sameSel };
 
 /** The rows of the current view in display order (for the list and for arrow keys). */
 export function useSections() {

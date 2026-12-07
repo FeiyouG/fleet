@@ -20,7 +20,7 @@ The app SHALL show the TUI's four views (Agents, Machines, Worktrees, Reviews) a
 Agents, Worktrees and Reviews with the shared view settings (see the `views` capability). A
 row SHALL show the state glyph and colour the TUI uses for the same state. The list SHALL be
 filterable by text. It SHALL update after every `changed` event, fetching only the lists the
-event names.
+event names; a list whose fetch failed SHALL be fetched again until it succeeds.
 
 #### Scenario: An agent starts waiting on a plan
 - **WHEN** an agent's state turns to waiting on a plan
@@ -31,8 +31,10 @@ Selecting a task SHALL show its agents, worktree, task and review, with tabs for
 plan, the MR/PR and a terminal. The plan tab SHALL show the agent's live plan page inside the
 app. The MR tab SHALL show the review's description, CI jobs, threads with comments and
 changed files with diffs from `GET /v1/reviews/{key}`, without asking the user to log in to
-the forge. The terminal tab SHALL attach to the agent's tmux pane (or a cloud task through
-fleet); closing it MUST NOT stop the agent.
+the forge, and links in it SHALL open in the browser. The terminal tab SHALL attach to the
+agent's tmux pane (or a cloud task through fleet) only while the user has it open for that
+task; selecting another task MUST NOT attach to it, and closing the tab MUST NOT stop the
+agent.
 
 #### Scenario: Read an MR without a forge login
 - **WHEN** the user opens the MR tab of a task whose branch has an open PR
@@ -42,13 +44,23 @@ fleet); closing it MUST NOT stop the agent.
 - **WHEN** the user closes the terminal tab attached to an agent
 - **THEN** the tmux session and the agent keep running
 
+#### Scenario: Select another task after using the terminal
+- **WHEN** the user opened the terminal on one task, then selects another task
+- **THEN** nothing attaches to the other task until its terminal tab is opened
+
 ### Requirement: Actions run like the TUI's
 The app SHALL offer the TUI's actions: new task, start or re-run a review agent, send a
 message, stop, rename, close (showing what would be removed and refusing what would lose work
 unless forced), gc, push, pull, bring a pane to the front in the terminal app, and the
 machine verbs (pause, resume, keep awake, idle pause, stop or start, delete). Each SHALL act on
 a fresh snapshot taken by the app, with the same rules as the TUI, and ask the server to
-refresh afterwards. Destructive actions MUST ask for confirmation.
+refresh afterwards. Destructive actions MUST ask for confirmation. Close and gc MUST apply the
+plan the dialog showed, refusing what changed since, and close SHALL name the worktree by its
+path.
+
+#### Scenario: gc while a PR merges
+- **WHEN** the gc dialog lists one worktree and another worktree's PR merges before the user confirms
+- **THEN** only the listed worktree is closed
 
 #### Scenario: Close a task with unpushed work
 - **WHEN** the user closes a task whose branch has a commit in no merged review

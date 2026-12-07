@@ -13,6 +13,21 @@ import { cn } from "@/lib/cn";
 import { ago, ciInfo, jobTone, reviewInfo, toneClass } from "@/lib/status";
 import { Button } from "./ui/button";
 
+/** Links in forge markdown open in the browser, never in the app's own window. */
+const mdComponents = {
+  a: ({ href, children }: { href?: string; children?: React.ReactNode }) => (
+    <a
+      href={href}
+      onClick={(e) => {
+        e.preventDefault();
+        if (href) void openUrl(href);
+      }}
+    >
+      {children}
+    </a>
+  ),
+};
+
 export function ReviewScreen({ reviewKey, fallback }: { reviewKey: string; fallback: ReviewRow }) {
   const q = useQuery({
     queryKey: ["review", reviewKey],
@@ -88,7 +103,9 @@ function Body({ d }: { d: ReviewDetail }) {
       <Block title="Description">
         <div className="markdown selectable rounded-lg border border-zinc-800/80 bg-zinc-900/40 px-3 py-2 text-[12.5px] leading-relaxed">
           {d.description.trim() ? (
-            <ReactMarkdown remarkPlugins={[remarkGfm]}>{d.description}</ReactMarkdown>
+            <ReactMarkdown remarkPlugins={[remarkGfm]} components={mdComponents}>
+              {d.description}
+            </ReactMarkdown>
           ) : (
             <span className="text-zinc-500">No description.</span>
           )}
@@ -141,7 +158,9 @@ function Body({ d }: { d: ReviewDetail }) {
                   <span className="font-medium text-zinc-300">{c.author}</span>{" "}
                   <span className="text-[11px] text-zinc-600">{ago(c.created_at)} ago</span>
                   <div className="markdown selectable text-zinc-300">
-                    <ReactMarkdown remarkPlugins={[remarkGfm]}>{c.body}</ReactMarkdown>
+                    <ReactMarkdown remarkPlugins={[remarkGfm]} components={mdComponents}>
+                      {c.body}
+                    </ReactMarkdown>
                   </div>
                 </div>
               ))}
@@ -149,6 +168,11 @@ function Body({ d }: { d: ReviewDetail }) {
           ))}
         </div>
       </Block>
+      {d.truncated && (
+        <div className="text-[12px] text-amber-400">
+          Only the first 500 files and threads are shown. Open it on the forge for the rest.
+        </div>
+      )}
       <Block title={`Files (${d.files.length})`}>
         <div className="space-y-1">
           {d.files.map((f) => (

@@ -135,7 +135,8 @@ export function TaskDetail({ sel }: { sel: Extract<Sel, { kind: "task" }> }) {
           {review && <ReviewScreen reviewKey={reviewKey(review)} fallback={review} />}
         </TabsContent>
         <TabsContent value="terminal" forceMount hidden={tab !== "terminal"} className="min-h-0 flex-1">
-          <TerminalTab name={name} w={w} agent={agent} active={tab === "terminal"} />
+          {/* Keyed by the selection: a new task starts closed, so nothing attaches until the tab is shown. */}
+          <TerminalTab key={key} name={name} w={w} agent={agent} active={tab === "terminal"} />
         </TabsContent>
       </Tabs>
       <ActionBar name={name} w={w} agent={agent} />
@@ -257,7 +258,7 @@ function TerminalTab({
       </div>
       <div className="min-h-0 flex-1">
         {opened && spec ? (
-          <Terminal key={`${mode}:${name}`} spec={spec} active={active} />
+          <Terminal key={JSON.stringify(spec)} spec={spec} active={active} />
         ) : (
           <Empty text={spec ? "" : "No tmux pane for this agent."} />
         )}
@@ -314,7 +315,12 @@ function ActionBar({ name, w, agent }: { name: string; w?: WorktreeItem; agent?:
           </Button>
         )}
         {w && (
-          <Button onClick={() => app.open({ kind: "close", target: name })}>
+          <Button
+            onClick={() =>
+              // A path is never ambiguous; a cloud task is closed by its slug.
+              app.open({ kind: "close", target: w.machine ? name : w.path, name })
+            }
+          >
             <Trash2 size={12} /> Close task…
           </Button>
         )}

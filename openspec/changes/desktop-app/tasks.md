@@ -28,3 +28,15 @@
 
 - [x] 5.1 README: Desktop app section, server routes, TUI organise keys
 - [x] 5.2 `cargo fmt && cargo test`, clippy with no new warnings, `pnpm typecheck test build`, `openspec validate --all --strict`
+
+## 6. Review fixes (PR #6)
+
+- [x] 6.1 Terminal tab keyed by selection and by spec: nothing attaches in the background
+- [x] 6.2 `views::update` (re-read, change, save; never over an unparseable file), lenient fields; TUI and app use it; TUI reloads on mtime, app on focus (`update_changes_only_what_it_changes`)
+- [x] 6.3 Cross-tab jumps reveal a section for the session, folds unchanged (`a_revealed_section_shows_without_unfolding_it`)
+- [x] 6.4 Cursor follows its row after organise actions (`reselect_follows_the_row_or_clamps`)
+- [x] 6.5 Close and gc apply the plan shown (token), close by worktree path (`a_preview_is_applied_once`)
+- [x] 6.6 Review detail reads up to 5 pages of files and threads, `truncated`; GitHub conversation comments (`pages_join_and_flag_the_cap`, `parses_detail`)
+- [x] 6.7 Links in the review screen open in the browser
+- [x] 6.8 Two agents in one worktree are separate rows (`rows.test.ts`)
+- [x] 6.9 A failed list fetch is retried; a lagged event client is told every list changed (`server.test.ts`, `a_lagged_client_is_told_every_list_changed`)

@@ -34,6 +34,17 @@ function set(patch: Partial<State>) {
 }
 
 let inflight: Promise<void> | null = null;
+let retry: ReturnType<typeof setTimeout> | null = null;
+
+export const RETRY_MS = 2000;
+
+function scheduleRetry() {
+  if (retry) return;
+  retry = setTimeout(() => {
+    retry = null;
+    void pull([]);
+  }, RETRY_MS);
+}
 const pending = new Set<ListName>();
 
 /** Fetch `names` (and anything never fetched). Calls arriving while a fetch runs are merged. */
@@ -45,9 +56,18 @@ export async function pull(names: ListName[] = LIST_NAMES): Promise<void> {
     while (pending.size) {
       const batch = [...pending];
       pending.clear();
-      const got = await Promise.all(
-        batch.map(async (n) => [n, await shell.fetchList(n, etags.get(n))] as const),
-      );
+      let got;
+      try {
+        got = await Promise.all(
+          batch.map(async (n) => [n, await shell.fetchList(n, etags.get(n))] as const),
+        );
+      } catch (e) {
+        // `changed` only names lists that move: a lost batch would stay stale. Put it back
+        // and try again shortly (an unchanged list then costs a 304).
+        batch.forEach((n) => pending.add(n));
+        scheduleRetry();
+        throw e;
+      }
       const lists = { ...state.lists };
       for (const [n, r] of got) {
         if (r.status === 304) continue;

@@ -8,8 +8,12 @@ use fleet_core::config::Config;
 use fleet_core::model::Fleet;
 use fleet_core::{tmux, Engine};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
+use tauri::State;
 
 type Res<T> = Result<T, String>;
 
@@ -249,8 +253,68 @@ pub async fn plan_url(task: String, url: String) -> Res<String> {
 
 // ───────────────────────── close and gc ─────────────────────────
 
+/// Plans shown in a dialog, kept until the user confirms them. Applying takes the plan the
+/// user saw (not a new one), so close and gc's "changed since you confirmed" checks run
+/// against what was on screen, as in the TUI. A token is used once.
+#[derive(Default)]
+pub struct Previews {
+    next: AtomicU64,
+    close: Mutex<HashMap<u64, Pending>>,
+    gc: Mutex<HashMap<u64, gc::GcPlan>>,
+}
+
+enum Pending {
+    Local {
+        plan: Box<close::ClosePlan>,
+        force: bool,
+    },
+    Remote {
+        slug: String,
+        force: bool,
+    },
+}
+
+impl Previews {
+    fn token(&self) -> u64 {
+        self.next.fetch_add(1, Ordering::Relaxed) + 1
+    }
+    fn put_close(&self, p: Pending) -> u64 {
+        let t = self.token();
+        let mut m = self.close.lock().expect("previews");
+        // Only the newest few dialogs matter; drop old unconfirmed ones.
+        m.retain(|k, _| *k + 16 > t);
+        m.insert(t, p);
+        t
+    }
+    fn take_close(&self, t: u64) -> Res<Pending> {
+        self.close
+            .lock()
+            .expect("previews")
+            .remove(&t)
+            .ok_or_else(|| EXPIRED.to_string())
+    }
+    fn put_gc(&self, p: gc::GcPlan) -> u64 {
+        let t = self.token();
+        let mut m = self.gc.lock().expect("previews");
+        m.retain(|k, _| *k + 16 > t);
+        m.insert(t, p);
+        t
+    }
+    fn take_gc(&self, t: u64) -> Res<gc::GcPlan> {
+        self.gc
+            .lock()
+            .expect("previews")
+            .remove(&t)
+            .ok_or_else(|| EXPIRED.to_string())
+    }
+}
+
+const EXPIRED: &str = "this preview expired; open it again";
+
 #[derive(Serialize)]
 pub struct ClosePreview {
+    /// Pass it to `close_apply` to apply exactly this plan.
+    pub token: u64,
     pub title: String,
     /// `(what, how to undo)` per step.
     pub steps: Vec<(String, String)>,
@@ -261,8 +325,14 @@ pub struct ClosePreview {
     pub refusal: Option<String>,
 }
 
+/// Plan closing `target`: a cloud task's slug, or a worktree's path (a path is never
+/// ambiguous, unlike a folder name two projects can share).
 #[tauri::command]
-pub async fn close_plan(target: String, force: bool) -> Res<ClosePreview> {
+pub async fn close_plan(
+    previews: State<'_, Previews>,
+    target: String,
+    force: bool,
+) -> Res<ClosePreview> {
     let cfg = config()?;
     if let Some(t) = remote_task::find(&target).map_err(err)? {
         let r = remote_task::reach(&cfg, t).map_err(err)?;
@@ -277,7 +347,12 @@ pub async fn close_plan(target: String, force: bool) -> Res<ClosePreview> {
                 r.task.slug, r.task.machine_id
             )
         };
+        let token = previews.put_close(Pending::Remote {
+            slug: r.task.slug.clone(),
+            force,
+        });
         return Ok(ClosePreview {
+            token,
             title: format!("close {}", r.task.slug),
             steps: vec![(what, "cannot be undone".into())],
             notes: vec![],
@@ -294,68 +369,83 @@ pub async fn close_plan(target: String, force: bool) -> Res<ClosePreview> {
         &close::CloseOpts { force },
     )
     .map_err(err)?;
-    Ok(ClosePreview {
+    let preview = ClosePreview {
+        token: 0,
         title: plan.header(),
         steps: plan.step_lines(),
         notes: plan.notes.clone(),
         blockers: plan.blocker_lines(20),
         blocked: plan.blocked(),
         refusal: plan.blocked().then(|| close::refusal(&plan)),
-    })
+    };
+    let token = previews.put_close(Pending::Local {
+        plan: Box::new(plan),
+        force,
+    });
+    Ok(ClosePreview { token, ..preview })
 }
 
+/// Apply the plan `close_plan` showed under `token`, on a fresh snapshot: anything that
+/// changed since (an agent started, new commits) is refused, not acted on.
 #[tauri::command]
-pub async fn close_apply(target: String, force: bool) -> Res<String> {
+pub async fn close_apply(previews: State<'_, Previews>, token: u64) -> Res<String> {
+    let pending = previews.take_close(token)?;
     let cfg = config()?;
-    if let Some(t) = remote_task::find(&target).map_err(err)? {
-        let r = remote_task::reach(&cfg, t).map_err(err)?;
-        remote_task::close(&r, force, &cmd::quiet())
-            .await
-            .map_err(err)?;
-        return Ok(format!("closed {target}"));
+    match pending {
+        Pending::Remote { slug, force } => {
+            let t = remote_task::find(&slug)
+                .map_err(err)?
+                .ok_or_else(|| format!("{slug} is no longer an open task"))?;
+            let r = remote_task::reach(&cfg, t).map_err(err)?;
+            remote_task::close(&r, force, &cmd::quiet())
+                .await
+                .map_err(err)?;
+            Ok(format!("closed {slug}"))
+        }
+        Pending::Local { plan, force } => {
+            if plan.blocked() {
+                return Err(close::refusal(&plan));
+            }
+            let fresh = Engine::new(cfg).merged_lookups(false).snapshot(false).await;
+            let rep = close::apply_real(&plan, &fresh, &close::CloseOpts { force }, &cmd::quiet())
+                .await
+                .map_err(err)?;
+            if !rep.ok() {
+                return Err(rep.failure_lines().join("\n"));
+            }
+            Ok(format!("closed {}", plan.target.name))
+        }
     }
-    let engine = Engine::new(cfg.clone()).merged_lookups(false);
-    let f = engine.snapshot(true).await;
-    let r = close::resolve(&f, &cfg, &target, None).await.map_err(err)?;
-    let opts = close::CloseOpts { force };
-    let plan = close::plan(&close::gather(&r, &f).await.map_err(err)?, &opts).map_err(err)?;
-    if plan.blocked() {
-        return Err(close::refusal(&plan));
-    }
-    let fresh = engine.snapshot(false).await;
-    let rep = close::apply_real(&plan, &fresh, &opts, &cmd::quiet())
-        .await
-        .map_err(err)?;
-    if !rep.ok() {
-        return Err(rep.failure_lines().join("\n"));
-    }
-    Ok(format!("closed {}", plan.target.name))
 }
 
 #[derive(Serialize)]
 pub struct GcPreview {
+    pub token: u64,
     pub items: Vec<String>,
     pub blocked: Vec<(String, String)>,
 }
 
 #[tauri::command]
-pub async fn gc_plan() -> Res<GcPreview> {
+pub async fn gc_plan(previews: State<'_, Previews>) -> Res<GcPreview> {
     let cfg = config()?;
     let f = Engine::new(cfg.clone()).snapshot(true).await;
     let p = gc::plan(&f, &cfg).await;
+    let items = p.txns.iter().map(gc::describe).collect();
+    let blocked = p.blocked.clone();
+    let token = previews.put_gc(p);
     Ok(GcPreview {
-        items: p.txns.iter().map(gc::describe).collect(),
-        blocked: p.blocked,
+        token,
+        items,
+        blocked,
     })
 }
 
+/// Apply the gc plan shown under `token`; an item that changed since is skipped.
 #[tauri::command]
-pub async fn gc_apply() -> Res<Vec<String>> {
+pub async fn gc_apply(previews: State<'_, Previews>, token: u64) -> Res<Vec<String>> {
+    let p = previews.take_gc(token)?;
     let cfg = config()?;
-    let engine = Engine::new(cfg.clone());
-    let f = engine.snapshot(true).await;
-    let p = gc::plan(&f, &cfg).await;
-    let fresh = engine.snapshot(true).await;
+    let fresh = Engine::new(cfg.clone()).snapshot(true).await;
     let reports = gc::apply(&p, &fresh, &cfg, &cmd::quiet()).await;
     Ok(reports
         .iter()
@@ -425,12 +515,46 @@ pub async fn machine_action(name: String, verb: String) -> Res<String> {
 
 // ───────────────────────── views.json ─────────────────────────
 
+/// The saved views. An unreadable file is an error (shown in the window), not defaults that
+/// a later save would write over the user's settings.
 #[tauri::command]
-pub fn views_load() -> fleet_core::views::Views {
-    fleet_core::views::load().0
+pub fn views_load() -> Res<fleet_core::views::Views> {
+    match fleet_core::views::load() {
+        (v, None) => Ok(v),
+        (_, Some(e)) => Err(e),
+    }
 }
 
+/// Replace one view's settings, leaving the rest of the file (the TUI's changes) alone.
 #[tauri::command]
-pub fn views_save(views: fleet_core::views::Views) -> Res<()> {
-    fleet_core::views::save(&views).map_err(err)
+pub fn views_set_prefs(
+    view: String,
+    prefs: fleet_core::views::ViewPrefs,
+) -> Res<fleet_core::views::Views> {
+    fleet_core::views::update(|v| {
+        if let Some(p) = v.view_mut(&view) {
+            *p = prefs;
+        }
+    })
+    .map_err(err)
+}
+
+/// Replace the project order and pins, leaving the views' settings alone.
+#[tauri::command]
+pub fn views_set_projects(projects: fleet_core::views::Projects) -> Res<fleet_core::views::Views> {
+    fleet_core::views::update(|v| v.projects = projects).map_err(err)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_preview_is_applied_once() {
+        let p = Previews::default();
+        let t = p.put_gc(gc::GcPlan::default());
+        assert!(p.take_gc(t).is_ok());
+        assert_eq!(p.take_gc(t).unwrap_err(), EXPIRED);
+        assert!(p.take_close(t).is_err(), "tokens are per kind");
+    }
 }

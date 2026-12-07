@@ -13,6 +13,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .manage(connect::Link::default())
         .manage(terminal::Ptys::default())
+        .manage(actions::Previews::default())
         .invoke_handler(tauri::generate_handler![
             connect::connect,
             connect::fetch_list,
@@ -36,7 +37,8 @@ pub fn run() {
             actions::focus,
             actions::machine_action,
             actions::views_load,
-            actions::views_save,
+            actions::views_set_prefs,
+            actions::views_set_projects,
             terminal::pty_open,
             terminal::pty_write,
             terminal::pty_resize,

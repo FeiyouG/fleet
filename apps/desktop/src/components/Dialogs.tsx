@@ -14,7 +14,7 @@ export function Dialogs() {
     case "start":
       return <StartDialog repo={dialog.repo} onClose={close} />;
     case "close":
-      return <CloseDialog target={dialog.target} onClose={close} />;
+      return <CloseDialog target={dialog.target} name={dialog.name} onClose={close} />;
     case "gc":
       return <GcDialog onClose={close} />;
     case "rename":
@@ -159,7 +159,7 @@ function StartDialog({ repo: initial, onClose }: { repo?: string; onClose: () =>
   );
 }
 
-function CloseDialog({ target, onClose }: { target: string; onClose: () => void }) {
+function CloseDialog({ target, name, onClose }: { target: string; name: string; onClose: () => void }) {
   const app = useApp();
   const [force, setForce] = useState(false);
   const [plan, setPlan] = useState<ClosePreview | null>(null);
@@ -169,7 +169,7 @@ function CloseDialog({ target, onClose }: { target: string; onClose: () => void 
     actions.closePlan(target, force).then(setPlan, (e) => setErr(String(e)));
   }, [target, force]);
   return (
-    <Dialog open onOpenChange={(v) => !v && onClose()} title={`Close ${target}`} description="Everything below happens in one go; each step says how to undo it.">
+    <Dialog open onOpenChange={(v) => !v && onClose()} title={`Close ${name}`} description="Everything below happens in one go; each step says how to undo it.">
       {err && <div className="text-[12px] text-red-400">{err}</div>}
       {!plan && !err && <div className="text-[12px] text-zinc-500">Planning (checks the branch is safe to delete)…</div>}
       {plan && (
@@ -212,7 +212,7 @@ function CloseDialog({ target, onClose }: { target: string; onClose: () => void 
           disabled={!plan || plan.blocked}
           onClick={() => {
             onClose();
-            void app.run(`close ${target}`, () => actions.closeApply(target, force));
+            void app.run(`close ${name}`, () => actions.closeApply(plan!.token));
           }}
         >
           Close task
@@ -224,7 +224,9 @@ function CloseDialog({ target, onClose }: { target: string; onClose: () => void 
 
 function GcDialog({ onClose }: { onClose: () => void }) {
   const app = useApp();
-  const [p, setP] = useState<{ items: string[]; blocked: [string, string][] } | null>(null);
+  const [p, setP] = useState<{ token: number; items: string[]; blocked: [string, string][] } | null>(
+    null,
+  );
   const [err, setErr] = useState<string | null>(null);
   useEffect(() => {
     actions.gcPlan().then(setP, (e) => setErr(String(e)));
@@ -256,7 +258,7 @@ function GcDialog({ onClose }: { onClose: () => void }) {
           onClick={() => {
             onClose();
             void app.run("gc", async () => {
-              const failed = await actions.gcApply();
+              const failed = await actions.gcApply(p!.token);
               if (failed.length) throw new Error(failed.join("\n"));
               return `cleaned ${p!.items.length}`;
             });

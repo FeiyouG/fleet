@@ -121,7 +121,7 @@ pointing at the others by `key` (`agent:local:4242`, `wt:local:/path`, `github:o
 |---|---|
 | `GET /v1/meta` | when the snapshot was taken, collector warnings |
 | `GET /v1/agents`, `/v1/panes`, `/v1/worktrees`, `/v1/reviews`, `/v1/machines`, `/v1/tasks` | `{"items": [...]}`, each with an ETag (`If-None-Match` → `304`) |
-| `GET /v1/reviews/{key}` | one MR/PR in detail: description, CI jobs, threads with comments, changed files with diffs (cut at 2,000 lines a file), fetched with your `glab`/`gh` login and kept for `review_ttl_secs` (at most `server.review_detail_cache`, 50) |
+| `GET /v1/reviews/{key}` | one MR/PR in detail: description, CI jobs, threads with comments (the PR conversation too), changed files with diffs (up to 500 files and threads, each diff cut at 2,000 lines), fetched with your `glab`/`gh` login and kept for `review_ttl_secs` (at most `server.review_detail_cache`, 50) |
 | `GET /v1/events` | Server-Sent Events: `changed` after each snapshot, naming the lists that changed |
 | `GET /v1/health`, `POST /v1/refresh`, `POST /v1/persist` | status, snapshot now, keep running after the last client |
 
@@ -477,7 +477,11 @@ Agents, Worktrees and Reviews can each be organised your way, and the desktop ap
 - **sort** by status (needs you first, default), updated, created (newest task first) or name: `S`;
 - **status filter**: show only one status, `Space v s` cycles all → needs you → … → merged;
 - **projects**: `Space v p` pins the row's project (★, always first), `Space v K` / `Space v J`
-  move it up or down; folded sections stay folded; `Space v r` resets the tab.
+  move it up or down; folded sections stay folded (`g a`/`g w`/`g v` show the target's section
+  without unfolding it for good); `Space v r` resets the tab.
+
+Each change rewrites only what changed, so the TUI and the app can both be open. A
+`views.json` that does not parse is reported and left alone until you fix or delete it.
 
 The header shows the current `group: … sort: … status: …`.
 

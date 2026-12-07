@@ -211,6 +211,8 @@ export interface ReviewDetail {
   pipeline: Job[];
   threads: Thread[];
   files: FileChange[];
+  /** More files or threads exist than were read (500 of each). */
+  truncated: boolean;
 }
 
 // views.json (crates/fleet-core/src/views.rs)
@@ -244,6 +246,7 @@ export interface ConfigInfo {
   warnings: string[];
 }
 export interface ClosePreview {
+  token: number;
   title: string;
   steps: [string, string][];
   notes: string[];

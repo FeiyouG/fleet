@@ -2,7 +2,7 @@
 // app shell (src-tauri/src/actions.rs); then the server is asked to tick so the window updates.
 import { invoke } from "@tauri-apps/api/core";
 import { shell } from "./shell";
-import type { ClosePreview, ConfigInfo, Views } from "./types";
+import type { ClosePreview, ConfigInfo, ViewName, ViewPrefs, Views } from "./types";
 
 async function then<T>(p: Promise<T>, machines = false): Promise<T> {
   const v = await p;
@@ -41,19 +41,24 @@ export const actions = {
   stop: (name: string) => then(invoke<void>("stop", { name })),
   rename: (old: string, next: string) => then(invoke<string>("rename_task", { old, new: next })),
   planUrl: (task: string, url: string) => invoke<string>("plan_url", { task, url }),
+  /** `target`: a worktree path, or a cloud task's slug. */
   closePlan: (target: string, force = false) =>
     invoke<ClosePreview>("close_plan", { target, force }),
-  closeApply: (target: string, force = false) =>
-    then(invoke<string>("close_apply", { target, force })),
-  gcPlan: () => invoke<{ items: string[]; blocked: [string, string][] }>("gc_plan"),
-  gcApply: () => then(invoke<string[]>("gc_apply")),
+  /** Applies exactly the plan shown under `token` (see `close_plan`). */
+  closeApply: (token: number) => then(invoke<string>("close_apply", { token })),
+  gcPlan: () =>
+    invoke<{ token: number; items: string[]; blocked: [string, string][] }>("gc_plan"),
+  gcApply: (token: number) => then(invoke<string[]>("gc_apply", { token })),
   push: (path: string, branch: string) => then(invoke<void>("push", { path, branch })),
   pull: (path: string) => then(invoke<void>("pull", { path })),
   focus: (target: string) => invoke<void>("focus", { target }),
   machine: (name: string, verb: string) =>
     then(invoke<string>("machine_action", { name, verb }), true),
   viewsLoad: () => invoke<Views>("views_load"),
-  viewsSave: (views: Views) => invoke<void>("views_save", { views }),
+  viewsSetPrefs: (view: ViewName, prefs: ViewPrefs) =>
+    invoke<Views>("views_set_prefs", { view, prefs }),
+  viewsSetProjects: (projects: Views["projects"]) =>
+    invoke<Views>("views_set_projects", { projects }),
   ptyOpen: (id: string, spec: TermSpec, cols: number, rows: number) =>
     invoke<void>("pty_open", { id, spec, cols, rows }),
   ptyWrite: (id: string, data: string) => invoke<void>("pty_write", { id, data }),
@@ -61,7 +66,3 @@ export const actions = {
     invoke<void>("pty_resize", { id, cols, rows }),
   ptyClose: (id: string) => invoke<void>("pty_close", { id }),
 };
-
-export async function closePreview(target: string, force = false): Promise<ClosePreview> {
-  return actions.closePlan(target, force);
-}

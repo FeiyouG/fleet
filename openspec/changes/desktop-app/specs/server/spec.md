@@ -12,7 +12,8 @@ lists MUST equal the snapshot `fleet status --json` prints. Each list response S
 ETag, and a request whose `If-None-Match` matches it MUST get `304` with no body. Responses
 SHALL be gzip-compressed when the client accepts it, except the event stream.
 `GET /v1/events` MUST be a `text/event-stream` that emits one `changed` event per tick
-naming the lists whose ETag changed, and a comment ping at least every 15 seconds.
+naming the lists whose ETag changed (every list, to a client that fell behind and missed
+events), and a comment ping at least every 15 seconds.
 `POST /v1/refresh` with a JSON body `{"reviews": bool, "machines": bool}` (both optional) MUST
 answer 202, drop the named caches and run a tick at once. The server SHALL keep only the
 newest snapshot and its lists.
@@ -79,8 +80,10 @@ snapshot (`POST /v1/refresh`) instead of snapshotting with its own caches.
 ### Requirement: Review detail
 `GET /v1/reviews/{key}` (`{key}` = `<source>!<id>`, e.g. `gitlab:group%2Fproject!514`) SHALL
 return the review with its description, CI jobs, threads with their comments and file path and
-line, and changed files with their diffs, fetched from the forge with the CLI login fleet uses
-for reviews. A file's diff SHALL be cut at 2,000 lines and marked truncated. Details SHALL be
+line (on GitHub, the PR's conversation comments too), and changed files with their diffs,
+fetched from the forge with the CLI login fleet uses for reviews. Files and threads SHALL be
+read up to 500 each and the detail marked truncated past that. A file's diff SHALL be cut at
+2,000 lines and marked truncated. Details SHALL be
 cached for `defaults.review_ttl_secs`, at most `server.review_detail_cache` (shipped 50)
 entries, the oldest dropped first. An unknown source or key MUST answer 404; a forge failure
 MUST answer 502 with the forge's message.
