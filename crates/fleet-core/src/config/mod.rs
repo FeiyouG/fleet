@@ -33,7 +33,7 @@ pub struct Config {
     pub agents: BTreeMap<String, AgentDef>,
     /// Tasks by name.
     pub tasks: BTreeMap<String, TaskDef>,
-    /// Machine profiles by the user's name for them (`laptop`, `ibx`).
+    /// Machine profiles by the user's name for them (`laptop`, `instabox`).
     #[serde(default)]
     pub machines: BTreeMap<String, MachineDef>,
     /// Credentials by name, defined once and pushed to the machines whose profile lists them
@@ -290,6 +290,9 @@ impl From<&ResolvedAgent> for AgentConfig {
 pub struct MachineDef {
     /// `local` | `instabox`. Required.
     pub provider: Option<String>,
+    /// Credential (`credentials.<name>`) holding the provider's API key. Unset = read the
+    /// variable named by `api_key_env`.
+    pub api_key: Option<String>,
     /// Environment variable holding the provider's API key (instabox: `INSTABOX_API_KEY`).
     pub api_key_env: Option<String>,
     /// Provider API base URL (instabox: `https://api.instabox.sh`).
@@ -363,6 +366,8 @@ pub struct SizeDef {
 pub struct MachineConfig {
     pub name: String,
     pub provider: String,
+    /// The credential holding the provider's API key (its name and definition), when set.
+    pub api_key: Option<(String, CredentialDef)>,
     pub api_key_env: Option<String>,
     pub api_url: Option<String>,
     pub template: Option<String>,
@@ -752,6 +757,10 @@ impl Config {
         let cloud = provider != "local";
         Some(MachineConfig {
             name: name.to_string(),
+            api_key: m
+                .api_key
+                .as_ref()
+                .and_then(|k| self.credentials.get(k).map(|d| (k.clone(), d.clone()))),
             api_key_env: m.api_key_env.clone(),
             api_url: m.api_url.clone(),
             template: m.template.clone(),
@@ -1295,6 +1304,43 @@ mod tests {
         ));
         assert!(
             e.contains(r#"machines.ibx.credentials: "gitlub" is not defined"#),
+            "{e}"
+        );
+
+        // A credential and an InstaBox file secret on the same file.
+        let e = err(format!(
+            r#"return {{ {base} credentials = {{ oc = {{ file = "~/.local/share/opencode/auth.json" }} }},
+                 machines = {{ instabox = {{ provider = "instabox", credentials = {{ "oc" }},
+                   files = {{ [".local/share/opencode/auth.json"] = "OPENCODE_AUTH" }} }} }} }}"#
+        ));
+        assert!(
+            e.contains(r#"machines.instabox: credential "oc" and files both write ~/.local/share/opencode/auth.json"#),
+            "{e}"
+        );
+        // A pushed credential needs a target; an api_key one does not.
+        let e = err(format!(
+            r#"return {{ {base} credentials = {{ k = {{ cmd = "x" }} }},
+                 machines = {{ instabox = {{ provider = "instabox", credentials = {{ "k" }} }} }} }}"#
+        ));
+        assert!(
+            e.contains(r#"machines.instabox.credentials: "k" has no target"#),
+            "{e}"
+        );
+        let c = Config::from_lua(
+            &format!(
+                r#"return {{ {base} credentials = {{ k = {{ cmd = "x" }} }},
+                     machines = {{ instabox = {{ provider = "instabox", api_key = "k" }} }} }}"#
+            ),
+            "t",
+        )
+        .unwrap();
+        let (n, d) = c.machine("instabox").unwrap().api_key.unwrap();
+        assert_eq!((n.as_str(), d.cmd.as_deref()), ("k", Some("x")));
+        let e = err(format!(
+            r#"return {{ {base} machines = {{ instabox = {{ provider = "instabox", api_key = "nope" }} }} }}"#
+        ));
+        assert!(
+            e.contains(r#"machines.instabox.api_key: "nope" is not defined"#),
             "{e}"
         );
 

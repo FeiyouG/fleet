@@ -4,9 +4,10 @@
 -- profile; `fleet task <name> --machine <profile>` overrides it.
 --
 --   machines = {
---     ibx = {
+--     instabox = {
 --       provider = "instabox",
---       api_key_env = "INSTABOX_API_KEY",          -- env var holding the API key
+--       api_key = "instabox",                      -- API key from credentials.instabox
+--                                                  -- (unset: $INSTABOX_API_KEY, see api_key_env)
 --       snapshot = "fleet-monid-services",         -- or template = "agent-browser"
 --       size = { vcpus = 4, mem_mib = 8192 },
 --       per_task = true,                           -- one machine per agent (false: shared)

@@ -36,7 +36,7 @@ impl std::fmt::Debug for Secret {
     }
 }
 
-/// Where a credential appears on a machine. At least one is set.
+/// Where a credential appears on a machine. A pushed credential has at least one.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Targets {
     /// A variable exported in every shell (`GITLAB_TOKEN`).
@@ -46,6 +46,10 @@ pub struct Targets {
 }
 
 impl Targets {
+    pub fn is_empty(&self) -> bool {
+        self.env.is_none() && self.path.is_none()
+    }
+
     /// `$GITLAB_TOKEN`, `~/.local/share/opencode/auth.json`, or both joined by `, `.
     pub fn label(&self) -> String {
         let mut v = vec![];
@@ -54,6 +58,9 @@ impl Targets {
         }
         if let Some(p) = &self.path {
             v.push(format!("~/{p}"));
+        }
+        if v.is_empty() {
+            return "(not pushed)".into();
         }
         v.join(", ")
     }

@@ -24,11 +24,25 @@ pub async fn list(cfg: &Config) -> Vec<Listed> {
     let store = credentials::store(cfg);
     let mut out = vec![];
     for c in store.list() {
+        // `instabox` (pushed to its machines), `instabox (api_key)` (fleet's provider key), or
+        // both.
         let used_by = cfg
             .machine_profiles()
             .into_iter()
-            .filter(|p| p.credentials.contains(&c.name))
-            .map(|p| p.name)
+            .filter_map(|p| {
+                let pushed = p.credentials.contains(&c.name);
+                let key = p
+                    .api_key
+                    .as_ref()
+                    .map(|(n, _)| n == &c.name)
+                    .unwrap_or(false);
+                match (pushed, key) {
+                    (false, false) => None,
+                    (true, false) => Some(p.name),
+                    (false, true) => Some(format!("{} (api_key)", p.name)),
+                    (true, true) => Some(format!("{} (+api_key)", p.name)),
+                }
+            })
             .collect();
         let error = store.read(&c.name).await.err().map(|e| {
             // Drop the `credentials.<name>: ` prefix; the row already names it.

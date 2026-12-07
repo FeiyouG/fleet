@@ -30,8 +30,15 @@
 - [x] 6.1 Unit tests: sources, validation, env.sh text, digest; delivery against the InstaBox mock
 - [x] 6.2 README "Credentials"; `openspec validate --all --strict`; fmt, clippy, test
 
-## 7. Follow-ups (not in this change)
+## 7. Review round (2026-12-07)
 
-- [x] 7.1 Live check on an InstaBox machine (`/dev/shm` and the files API)
-- [ ] 7.2 A shared team `CredentialStore` (fleet server) and periodic pushes from the server loop
-- [ ] 7.3 Remove `files` + `fleet creds sync` once nothing uses them
+- [x] 7.1 Refuse a credential path that is also a `files` target
+- [x] 7.2 `api_key = "<credential>"` (design Q5), targets optional unless pushed
+- [x] 7.3 Profile examples renamed `ibx` to `instabox`
+- [x] 7.4 `scripts/e2e-close.sh`: stub `gh` answers GraphQL (stale since f25da6d); case 9f uses a merged PR (rule since 7819543)
+
+## 8. Follow-ups (not in this change)
+
+- [x] 8.1 Live check on an InstaBox machine (`/dev/shm` and the files API)
+- [ ] 8.2 A shared team `CredentialStore` (fleet server) and periodic pushes from the server loop
+- [ ] 8.3 Remove `files` + `fleet creds sync` once nothing uses them

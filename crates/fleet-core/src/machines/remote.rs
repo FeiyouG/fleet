@@ -161,7 +161,7 @@ pub fn https_url(origin: &str) -> String {
 }
 
 /// Deliver credentials read earlier to the machine, logging what happened
-/// (`credentials on ibx-fix-a: pushed gitlab, opencode`). Nothing to deliver logs nothing.
+/// (`credentials on instabox-fix-a: pushed gitlab, opencode`). Nothing to deliver logs nothing.
 pub async fn deliver_credentials(
     on: &On<'_>,
     machine_name: &str,
@@ -450,6 +450,7 @@ mod tests {
         let cfg = crate::config::MachineConfig {
             name: "ibx".into(),
             provider: "instabox".into(),
+            api_key: None,
             api_key_env: None,
             api_url: None,
             template: None,

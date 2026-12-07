@@ -100,7 +100,7 @@ pub struct MachineRow {
     pub provider: String,
     /// The provider's id (`laptop` for the local machine, `ibx_…` on InstaBox).
     pub id: String,
-    /// The name shown everywhere (`laptop`, `ibx-fix-a`).
+    /// The name shown everywhere (`laptop`, `instabox-fix-a`).
     pub name: String,
     pub state: MachineState,
     pub size: Option<Size>,

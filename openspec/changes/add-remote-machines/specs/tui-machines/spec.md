@@ -19,7 +19,7 @@ Provider → Machine → Session (panes unfold on Enter); Worktrees = Project �
 Reviews = Project → Review → Agent.
 
 #### Scenario: Review with agents on two machines
-- **WHEN** `!512` has review agents on the laptop and on `ibx-review-512`
+- **WHEN** `!512` has review agents on the laptop and on `instabox-review-512`
 - **THEN** both agents appear under `!512`, each row showing its machine, session and
   worktree
 
@@ -65,8 +65,8 @@ where WHERE = machine type icon, machine name and session. Worktrees columns SHA
 SHALL be `MACHINE/SESSION · STATE · SIZE · IDLE · COST · AGENTS`.
 
 #### Scenario: Remote agent row
-- **WHEN** `feat-b` runs on `ibx-feat-b`
-- **THEN** its WHERE cell reads `<cloud icon> ibx-feat-b › feat-b`
+- **WHEN** `feat-b` runs on `instabox-feat-b`
+- **THEN** its WHERE cell reads `<cloud icon> instabox-feat-b › feat-b`
 
 ### Requirement: Remote actions
 On an agent row the leader menu SHALL offer attach (waking a paused machine), open plan,
@@ -76,4 +76,4 @@ row it SHALL offer shell, pause, resume, keep awake, idle timer, stop/start and 
 #### Scenario: Diff on a cloud machine
 - **WHEN** the user picks diff on `feat-b`
 - **THEN** a tmux window running nvim's diff against `origin/<base>` opens on
-  `ibx-feat-b` and the user is attached to it
+  `instabox-feat-b` and the user is attached to it

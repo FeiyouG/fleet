@@ -43,7 +43,7 @@ pub struct Started {
     pub path: PathBuf,
     pub tmux_session: String,
     pub port: u16,
-    /// The machine it runs on (`laptop`, `ibx-fix-a`).
+    /// The machine it runs on (`laptop`, `instabox-fix-a`).
     pub machine: String,
 }
 

@@ -491,3 +491,94 @@ async fn credentials_are_delivered_through_exec_and_files() {
     assert_eq!(new, vec!["/v1/machines/box_1/exec".to_string()]);
     std::fs::remove_dir_all(dir).ok();
 }
+
+/// `api_key` from a credential: sent as `X-API-Key`, read once across calls, and read again
+/// once after a 401 (a rotated key works without restarting fleet).
+#[tokio::test]
+async fn api_key_comes_from_a_credential() {
+    let dir = tmp("apikey");
+    let counter = dir.join("reads");
+    let keyfile = dir.join("key");
+    std::fs::write(&keyfile, "ibk_one").unwrap();
+    let m = serve(|r| {
+        if r.headers.get("x-api-key").map(String::as_str) == Some("ibk_one") {
+            (200, json!({"machines": [], "nextCursor": null}))
+        } else {
+            (
+                401,
+                json!({"error": {"code": "unauthorized", "message": "bad key"}}),
+            )
+        }
+    })
+    .await;
+    let cfg = crate::config::Config::from_lua(
+        &format!(
+            r#"return {{ agents = {{ opencode = {{ harness = "opencode" }} }}, defaults = {{ agent = "opencode" }},
+                 credentials = {{ ibx_key = {{ cmd = "echo x >> {c}; cat {k}" }} }},
+                 machines = {{ instabox = {{ provider = "instabox", api_url = "{u}", api_key = "ibx_key" }} }} }}"#,
+            c = counter.display(),
+            k = keyfile.display(),
+            u = m.url
+        ),
+        "t",
+    )
+    .unwrap();
+    let mut ib = InstaBox::from_config(&cfg.machine("instabox").unwrap()).unwrap();
+    ib.keys_dir = dir.clone();
+    ib.api.retry_cap = Duration::from_millis(5);
+    let reads = || {
+        std::fs::read_to_string(&counter)
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
+
+    ib.list().await.unwrap();
+    ib.list().await.unwrap();
+    assert_eq!(reads(), 1, "the key is read once, then cached");
+    assert!(m
+        .requests()
+        .iter()
+        .all(|r| r.headers["x-api-key"] == "ibk_one"));
+
+    // Rotated on the laptop and revoked at the provider: one 401, one re-read, success.
+    std::fs::write(&keyfile, "ibk_two").unwrap();
+    // The provider now refuses the old key.
+    drop(m);
+    let m2 = serve(|r| {
+        if r.headers.get("x-api-key").map(String::as_str) == Some("ibk_two") {
+            (200, json!({"machines": [], "nextCursor": null}))
+        } else {
+            (
+                401,
+                json!({"error": {"code": "unauthorized", "message": "bad key"}}),
+            )
+        }
+    })
+    .await;
+    ib.api.base = m2.url.clone();
+    ib.list().await.unwrap();
+    assert_eq!(reads(), 2);
+    let keys: Vec<String> = m2
+        .requests()
+        .iter()
+        .map(|r| r.headers["x-api-key"].clone())
+        .collect();
+    assert_eq!(keys[0], "ibk_one");
+    assert!(keys[1..].iter().all(|k| k == "ibk_two"), "{keys:?}");
+
+    // A provider that refuses every key: one re-read, then the 401 is reported.
+    let m3 = serve(|_| {
+        (
+            401,
+            json!({"error": {"code": "unauthorized", "message": "bad key"}}),
+        )
+    })
+    .await;
+    ib.api.base = m3.url.clone();
+    let e = ib.list().await.unwrap_err().to_string();
+    assert!(e.contains("401"), "{e}");
+    assert_eq!(reads(), 3);
+    assert_eq!(m3.requests().len(), 2);
+    std::fs::remove_dir_all(dir).ok();
+}

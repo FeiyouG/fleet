@@ -143,6 +143,47 @@ pub fn check(cfg: &Config) -> Issues {
                 "machines.{name}.credentials: not pushed to a `local` machine (this computer already has them)"
             ));
         }
+        // A pushed credential needs somewhere to go on the machine.
+        for c in &listed {
+            let no_target = cfg
+                .credentials
+                .get(c)
+                .and_then(|d| crate::credentials::adapters::resolve(c, d).ok())
+                .map(|r| r.credential.targets.is_empty())
+                .unwrap_or(false);
+            if no_target {
+                i.fatal.push(format!(
+                    "machines.{name}.credentials: \"{c}\" has no target; give credentials.{c} env = \"VAR\" and/or path = \"home/relative/path\""
+                ));
+            }
+        }
+        // A credential and an InstaBox file secret writing the same file: two sources for one
+        // file, and fleet would move the provider's mounted copy aside.
+        let files = m.files.clone().unwrap_or_default();
+        for c in &listed {
+            let path = cfg
+                .credentials
+                .get(c)
+                .and_then(|d| crate::credentials::adapters::resolve(c, d).ok())
+                .and_then(|r| r.credential.targets.path);
+            if let Some(p) = path.filter(|p| files.contains_key(p)) {
+                i.fatal.push(format!(
+                    "machines.{name}: credential \"{c}\" and files both write ~/{p}; remove one (credentials replaces files)"
+                ));
+            }
+        }
+        if let Some(k) = &m.api_key {
+            if !cfg.credentials.contains_key(k) {
+                i.fatal.push(format!(
+                    "machines.{name}.api_key: \"{k}\" is not defined (a name under credentials)"
+                ));
+            }
+            if m.provider.as_deref() == Some("local") {
+                i.warnings.push(format!(
+                    "machines.{name}.api_key: a `local` machine has no API"
+                ));
+            }
+        }
     }
     let machine_where = std::iter::once(("defaults.machine".to_string(), None)).chain(
         cfg.projects
@@ -322,6 +363,7 @@ const TASK: &[&str] = &[
 ];
 const MACHINE: &[&str] = &[
     "provider",
+    "api_key",
     "api_key_env",
     "api_url",
     "template",

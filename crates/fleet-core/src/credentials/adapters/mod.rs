@@ -130,15 +130,12 @@ pub struct Resolved {
     pub source: Box<dyn CredentialSource>,
 }
 
-/// Check and resolve one definition. Errors name the problem, not the credential (callers
-/// prefix `credentials.<name>: `).
-pub fn resolve(name: &str, d: &CredentialDef) -> Result<Resolved> {
-    if !valid_name(name) {
-        bail!("the name may only use letters, digits, `_`, `.` and `-`");
-    }
-    fn nonempty(o: &Option<String>) -> Option<&str> {
-        o.as_deref().map(str::trim).filter(|s| !s.is_empty())
-    }
+fn nonempty(o: &Option<String>) -> Option<&str> {
+    o.as_deref().map(str::trim).filter(|s| !s.is_empty())
+}
+
+/// The source of one definition: exactly one of `cmd`, `file`, `from_env`.
+pub fn resolve_source(d: &CredentialDef) -> Result<Box<dyn CredentialSource>> {
     let sources = [
         nonempty(&d.cmd).is_some(),
         nonempty(&d.file).is_some(),
@@ -147,28 +144,39 @@ pub fn resolve(name: &str, d: &CredentialDef) -> Result<Resolved> {
     if sources.iter().filter(|b| **b).count() != 1 {
         bail!("exactly one of cmd, file, from_env");
     }
-    let mut path = nonempty(&d.path).map(|p| p.trim_start_matches("~/").to_string());
-    let env = nonempty(&d.env).map(String::from);
-    let source: Box<dyn CredentialSource> = if let Some(c) = nonempty(&d.cmd) {
+    Ok(if let Some(c) = nonempty(&d.cmd) {
         Box::new(CmdSource { cmd: c.into() })
     } else if let Some(f) = nonempty(&d.file) {
-        let full = crate::config::expand(Path::new(f));
-        if env.is_none() && path.is_none() {
-            // A login file goes to the same place on the machine.
-            if let Ok(rest) = full.strip_prefix(crate::config::home()) {
-                path = Some(rest.to_string_lossy().into_owned());
-            }
-        }
-        Box::new(FileSource { path: full })
+        Box::new(FileSource {
+            path: crate::config::expand(Path::new(f)),
+        })
     } else {
         let v = nonempty(&d.from_env).unwrap();
         if !valid_env_name(v) {
             bail!("from_env `{v}` is not a variable name");
         }
         Box::new(EnvSource { var: v.into() })
-    };
-    if env.is_none() && path.is_none() {
-        bail!("needs a target: env = \"VAR\" and/or path = \"home/relative/path\"");
+    })
+}
+
+/// Check and resolve one definition. Errors name the problem, not the credential (callers
+/// prefix `credentials.<name>: `). Targets are optional here: a credential used only as a
+/// provider `api_key` needs none; one a profile pushes needs one (`config::validate`).
+pub fn resolve(name: &str, d: &CredentialDef) -> Result<Resolved> {
+    if !valid_name(name) {
+        bail!("the name may only use letters, digits, `_`, `.` and `-`");
+    }
+    let source = resolve_source(d)?;
+    let mut path = nonempty(&d.path).map(|p| p.trim_start_matches("~/").to_string());
+    let env = nonempty(&d.env).map(String::from);
+    if let Some(f) = nonempty(&d.file) {
+        if env.is_none() && path.is_none() {
+            // A login file goes to the same place on the machine.
+            let full = crate::config::expand(Path::new(f));
+            if let Ok(rest) = full.strip_prefix(crate::config::home()) {
+                path = Some(rest.to_string_lossy().into_owned());
+            }
+        }
     }
     if let Some(e) = &env {
         if !valid_env_name(e) {
@@ -269,7 +277,8 @@ mod tests {
             })),
             "exactly one of cmd, file, from_env"
         );
-        assert!(err(def(|d| d.cmd = Some("a".into()))).contains("needs a target"));
+        // No target is fine for a definition (an `api_key`); pushing it needs one.
+        assert!(resolve("x", &def(|d| d.cmd = Some("a".into()))).is_ok());
         assert!(err(def(|d| {
             d.cmd = Some("a".into());
             d.env = Some("1BAD".into());

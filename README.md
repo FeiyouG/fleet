@@ -10,8 +10,8 @@ reviews in the browser.
  AGENT              STATE         TITLE                         TASK              WHERE                          WORKTREE                REVIEW
 ▸▾ monid-services                 18 agents · 5 need you · 3 working
    ↳ opencode build ◆ WAIT:plan   Admin users paging            admin-users       󰌢 laptop › admin-users ○       admin-users ↕5/4 *      !537 open – 👍0 💬5 ✘3
-   ↳ opencode plan  ? WAIT:quest… Firecrawl monitor             firecrawl-monitor 󰅟 ibx-firecrawl › firecr… ○   firecrawl-monitor =     !482 open – 👍1 💬0
-   ↳ opencode build ⏸● WORKING    Signup credit codes           signup-credits    󰅟 ibx-signup › signup-cr… ○   signup-credits = *      !534 open – 👍0 💬15 ✘5
+   ↳ opencode plan  ? WAIT:quest… Firecrawl monitor             firecrawl-monitor 󰅟 instabox-firecrawl › f… ○   firecrawl-monitor =     !482 open – 👍1 💬0
+   ↳ opencode build ⏸● WORKING    Signup credit codes           signup-credits    󰅟 instabox-signup › sign… ○   signup-credits = *      !534 open – 👍0 💬15 ✘5
 ```
 What it answers, without opening anything:
 
@@ -228,8 +228,9 @@ providers are built in: `local` (this computer; the shipped `laptop` profile and
 
 ```lua
 machines = {
-  ibx = {
-    provider = "instabox",                 -- API key from $INSTABOX_API_KEY (api_key_env)
+  instabox = {
+    provider = "instabox",
+    api_key = "instabox",                  -- the API key is credentials.instabox (else $INSTABOX_API_KEY)
     snapshot = "fleet-monid-services",     -- or template = "agent-browser"
     size = { vcpus = 4, mem_mib = 8192 },
     per_task = true,                       -- one machine per agent (default); false = shared
@@ -237,7 +238,7 @@ machines = {
     credentials = { "gitlab", "opencode" }, -- pushed by fleet, see Credentials below
   },
 },
-tasks = { review = { machine = "ibx" } },
+tasks = { review = { machine = "instabox" } },
 ```
 
 On a cloud machine, a start creates (or reuses) the machine, installs tmux if missing, sets
@@ -253,11 +254,19 @@ and/or a home-relative `path`); a profile lists the ones its machines get:
 
 ```lua
 credentials = {
-  gitlab   = { cmd = "glab config get token --host gitlab.com", env = "GITLAB_TOKEN" },
+  instabox = { cmd = "security find-generic-password -s fleet-instabox -w" },   -- the provider key (api_key)
+  gitlab   = { cmd = "security find-generic-password -s fleet-gitlab -w", env = "GITLAB_TOKEN" },
   github   = { cmd = "gh auth token", env = "GITHUB_TOKEN" },
   opencode = { file = "~/.local/share/opencode/auth.json", strip_refresh = true },  -- same path on the machine
+  mcp      = { file = "~/.local/share/opencode/mcp-auth.json", strip_refresh = true },
 },
 ```
+
+The two keychain items are made once with `security add-generic-password -a "$USER" -s
+fleet-gitlab -w` (paste at the prompt). Use a GitLab personal access token (`api`,
+`write_repository`) for `gitlab`, not glab's OAuth token: that expires in about 2 h and only
+your laptop can refresh it. Sources run on this computer only when fleet pushes (start,
+review, attach, `fleet creds push|ls`); the machine never calls back, so the laptop can sleep.
 
 Fleet pushes them when a task or review starts on a cloud machine (before the clone; a
 credential that fails to read stops the start before a machine is created) and when you attach
@@ -273,6 +282,15 @@ profiles using it and whether it reads now (never the value); `fleet creds push 
 pushes by hand (default: every running machine whose profile lists credentials). Today the
 values come from this computer; the same names will later come from a shared team store.
 
+`api_key = "<credential>"` makes a profile's provider key a credential too: fleet reads it once
+per process (no `export` needed, and the TUI and server get it wherever they start) and reads it
+again once after a `401`, so a rotated key needs no restart. List the same credential in
+`credentials` (with `env = "INSTABOX_API_KEY"`) to give it to the machine, where fleet publishes
+its agents' state; it controls every machine of that InstaBox workspace, so only do this when you
+want remote agent state. A credential pushed to a machine needs a target (`env` or `path`); one
+used only as `api_key` needs none. A credential and an InstaBox `files` entry for the same file
+are refused.
+
 **InstaBox secrets (optional).** A profile can still name InstaBox secrets you create in
 InstaBox (Settings → Secrets): `secrets = { "GITLAB_TOKEN" }` (proxied, the agent never sees
 the value) and `files = { [".local/share/opencode/auth.json"] = "OPENCODE_AUTH" }`. Nothing
@@ -283,9 +301,9 @@ refreshes a pasted value, so paste long-lived ones:
 | `GITLAB_TOKEN` (proxy) | a GitLab personal/project access token (`api`, `write_repository`) | glab's OAuth token (expires in ~2 h) |
 | `OPENCODE_AUTH` (file) | an `auth.json` with API keys only, e.g. `{"anthropic":{"type":"api","key":"sk-ant-…"}}` | your laptop's OAuth `auth.json` (access token < 8 h; a refresh token there can sign your laptop out) |
 
-To use an OAuth subscription anyway, `fleet creds sync --profile ibx` uploads the laptop file
-with refresh tokens removed; re-run it at least every 8 h. The InstaBox API key stays in your
-laptop shell (`INSTABOX_API_KEY`), never in the config.
+To use an OAuth subscription anyway, `fleet creds sync --profile instabox` uploads the laptop file
+with refresh tokens removed; re-run it at least every 8 h. Without `api_key`, the InstaBox API key
+comes from `INSTABOX_API_KEY` in your shell (`api_key_env`), never from the config.
 
 `fleet machine ls | create PROFILE | pause | resume | stop | start | rm | keep M [1h] | release |
 idle M 10m|off | max-run M 4h|off | shell M [--print] [-- CMD…] | doctor M | url M PORT`.

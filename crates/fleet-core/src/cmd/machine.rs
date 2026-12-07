@@ -21,6 +21,7 @@ fn endpoints(cfg: &Config) -> Vec<MachineConfig> {
             p.provider.clone(),
             p.api_url.clone(),
             p.api_key_env.clone(),
+            p.api_key.as_ref().map(|(n, _)| n.clone()),
             if p.provider == "local" {
                 Some(p.name.clone())
             } else {
@@ -163,6 +164,7 @@ pub async fn publish_loop(once: bool) -> Result<()> {
     let profile = MachineConfig {
         name: "self".into(),
         provider: mf.provider.clone(),
+        api_key: None,
         api_key_env: Some(mf.api_key_env.clone()),
         api_url: mf.api_url.clone(),
         template: None,

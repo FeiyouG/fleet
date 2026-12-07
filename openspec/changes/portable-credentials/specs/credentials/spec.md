@@ -11,8 +11,8 @@ The config SHALL accept a top-level table `credentials` mapping a name to a defi
 name MUST match `[A-Za-z0-9_.-]+`. A definition MUST have exactly one source: `cmd` (a shell
 command whose stdout, without its trailing newline, is the value), `file` (a path on the
 computer fleet runs on, `~` expanded) or `from_env` (a variable in fleet's environment). A
-definition MUST have at least one target: `env` (a valid shell variable name) or `path` (a
-path relative to the machine's home). A `file` source under the home directory and without
+definition MAY have targets: `env` (a valid shell variable name) and/or `path` (a path
+relative to the machine's home). A `file` source under the home directory and without
 `env` or `path` SHALL default `path` to the same home-relative path. `strip_refresh = true`
 SHALL remove every object key named `refresh`, `refresh_token`, `refreshToken` or
 `refresh-token` (case-insensitive) from a JSON value; a value that is not JSON is delivered
@@ -28,13 +28,34 @@ unchanged. Violations MUST be fatal config errors naming the credential.
 
 ### Requirement: Machine profiles list credentials by name
 A machine profile SHALL accept `credentials = { "<name>", … }`. Each name MUST be defined
-under `credentials`, else loading fails naming the profile and the missing credential. A
+under `credentials` and MUST have at least one target, else loading fails naming the profile
+and the credential. A listed credential whose `path` is also a key of the profile's `files`
+MUST be a fatal error naming both. A
 profile with provider `local` that lists credentials SHALL get a warning that they are not
 pushed (the computer already has them).
 
+#### Scenario: Same file from a credential and an InstaBox file secret
+- **WHEN** `machines.instabox` lists `opencode` (path `.local/share/opencode/auth.json`) and has `files = { [".local/share/opencode/auth.json"] = "OPENCODE_AUTH" }`
+- **THEN** loading fails with `machines.instabox: credential "opencode" and files both write ~/.local/share/opencode/auth.json; remove one (credentials replaces files)`
+
 #### Scenario: Unknown credential
-- **WHEN** `machines.ibx.credentials = { "gitlub" }` and no `credentials.gitlub` exists
-- **THEN** loading fails with `machines.ibx.credentials: "gitlub" is not defined`
+- **WHEN** `machines.instabox.credentials = { "gitlub" }` and no `credentials.gitlub` exists
+- **THEN** loading fails with `machines.instabox.credentials: "gitlub" is not defined`
+
+### Requirement: The provider API key can be a credential
+A machine profile SHALL accept `api_key = "<name>"` naming a defined credential (fatal when
+undefined; a warning on a `local` profile). When set, the provider adapter SHALL read the key
+from that credential's source on the first API call of the process, keep it in memory, and on
+an HTTP 401 forget it, read it once more and retry the call once. When unset, the key SHALL
+come from the variable named by `api_key_env` as before.
+
+#### Scenario: No export needed
+- **WHEN** `machines.instabox.api_key = "instabox"`, `credentials.instabox = { cmd = "security find-generic-password -s fleet-instabox -w" }` and `INSTABOX_API_KEY` is unset
+- **THEN** `fleet machine ls` lists the machines, running the command once
+
+#### Scenario: Rotated key
+- **WHEN** a running fleet process holds an old key and the provider answers 401
+- **THEN** it reads the credential again and the retried call succeeds with the new key
 
 ### Requirement: Stores and sources are interfaces
 Fleet SHALL read credential values only through a `CredentialStore` (list definitions, read
@@ -73,8 +94,8 @@ before any machine is created. Attaching to a remote task SHALL push them first;
 a warning and the attach MUST continue. `fleet machine snapshot` MUST NOT push credentials.
 
 #### Scenario: Start
-- **WHEN** `fleet agent start fix-a --machine ibx` runs with `credentials = { "gitlab" }`
-- **THEN** the progress shows `credentials on ibx-fix-a: pushed gitlab` before `prepare ibx-fix-a`
+- **WHEN** `fleet agent start fix-a --machine instabox` runs with `credentials = { "gitlab" }`
+- **THEN** the progress shows `credentials on instabox-fix-a: pushed gitlab` before `prepare instabox-fix-a`
 
 #### Scenario: Broken credential
 - **WHEN** the `cmd` of a listed credential fails

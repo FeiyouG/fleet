@@ -116,15 +116,15 @@ credentials = {
   gitlab   = { cmd = "glab config get token --host gitlab.com", env = "GITLAB_TOKEN" },
   opencode = { file = "~/.local/share/opencode/auth.json", strip_refresh = true },
 },
-machines = { ibx = { provider = "instabox", credentials = { "gitlab", "opencode" } } },
+machines = { instabox = { provider = "instabox", credentials = { "gitlab", "opencode" } } },
 ```
 
-`fleet agent start fix-a --machine ibx` then:
+`fleet agent start fix-a --machine instabox` then:
 
 1. reads `gitlab` by running the command on the laptop (`glpat-…`), reads `opencode` from the
    file and removes every `refresh`/`refreshToken`. A failure here stops the start before a
    machine exists, so a broken login never leaves a paid machine behind;
-2. creates machine `ibx-fix-a`;
+2. creates machine `instabox-fix-a`;
 3. computes a digest over the names and values and compares it with
    `/dev/shm/fleet/creds/.digest` on the machine (one `exec`); different, so it writes:
    - `/dev/shm/fleet/creds/gitlab` and `/dev/shm/fleet/creds/opencode` (0600, `write_file`);
@@ -147,7 +147,7 @@ sequenceDiagram
     Store->>Src: read()
     Src-->>Store: Secret
     Store-->>CLI: values (refresh tokens stripped)
-    CLI->>M: acquire machine ibx-fix-a
+    CLI->>M: acquire machine instabox-fix-a
     CLI->>M: exec cat /dev/shm/fleet/creds/.digest
     alt digest differs
         CLI->>M: write_file each value (0600)
@@ -200,9 +200,31 @@ team store.
   | Repeat push | `unchanged`, 2.2 s |
   | Token changed on the laptop, `fleet creds push` (no machine named) | pushed; login shell sees the new value |
   | Pause then resume | files kept; next push `unchanged` |
-  | `fleet agent start --machine ibx` (stub agent, public repo) | credentials step before `prepare`, start completes |
+  | `fleet agent start --machine instabox` (stub agent, public repo) | credentials step before `prepare`, start completes |
   | git credential helper, caller with a stale `GITLAB_TOKEN` in its env | returns the current token, before and after a change |
   | `fleet machine rm --yes` | machine deleted, task closed |
+
+- [LOCAL] `api_key` through the InstaBox adapter's HTTP mock: the key is read once across
+  calls, a 401 re-reads once and the retry uses the new key, a provider refusing every key
+  gets one re-read and then the 401 is reported.
+
+## Q5. The provider's own API key (decided 2026-12-07)
+
+> Where do we store instabox's credentials? can we store it in the same way
+
+It was a shell variable (`$INSTABOX_API_KEY`) read on each API call: exported in every terminal
+or kept in a shell rc file, and missing from fleet processes not started by that shell (the
+server forked by the TUI). On a machine it came from an InstaBox secret (`publish_key`).
+
+| | A. `api_key = "<credential>"` | B. Variable filled from the keychain in a shell rc | C. Inline `api_key = { cmd = … }` |
+|---|---|---|---|
+| Pros | one place for every secret; checked by `fleet creds ls`; works for processes outside your shell; the machine gets it by listing the credential (replaces `publish_key`) | no code | no extra name |
+| Cons | one more key | read in every new shell; absent from processes started elsewhere | a second place for sources |
+
+**Decided: A.** The adapter reads the source once per process and keeps it in memory (an API
+call happens on every TUI refresh, so reading on each call would run the command constantly),
+then re-reads once after a 401 so a rotated key needs no restart. A credential used only as an
+`api_key` needs no target; one listed in `credentials` (pushed) does.
 
 ## Risks
 
