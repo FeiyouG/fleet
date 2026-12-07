@@ -665,8 +665,10 @@ async fn launch_line(
         .adapter_for_agent(&plan.preset.agent)
         .with_context(|| format!("unknown harness `{}`", plan.preset.agent.harness))?;
     let mode = Mode::parse(&plan.preset.mode).context("empty mode")?;
+    // Modes and models depend on the project, not the checkout: ask in the main clone, as
+    // before 0.4 (also: no harness process starts inside a fresh workspace before its agent).
     if place.is_local() && resume.is_none() {
-        match adapter.choices(&ws.path).await {
+        match adapter.choices(&project.repo).await {
             Ok(c) => c.check(Some(mode.as_str()), plan.preset.model.as_deref())?,
             Err(e) => log(&format!(
                 "could not list {} modes/models ({e:#}); not checking",
@@ -1326,7 +1328,8 @@ pub async fn set_model(
     // Check the model against what the harness offers (local only; a cloud CLI judges it).
     if !ws.is_remote() {
         if let Some(adapter) = engine.agent_adapter(&a.harness) {
-            if let Ok(c) = adapter.choices(&ws.path).await {
+            let repo = project_of(&engine.config, &task)?.repo.clone();
+            if let Ok(c) = adapter.choices(&repo).await {
                 c.check(None, Some(model))?;
             }
         }
@@ -1358,11 +1361,7 @@ pub async fn models(engine: &Engine, addr: &Address) -> Result<Vec<String>> {
     let adapter = engine
         .agent_adapter(&a.harness)
         .with_context(|| format!("harness `{}` is not enabled", a.harness))?;
-    let dir = if ws.is_remote() {
-        project_of(&engine.config, target.task())?.repo.clone()
-    } else {
-        ws.path.clone()
-    };
+    let dir = project_of(&engine.config, target.task())?.repo.clone();
     Ok(adapter.choices(&dir).await?.models)
 }
 
@@ -1705,18 +1704,6 @@ async fn one_workspace(engine: &Engine, addr: &Address) -> Result<(TaskRec, Work
     Ok((task, ws, place))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn hook_is_posix_sh() {
-        assert!(PRE_PUSH.starts_with("#!/bin/sh"));
-        assert!(PRE_PUSH.contains("FLEET_ALLOW_FORCE"));
-        assert!(PRE_PUSH.contains("*+*"));
-    }
-}
-
 // ───────────────────────── adopt ─────────────────────────
 
 /// The local machine profile's name (`laptop` unless config names it otherwise).
@@ -1854,4 +1841,16 @@ pub async fn adopt(engine: &Engine, path: &Path, name: Option<&str>) -> Result<S
         }),
     )?;
     Ok(format!("{name}/{ws_name}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hook_is_posix_sh() {
+        assert!(PRE_PUSH.starts_with("#!/bin/sh"));
+        assert!(PRE_PUSH.contains("FLEET_ALLOW_FORCE"));
+        assert!(PRE_PUSH.contains("*+*"));
+    }
 }

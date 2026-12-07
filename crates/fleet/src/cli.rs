@@ -1,4 +1,5 @@
 use crate::tui;
+use crate::verbs;
 use anyhow::{bail, Context, Result};
 use clap::{Args, Parser, Subcommand};
 use fleet_core::cmd::{self, close, gc, rename, review, send, start};
@@ -35,9 +36,58 @@ pub struct Cli {
 enum Cmd {
     /// Open the TUI (default when no subcommand is given)
     Tui,
-    /// Attach to the fleet server (alias of the TUI, like `tmux attach`)
+    /// View an agent or terminal (`task[/workspace[/terminal]]`); with no address, open the
+    /// TUI (like `tmux attach`)
     #[command(alias = "a")]
-    Attach,
+    Attach {
+        address: Option<String>,
+        /// Use an own grouped viewer session with this name (embedded clients)
+        #[arg(long, hide = true)]
+        viewer: Option<String>,
+        /// Print the command that attaches instead of running it
+        #[arg(long)]
+        print: bool,
+    },
+    /// Start a task: `fleet new "fix the limiter"`, `fleet new bugfix …`, `fleet new review 512`
+    New(verbs::NewArgs),
+    /// Tasks with their workspaces, agents and terminals (`--agents`, `--workspaces`, `--host`)
+    Ls(verbs::LsArgs),
+    /// One task in full: brief, review, workspaces, conversations
+    Show {
+        address: String,
+        #[arg(short = 'j', long)]
+        json: bool,
+    },
+    /// Send a message to an agent (`--model`/`--mode` for that message only)
+    Send(verbs::SendArgs),
+    /// Change an agent's model (it resumes its conversation on it), or `--list` the models
+    Model(verbs::ModelArgs),
+    /// End what runs (an agent, a terminal, or all of a task); records and files stay
+    Stop { address: String },
+    /// Start the stopped agents and terminals of an address again, same conversations
+    Restart {
+        address: String,
+        #[arg(long)]
+        mode: Option<String>,
+        /// Do not ask when an agent is working
+        #[arg(long, short = 'y')]
+        yes: bool,
+    },
+    /// What a workspace changed against the base
+    Diff { address: String },
+    /// Take the forge's (or `--from` another workspace's) commits into a workspace
+    Pull {
+        address: String,
+        #[arg(long)]
+        from: Option<String>,
+        #[arg(long, short = 'y')]
+        yes: bool,
+    },
+    /// Push a workspace to the task branch
+    Push { address: String },
+    /// Terminals: add
+    #[command(subcommand)]
+    Term(verbs::TermCmd),
     /// The fleet server: start, kill, status, token (lifecycle copies tmux's server)
     #[command(subcommand)]
     Server(ServerCmd),
@@ -49,7 +99,7 @@ enum Cmd {
         #[arg(long)]
         short: bool,
     },
-    /// Agents: start, list, attach, send, rename, stop
+    /// Agents: add (older: start, list, attach, send, rename, stop, diff, choices)
     #[command(subcommand)]
     Agent(AgentCmd),
     /// Reviews (MRs / PRs): list, start a review agent
@@ -67,12 +117,15 @@ enum Cmd {
     /// Credentials for cloud machines
     #[command(subcommand)]
     Creds(CredsCmd),
-    /// Alias of `agent start`
+    /// Old: `fleet new` (the name becomes `--name`)
+    #[command(hide = true)]
     Start(StartArgs),
-    /// Alias of `worktree close`
+    /// Remove a terminal, a workspace or a task (shows the plan first); a worktree path,
+    /// branch or folder name closes that worktree
     Close(CloseArgs),
-    /// Start a task preset from config: `fleet task bugfix -m "…"`, `fleet task review 514`
-    Task(TaskArgs),
+    /// Task verbs: edit, rename, reopen, gc, adopt
+    #[command(subcommand)]
+    Task(verbs::TaskCmd),
     /// Print the config path and an example config
     Config {
         /// Write the example config if none exists (the cwd's repo becomes the first project)
@@ -142,7 +195,9 @@ enum ServerCmd {
 
 #[derive(Subcommand)]
 enum AgentCmd {
-    /// Create a worktree + branch + tmux session and start an agent on a prompt
+    /// A new agent on a task, in its own workspace
+    Add(verbs::AgentAddArgs),
+    /// Old: `fleet new`
     Start(StartArgs),
     /// List agents (what the Overview tab shows)
     List {
@@ -231,36 +286,6 @@ struct StartArgs {
     no_attach: bool,
 }
 
-#[derive(Args)]
-struct TaskArgs {
-    /// Task name from config (`fleet config --effective` lists them)
-    task: String,
-    /// For `on = "review"` tasks: the MR/PR id or URL. For project tasks: the task slug.
-    target: Option<String>,
-    /// Prompt text (project tasks; else -f FILE, else the task's preset / $EDITOR)
-    #[arg(short = 'm', long)]
-    message: Option<String>,
-    #[arg(short = 'f', long)]
-    file: Option<PathBuf>,
-    #[arg(long)]
-    repo: Option<String>,
-    #[arg(long)]
-    agent: Option<String>,
-    #[arg(long)]
-    mode: Option<String>,
-    #[arg(long)]
-    model: Option<String>,
-    #[arg(long = "skill", value_name = "PATH")]
-    skills: Vec<PathBuf>,
-    #[arg(long, conflicts_with = "skills")]
-    no_skills: bool,
-    /// Machine profile to run on (default: the task's, else defaults.machine)
-    #[arg(long)]
-    machine: Option<String>,
-    #[arg(long)]
-    no_attach: bool,
-}
-
 #[derive(Subcommand)]
 enum ReviewCmd {
     /// List open reviews across configured sources
@@ -316,7 +341,8 @@ enum WorktreeCmd {
 
 #[derive(Args, Clone)]
 struct CloseArgs {
-    /// Task name, worktree folder name, branch, tmux session, or a path
+    /// An address (`task`, `task/workspace`, `task/workspace/terminal`), or a worktree
+    /// folder name, branch or path
     target: String,
     /// Close even with uncommitted files, an unmerged branch, a busy agent or a lock
     #[arg(long)]
@@ -799,7 +825,31 @@ async fn dispatch(cli: Cli, cfg: Config) -> Result<()> {
         bail!("writes against a remote fleet server are not supported yet (only reads: status, agent list, review list, tmux list, worktree list, project list, the TUI)");
     }
     match cmd {
-        Cmd::Tui | Cmd::Attach => {
+        Cmd::Attach {
+            address: Some(a),
+            viewer,
+            print,
+        } => verbs::attach(&a, viewer.as_deref(), print, cfg).await,
+        Cmd::New(a) => verbs::new(a, cfg, project).await,
+        Cmd::Ls(a) => {
+            let f = snapshot(&cfg, &reads).await;
+            verbs::ls(&f, &a)
+        }
+        Cmd::Show { address, json } => {
+            let f = snapshot(&cfg, &reads).await;
+            verbs::show(&f, &address, json)
+        }
+        Cmd::Send(a) => verbs::send(a, cfg).await,
+        Cmd::Model(a) => verbs::model(a, cfg).await,
+        Cmd::Stop { address } => verbs::stop(&address, cfg).await,
+        Cmd::Restart { address, mode, yes } => verbs::restart(&address, mode, yes, cfg).await,
+        Cmd::Diff { address } => verbs::diff(&address, cfg).await,
+        Cmd::Pull { address, from, yes } => verbs::pull(&address, from.as_deref(), yes, cfg).await,
+        Cmd::Push { address } => verbs::push(&address, cfg).await,
+        Cmd::Term(t) => verbs::term(t, cfg).await,
+        Cmd::Task(verbs::TaskCmd::Old(argv)) => verbs::old_task(argv, cfg, project).await,
+        Cmd::Task(t) => verbs::task_cmd(t, cfg).await,
+        Cmd::Tui | Cmd::Attach { address: None, .. } => {
             if cfg.projects.is_empty() {
                 eprintln!("fleet: no projects configured. Run `fleet config --init` inside a repo, or `fleet project add <path>`.");
             }
@@ -837,61 +887,9 @@ async fn dispatch(cli: Cli, cfg: Config) -> Result<()> {
             Ok(())
         }
         Cmd::Agent(a) => agent(a, cfg, project, &reads).await,
-        Cmd::Start(args) => agent(AgentCmd::Start(args), cfg, project, &reads).await,
-        Cmd::Task(t) => {
-            let repo_name = t
-                .repo
-                .clone()
-                .or(project.clone())
-                .or_else(|| cwd_repo(&cfg));
-            let proj = repo_name.as_deref().and_then(|r| cfg.project(r));
-            let resolved = cfg.task(&t.task, proj)?;
-            match resolved.on {
-                fleet_core::config::On::Review => {
-                    let id = t.target.clone().context(
-                        "this task runs on a review: pass the MR/PR id or URL, e.g. `fleet task review 514`",
-                    )?;
-                    let engine = Engine::new(cfg).merged_lookups(false);
-                    let out = review::start(
-                        &engine,
-                        review::ReviewOpts {
-                            id_or_url: id,
-                            task: Some(t.task),
-                            repo: repo_name,
-                            agent: t.agent,
-                            skills: skills_opt(t.skills, t.no_skills),
-                            machine: t.machine,
-                            attach: !t.no_attach,
-                        },
-                        &progress(),
-                    )
-                    .await?;
-                    if let review::ReviewOutcome::Started { slug, path, port } = out {
-                        println!("started {slug} at {} (port {port})", path.display());
-                    }
-                    Ok(())
-                }
-                fleet_core::config::On::Project => {
-                    let args = StartArgs {
-                        name: t.target,
-                        message: t.message.or(resolved.prompt.clone()),
-                        file: t.file,
-                        repo: repo_name,
-                        task: Some(t.task),
-                        agent: t.agent,
-                        mode: t.mode,
-                        model: t.model,
-                        skills: t.skills,
-                        no_skills: t.no_skills,
-                        base: None,
-                        left_pane: None,
-                        no_left_pane: false,
-                        machine: t.machine,
-                        no_attach: t.no_attach,
-                    };
-                    agent(AgentCmd::Start(args), cfg, project, &reads).await
-                }
-            }
+        Cmd::Start(args) => {
+            verbs::hint(&new_hint(&args));
+            agent(AgentCmd::Start(args), cfg, project, &reads).await
         }
         Cmd::Review(r) => match r {
             ReviewCmd::List { json, source } => {
@@ -989,6 +987,7 @@ async fn dispatch(cli: Cli, cfg: Config) -> Result<()> {
         },
         Cmd::Worktree(w) => match w {
             WorktreeCmd::List { json } => {
+                verbs::hint("fleet ls --workspaces");
                 let mut f = match server_snapshot(&cfg, &reads).await {
                     Some(f) => f,
                     None => snapshot_gc(&Engine::new(cfg.clone())).await,
@@ -1023,6 +1022,7 @@ async fn dispatch(cli: Cli, cfg: Config) -> Result<()> {
                 Ok(())
             }
             WorktreeCmd::Gc { yes, json } => {
+                verbs::hint("fleet task gc");
                 let engine = Engine::new(cfg.clone());
                 let f = snapshot_gc(&engine).await;
                 let plan = gc::plan(&f, &cfg).await;
@@ -1066,7 +1066,10 @@ async fn dispatch(cli: Cli, cfg: Config) -> Result<()> {
                 }
                 Ok(())
             }
-            WorktreeCmd::Close(args) => close_cmd(args, cfg, project).await,
+            WorktreeCmd::Close(args) => {
+                verbs::hint(&format!("fleet close {}", args.target));
+                close_cmd(args, cfg, project).await
+            }
         },
         Cmd::Close(args) => close_cmd(args, cfg, project).await,
         Cmd::Machine(m) => machine(m, cfg, project).await,
@@ -1137,6 +1140,7 @@ async fn dispatch(cli: Cli, cfg: Config) -> Result<()> {
         },
         Cmd::Tmux(TmuxCmd::Focus { target }) => fleet_core::tmux::focus(&target).await,
         Cmd::Tmux(TmuxCmd::List { json }) => {
+            verbs::hint("fleet ls --host");
             let f = snapshot(&cfg, &reads).await;
             if json {
                 return print_json(&f.panes);
@@ -1372,6 +1376,18 @@ async fn dispatch(cli: Cli, cfg: Config) -> Result<()> {
     }
 }
 
+/// The `fleet new` an old start command means.
+fn new_hint(a: &StartArgs) -> String {
+    let mut s = "fleet new".to_string();
+    if let Some(t) = &a.task {
+        s.push_str(&format!(" {t}"));
+    }
+    if let Some(n) = &a.name {
+        s.push_str(&format!(" --name {n}"));
+    }
+    s
+}
+
 /// `[y/N]` on a terminal; without one it is a dry run (returns false).
 fn confirm(q: &str) -> Result<bool> {
     if !std::io::stdin().is_terminal() {
@@ -1391,6 +1407,9 @@ fn confirm(q: &str) -> Result<bool> {
 }
 
 async fn close_cmd(a: CloseArgs, cfg: Config, project: Option<String>) -> Result<()> {
+    if verbs::is_task_address(&a.target) {
+        return verbs::close(&a.target, a.force, a.yes, a.json, cfg).await;
+    }
     // A task on a cloud machine closes through its machine.
     if let Some(t) = fleet_core::cmd::remote_task::find(&a.target)? {
         let r = fleet_core::cmd::remote_task::reach(&cfg, t)?;
@@ -1507,7 +1526,9 @@ fn cwd_repo(cfg: &Config) -> Option<String> {
 
 async fn agent(a: AgentCmd, cfg: Config, project: Option<String>, reads: &Reads) -> Result<()> {
     match a {
+        AgentCmd::Add(a) => verbs::agent_add(a, cfg).await,
         AgentCmd::Start(args) => {
+            verbs::hint(&new_hint(&args));
             let repo = args.repo.clone().or_else(|| cwd_repo(&cfg)).context(
                 "pass --repo <name>: cwd is not inside a configured repo and config has several",
             )?;
@@ -1565,6 +1586,7 @@ async fn agent(a: AgentCmd, cfg: Config, project: Option<String>, reads: &Reads)
             Ok(())
         }
         AgentCmd::List { json } => {
+            verbs::hint("fleet ls --agents");
             let mut f = snapshot(&cfg, reads).await;
             if let Some(p) = &project {
                 f.overview.retain(|r| r.repo() == Some(p.as_str()));
@@ -1637,13 +1659,17 @@ async fn agent(a: AgentCmd, cfg: Config, project: Option<String>, reads: &Reads)
             }
             Ok(())
         }
-        AgentCmd::Attach { name } => send::attach(&cfg, &snapshot_local(&cfg).await, &name).await,
+        AgentCmd::Attach { name } => {
+            verbs::hint(&format!("fleet attach {name}"));
+            send::attach(&cfg, &snapshot_local(&cfg).await, &name).await
+        }
         AgentCmd::Send {
             name,
             text,
             mode,
             model,
         } => {
+            verbs::hint(&format!("fleet send {name} \"…\""));
             let engine = Engine::new(cfg).merged_lookups(false);
             let f = engine.snapshot(false).await;
             let msg = fleet_core::agents::SendMsg {
@@ -1654,6 +1680,7 @@ async fn agent(a: AgentCmd, cfg: Config, project: Option<String>, reads: &Reads)
             send::send(&engine, &f, &name, &msg, &progress()).await
         }
         AgentCmd::Choices { repo, agent, json } => {
+            verbs::hint("fleet model <agent> --list");
             let repo = repo
                 .or(project)
                 .or_else(|| cwd_repo(&cfg))
@@ -1694,6 +1721,7 @@ async fn agent(a: AgentCmd, cfg: Config, project: Option<String>, reads: &Reads)
             Ok(())
         }
         AgentCmd::Rename { old, new } => {
+            verbs::hint(&format!("fleet task rename {old} {new}"));
             let r = rename::rename(&cfg, &old, &new, &progress()).await?;
             println!(
                 "renamed to {} ({}) at {}",
@@ -1703,8 +1731,14 @@ async fn agent(a: AgentCmd, cfg: Config, project: Option<String>, reads: &Reads)
             );
             Ok(())
         }
-        AgentCmd::Diff { name } => send::diff(&cfg, &name).await,
-        AgentCmd::Stop { name } => send::stop(&cfg, &snapshot_local(&cfg).await, &name).await,
+        AgentCmd::Diff { name } => {
+            verbs::hint(&format!("fleet diff {name}"));
+            send::diff(&cfg, &name).await
+        }
+        AgentCmd::Stop { name } => {
+            verbs::hint(&format!("fleet stop {name}"));
+            send::stop(&cfg, &snapshot_local(&cfg).await, &name).await
+        }
     }
 }
 
@@ -1755,7 +1789,9 @@ fn reads_only(cmd: &Cmd) -> bool {
     matches!(
         cmd,
         Cmd::Tui
-            | Cmd::Attach
+            | Cmd::Attach { address: None, .. }
+            | Cmd::Ls(..)
+            | Cmd::Show { .. }
             | Cmd::Status { .. }
             | Cmd::Agent(AgentCmd::List { .. })
             | Cmd::Review(ReviewCmd::List { .. })

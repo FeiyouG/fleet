@@ -131,7 +131,9 @@ f() { "$FLEET" "$@" >"$T/out" 2>&1; }
 has_wt() { [ -d "$WT/$1" ] && git -C "$REPO" worktree list --porcelain | grep -q "^worktree .*/$1\$"; }
 has_branch() { git -C "$REPO" rev-parse -q --verify "refs/heads/$1" >/dev/null; }
 has_session() { t has-session -t "=$1" 2>/dev/null; }
-task_open() { [ "$(sqlite3 "$FLEET_DATA_DIR/fleet.db" "select count(*) from task where slug='$1' and closed_at is null")" = 1 ]; }
+# A task's workspace host session: `<task>+<workspace>` (the workspace is named after its agent).
+host() { printf '%s+opencode' "$1"; }
+task_open() { [ "$(sqlite3 "$FLEET_DATA_DIR/fleet.db" "select count(*) from tasks where name='$1' and closed_at is null")" = 1 ]; }
 out_has() { grep -q -- "$1" "$T/out"; }
 agent_pid() { pgrep -f "opencode --port .*$1" | head -1 || true; }
 start() {
@@ -143,7 +145,7 @@ start() {
   local exe; exe=$(lsof -a -p "$pid" -d txt -Fn 2>/dev/null | sed -n 's/^n//p' | head -1)
   [ "$exe" = "$T/bin/opencode" ] || die "agent of $1 runs $exe, not the stub"
 }
-gone_all() { ! has_wt "$1" && ! has_branch "$2" && ! has_session "$1" && ! task_open "$1"; }
+gone_all() { ! has_wt "$1" && ! has_branch "$2" && ! has_session "$(host "$1")" && ! task_open "$1"; }
 # A pending permission prompt in the agent's state file: activity WAIT:perm (busy).
 busy() { mkdir -p "$FLEET_DATA_DIR/agents"; printf '{"pid":%s,"agent":"opencode","sessions":{"s":{"pending":[{"id":"p","title":"bash","type":"bash"}]}}}' "$1" >"$FLEET_DATA_DIR/agents/$1.json"; }
 
@@ -153,7 +155,7 @@ pid=$(agent_pid t1)
 busy "$pid"
 nocheck "close t1 refused" f close t1 --yes
 check "names the busy agent" out_has "agent busy: opencode"
-intact() { has_wt t1 && has_branch feat/t1 && has_session t1 && task_open t1 && [ -n "$(agent_pid t1)" ]; }
+intact() { has_wt t1 && has_branch feat/t1 && has_session "$(host t1)" && task_open t1 && [ -n "$(agent_pid t1)" ]; }
 check "worktree, branch, session, task, agent intact" intact
 rm "$FLEET_DATA_DIR/agents/$pid.json"
 check "idle agent: close t1" f close t1 --yes
@@ -202,7 +204,7 @@ start t5
 f agent stop t5 || die "stop t5"
 f agent rename t5 t5b || die "rename t5"
 # rename moved the tmux session along with the task; make sure one exists either way.
-t has-session -t =t5b 2>/dev/null || t new-session -d -s t5b -c "$WT/t5b"
+t has-session -t "=$(host t5b)" 2>/dev/null || t new-session -d -s "$(host t5b)" -c "$WT/t5b"
 # A git hook that refuses exactly one thing: deleting refs/heads/feat/t5b.
 mkdir -p "$REPO/.git/hooks"
 cat >"$REPO/.git/hooks/reference-transaction" <<'HOOK'
@@ -223,7 +225,7 @@ check "worktree re-created" has_wt t5b
 check "branch kept" has_branch feat/t5b
 check "task reopened" task_open t5b
 check "symlink restored" test -L "$WT/t5"
-check "session untouched" has_session t5b
+check "session untouched" has_session "$(host t5b)"
 check "  and says nothing was lost" out_has "nothing lost"
 rm "$REPO/.git/hooks/reference-transaction"
 check "close again" f close t5b --yes
@@ -251,9 +253,9 @@ f close "$T/plain2" --yes || die "close plain2"
 
 echo "7. close typed inside the task's own tmux session"
 start t7
-t new-window -t "=t7" -c "$WT/t7"
-t send-keys -t "t7:2" "'$FLEET' close --force --yes t7 >'$T/t7.log' 2>&1" Enter
-for _ in $(seq 1 40); do has_session t7 || break; sleep 0.25; done
+t new-window -t "=$(host t7)" -n e2e -c "$WT/t7"
+t send-keys -t "=$(host t7):=e2e" "'$FLEET' close --force --yes t7 >'$T/t7.log' 2>&1" Enter
+for _ in $(seq 1 40); do has_session "$(host t7)" || break; sleep 0.25; done
 cp "$T/t7.log" "$T/out" 2>/dev/null || true
 check "all gone, own session last" gone_all t7 feat/t7
 
@@ -378,10 +380,10 @@ nocheck "  branch gone" has_branch refactor/bare
 echo "11. an agent closes its own task (fleet runs as the agent's child, output piped to it)"
 touch "$T/arm-t11"
 start t11
-t new-window -t "=t11" -c "$WT/t11"     # a shell window in the task's session
-for _ in $(seq 1 60); do has_session t11 || break; sleep 0.25; done
+t new-window -t "=$(host t11)" -c "$WT/t11"     # a shell window in the task's session
+for _ in $(seq 1 60); do has_session "$(host t11)" || break; sleep 0.25; done
 cp "$T/self-close.log" "$T/out" 2>/dev/null || true
-nocheck "session gone (agent stopped last)" has_session t11
+nocheck "session gone (agent stopped last)" has_session "$(host t11)"
 check "  worktree, branch, task gone" gone_all t11 feat/t11
 
 check "the scratch tmux server is the only one touched (keep session alive)" has_session keep

@@ -259,9 +259,26 @@ pub struct ClosePlan {
     pub force: bool,
     #[serde(skip)]
     pub facts: Facts,
+    /// Revs whose commits are safe besides the base and a merged review (`fleet close` of a
+    /// workspace whose task stays open: the forge task branch, other workspaces).
+    #[serde(skip)]
+    pub extra_safe: Vec<String>,
+    /// Close this task record with the workspace (its last one, in a task close).
+    #[serde(skip)]
+    pub closes_task: Option<String>,
 }
 
 impl ClosePlan {
+    /// Make the workspace's registry step close the task record too.
+    pub fn close_task_too(&mut self, task_id: &str) {
+        self.closes_task = Some(task_id.to_string());
+        for s in &mut self.txn.steps {
+            if let Step::CloseTask { task, .. } = s {
+                *task = Some(task_id.to_string());
+            }
+        }
+    }
+
     /// Blockers that stop this plan (none once forced).
     pub fn blocked(&self) -> bool {
         !self.force && !self.blockers.is_empty()
@@ -1132,6 +1149,7 @@ pub fn plan(f: &Facts, opts: &CloseOpts) -> Result<ClosePlan> {
         steps.push(Step::CloseTask {
             slug: t.slug.clone(),
             workspace: t.workspace_id.clone(),
+            task: None,
         });
         for (path, target) in &t.symlinks {
             steps.push(Step::RemoveSymlink {
@@ -1225,7 +1243,51 @@ pub fn plan(f: &Facts, opts: &CloseOpts) -> Result<ClosePlan> {
         notes,
         force: opts.force,
         facts: f.clone(),
+        extra_safe: vec![],
+        closes_task: None,
     })
+}
+
+/// Drop from `facts.only_here` the commits reachable from `extra` (also safe), then plan.
+pub async fn plan_with(facts: &mut Facts, extra: &[String], opts: &CloseOpts) -> Result<ClosePlan> {
+    if !extra.is_empty() && !facts.only_here.is_empty() {
+        narrow(facts, extra).await;
+    }
+    let mut p = plan(facts, opts)?;
+    p.extra_safe = extra.to_vec();
+    Ok(p)
+}
+
+async fn narrow(facts: &mut Facts, extra: &[String]) {
+    let repo = facts.project.repo.clone();
+    if facts.only_here_more {
+        let (mut anchors, _) = git::base_anchors(&repo, &facts.project.base).await;
+        anchors.extend(extra.iter().cloned());
+        if let Ok(v) = git::commits_not_in(&repo, &facts.head, &anchors, LIMIT + 1).await {
+            facts.only_here_more = v.len() > LIMIT;
+            facts.only_here = v.into_iter().take(LIMIT).collect();
+        }
+        return;
+    }
+    let mut keep = vec![];
+    for line in std::mem::take(&mut facts.only_here) {
+        let sha = line
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .to_string();
+        let mut safe = false;
+        for a in extra {
+            if git::is_ancestor(&repo, &sha, a).await {
+                safe = true;
+                break;
+            }
+        }
+        if !safe {
+            keep.push(line);
+        }
+    }
+    facts.only_here = keep;
 }
 
 /// The refusal text for a blocked plan.
@@ -1249,7 +1311,11 @@ pub async fn apply(
     exec: &dyn Exec,
     log: &Progress,
 ) -> Result<TxnReport> {
-    let fresh = plan(&gather(&confirmed.resolved(), fleet).await?, opts)?;
+    let mut facts = gather(&confirmed.resolved(), fleet).await?;
+    let mut fresh = plan_with(&mut facts, &confirmed.extra_safe, opts).await?;
+    if let Some(t) = &confirmed.closes_task {
+        fresh.close_task_too(t);
+    }
     if fresh.blocked() {
         bail!("{}", refusal(&fresh));
     }

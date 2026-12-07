@@ -122,6 +122,7 @@ pub async fn plan(fleet: &Fleet, cfg: &Config) -> GcPlan {
                 let mut steps = vec![Step::CloseTask {
                     slug: t.address(),
                     workspace: t.workspace_id.clone(),
+                    task: None,
                 }];
                 steps.extend(links);
                 p.txns.push(Txn::new(

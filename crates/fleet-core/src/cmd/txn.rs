@@ -35,8 +35,14 @@ pub enum Restore {
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum Step {
     /// Registry `closed_at`. Undo: reopen.
-    /// `slug` is the address shown; `workspace` the workspace id closed.
-    CloseTask { slug: String, workspace: String },
+    /// `slug` is the address shown; `workspace` the workspace id closed; `task`, when set,
+    /// the task record closed with it (the last workspace of a task being closed).
+    CloseTask {
+        slug: String,
+        workspace: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task: Option<String>,
+    },
     /// A `fleet agent rename` link at an old path. Undo: re-create it.
     RemoveSymlink { path: PathBuf, target: PathBuf },
     /// Kill an agent (its tmux pane, else SIGTERM) and wait for it to exit. No undo; the
@@ -130,7 +136,10 @@ impl Step {
 
     pub fn describe(&self) -> String {
         match self {
-            Step::CloseTask { slug, .. } => format!("close workspace {slug}"),
+            Step::CloseTask { slug, task, .. } => match task {
+                Some(_) => format!("close workspace {slug} and its task"),
+                None => format!("close workspace {slug}"),
+            },
             Step::RemoveSymlink { path, target } => {
                 format!("remove symlink {} → {}", tilde(path), tilde(target))
             }
@@ -404,7 +413,16 @@ pub struct Real;
 impl Exec for Real {
     async fn run(&self, s: &Step) -> Result<()> {
         match s {
-            Step::CloseTask { workspace, .. } => Registry::open()?.close(workspace),
+            Step::CloseTask {
+                workspace, task, ..
+            } => {
+                let reg = Registry::open()?;
+                reg.close(workspace)?;
+                match task {
+                    Some(t) => reg.close_task(t),
+                    None => Ok(()),
+                }
+            }
             Step::RemoveSymlink { path, .. } => match std::fs::remove_file(path) {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
                 r => r.map_err(Into::into),
@@ -448,7 +466,15 @@ impl Exec for Real {
 
     async fn undo(&self, s: &Step) -> Result<()> {
         match s {
-            Step::CloseTask { workspace, .. } => Registry::open()?.reopen(workspace),
+            Step::CloseTask {
+                workspace, task, ..
+            } => {
+                let reg = Registry::open()?;
+                if let Some(t) = task {
+                    reg.reopen_task(t)?;
+                }
+                reg.reopen(workspace)
+            }
             Step::RemoveSymlink { path, target } => {
                 if path.is_symlink() {
                     return Ok(());
@@ -620,6 +646,7 @@ mod tests {
             Step::CloseTask {
                 slug: "t".into(),
                 workspace: "w_t".into(),
+                task: None,
             },
         ]
     }

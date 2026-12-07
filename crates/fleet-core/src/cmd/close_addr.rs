@@ -12,6 +12,7 @@ use crate::machines::MachineState;
 use crate::model::{Fleet, ReviewStatus};
 use crate::registry::{Registry, TaskRec, WorkspaceRec};
 use crate::snapshot::Engine;
+use crate::worktrees::git;
 use anyhow::{Context, Result};
 use serde::Serialize;
 use std::collections::BTreeSet;
@@ -44,6 +45,10 @@ pub struct WsPlan {
     pub destroys_machine: bool,
     #[serde(skip)]
     pub ws: WorkspaceRec,
+    /// On this computer: the worktree planner's plan (all-or-nothing, rolled back on a
+    /// failure, the caller's own session ended last).
+    #[serde(skip)]
+    pub local: Option<super::close::ClosePlan>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -152,7 +157,7 @@ pub async fn plan(engine: &Engine, addr: &Address, force: bool) -> Result<AddrPl
     };
     let closing_ids: BTreeSet<&str> = closing.iter().map(|w| w.id.as_str()).collect();
     let task_stays = kind == Kind::Workspace;
-    let snap = engine.snapshot(false).await;
+    let snap = engine.snapshot(true).await;
     let review = merged_review(engine, project, &task, &mut notes).await;
 
     let all_open = reg.open_tasks()?;
@@ -170,6 +175,7 @@ pub async fn plan(engine: &Engine, addr: &Address, force: bool) -> Result<AddrPl
             gone: false,
             destroys_machine: false,
             ws: w.clone(),
+            local: None,
         };
         let place = match place {
             Ok(pl) if machine_alive(&pl, w).await => pl,
@@ -190,6 +196,22 @@ pub async fn plan(engine: &Engine, addr: &Address, force: bool) -> Result<AddrPl
             .iter()
             .filter(|o| o.machine_id == w.machine_id && !closing_ids.contains(o.id.as_str()))
             .collect();
+        if place.is_local() {
+            plan_local(
+                &snap,
+                project,
+                &task,
+                w,
+                &others_here,
+                task_stays,
+                review.as_ref(),
+                force,
+                &mut p,
+            )
+            .await;
+            workspaces.push(p);
+            continue;
+        }
         check(
             &place,
             &task,
@@ -216,14 +238,12 @@ pub async fn plan(engine: &Engine, addr: &Address, force: bool) -> Result<AddrPl
         }
         p.steps
             .push(format!("end host {} (agent and terminals)", w.host));
-        if !place.is_local() {
-            let others_on_machine = all_open.iter().any(|t| {
-                t.machine_id == w.machine_id
-                    && !closing_ids.contains(t.workspace_id.as_str())
-                    && (!place.profile.per_task || t.task_id == task.id)
-            });
-            p.destroys_machine = !others_on_machine;
-        }
+        let others_on_machine = all_open.iter().any(|t| {
+            t.machine_id == w.machine_id
+                && !closing_ids.contains(t.workspace_id.as_str())
+                && (!place.profile.per_task || t.task_id == task.id)
+        });
+        p.destroys_machine = !others_on_machine;
         if p.destroys_machine {
             p.steps.push(format!(
                 "delete machine {} (its last workspace)",
@@ -259,6 +279,66 @@ pub async fn plan(engine: &Engine, addr: &Address, force: bool) -> Result<AddrPl
         task,
         terminal_id: None,
     })
+}
+
+/// Plan a workspace on this computer with the worktree planner, then apply the task rule:
+/// when the task stays open, commits on the forge task branch or in another open workspace
+/// here are safe; a merged review's head makes its commits safe in every case.
+#[allow(clippy::too_many_arguments)]
+async fn plan_local(
+    snap: &Fleet,
+    project: &Project,
+    task: &TaskRec,
+    w: &WorkspaceRec,
+    others_here: &[&WorkspaceRec],
+    task_stays: bool,
+    review: Option<&crate::model::ReviewRow>,
+    force: bool,
+    p: &mut WsPlan,
+) {
+    let r = super::close::Resolved::worktree(project.clone(), w.path.clone());
+    let mut facts = match super::close::gather(&r, snap).await {
+        Ok(f) => f,
+        Err(e) => {
+            p.gone = true;
+            p.notes.push(format!("{e:#}: only the record closes"));
+            p.steps.push("close the record".into());
+            return;
+        }
+    };
+    let repo = facts.project.repo.clone();
+    let mut extra: Vec<String> = vec![];
+    if let Some(r) = review {
+        if git::rev_parse(&repo, &r.head_sha).await.is_some() {
+            extra.push(r.head_sha.clone());
+        }
+    }
+    if task_stays {
+        if let Some(b) = &task.branch {
+            let r = format!("refs/remotes/origin/{b}");
+            if git::rev_parse(&repo, &r).await.is_some() {
+                extra.push(r);
+            }
+        }
+        for o in others_here {
+            if let Ok(h) = git::git(&o.path, &["rev-parse", "HEAD"]).await {
+                extra.push(h.trim().to_string());
+            }
+        }
+    }
+    match super::close::plan_with(&mut facts, &extra, &super::close::CloseOpts { force }).await {
+        Ok(cp) => {
+            for b in &cp.blockers {
+                p.blockers.push(b.lines(LIMIT).join("\n      "));
+            }
+            for (d, u) in cp.step_lines() {
+                p.steps.push(format!("{d}  ({u})"));
+            }
+            p.notes.extend(cp.notes.iter().cloned());
+            p.local = Some(cp);
+        }
+        Err(e) => p.blockers.push(format!("{e:#}")),
+    }
 }
 
 async fn machine_alive(place: &Place, w: &WorkspaceRec) -> bool {
@@ -428,65 +508,62 @@ pub async fn apply(engine: &Engine, plan: &AddrPlan, log: &Progress) -> Result<(
         return reg.close_terminal(tid);
     }
 
+    // The workspace this process runs in goes last: closing it may end this process.
+    let cwd = std::env::current_dir()
+        .ok()
+        .map(|c| crate::procs::canon(&c));
+    let hosts_me = |w: &WorkspaceRec| {
+        cwd.as_ref()
+            .is_some_and(|c| c.starts_with(crate::procs::canon(&w.path)))
+    };
+    let mut order: Vec<&WsPlan> = plan
+        .workspaces
+        .iter()
+        .filter(|p| !hosts_me(&p.ws))
+        .collect();
+    order.extend(plan.workspaces.iter().filter(|p| hosts_me(&p.ws)));
+    // In a task close, the last local workspace's transaction closes the task record too: it
+    // may be the one that ends this process.
+    let last_local = if plan.kind == Kind::Task {
+        order.iter().rposition(|p| p.local.is_some())
+    } else {
+        None
+    };
     let mut branch_machines: Vec<(Place, String)> = vec![];
-    for p in &plan.workspaces {
-        let w = &p.ws;
-        if !p.gone {
-            let place = place_of(cfg, w, project).await?;
-            let on = place.on();
-            log(&format!("end host {}", w.host));
-            Tmux { on: &on }.kill(&host_ref(w), None).await.ok();
-            if p.destroys_machine {
-                log(&format!("delete machine {}", w.machine_name));
-                place.adapter.destroy(&w.machine_id).await?;
-            } else {
-                let path = w.path.to_string_lossy().into_owned();
-                log(&format!("remove checkout {}", p.path));
-                let r = on
-                    .run(
-                        &["git", "worktree", "remove", "--force", &path],
-                        Some(&place.repo),
-                    )
-                    .await;
-                if let Err(e) = r {
-                    log(&format!("worktree remove: {e:#}; pruning instead"));
-                    on.run(&["git", "worktree", "prune"], Some(&place.repo))
-                        .await
-                        .ok();
-                }
-                for o in &w.old_paths {
-                    let o = o.to_string_lossy().into_owned();
-                    on.exec(&["sh", "-c", "test -L \"$1\" && rm \"$1\"", "sh", &o], None)
-                        .await
-                        .ok();
-                }
-                if let Some(b) = &w.local_branch {
-                    log(&format!("delete local branch {b}"));
-                    on.exec(&["git", "branch", "-D", b], Some(&place.repo))
-                        .await
-                        .ok();
-                }
-                if plan.kind == Kind::Task {
-                    if let Some(b) = &plan.task.branch {
-                        if !branch_machines.iter().any(|(pl, _)| pl.id == place.id) {
-                            branch_machines.push((place, b.clone()));
-                        }
-                    }
-                }
+    for (i, p) in order.into_iter().enumerate() {
+        if Some(i) == last_local {
+            for (place, b) in branch_machines.drain(..) {
+                // The task branch, wherever a `+` workspace left it (never on the forge).
+                place
+                    .on()
+                    .exec(&["git", "branch", "-D", &b], Some(&place.repo))
+                    .await
+                    .ok();
             }
         }
-        reg.close_workspace(&w.id)?;
+        let task_too = (Some(i) == last_local).then_some(plan.task.id.as_str());
+        close_one(
+            engine,
+            plan,
+            project,
+            p,
+            task_too,
+            &mut branch_machines,
+            log,
+        )
+        .await?;
     }
     for (place, b) in &branch_machines {
-        // The task branch itself, wherever a `+` workspace left it (never on the forge).
         place
             .on()
             .exec(&["git", "branch", "-D", b], Some(&place.repo))
             .await
             .ok();
     }
+    if plan.kind == Kind::Task && last_local.is_none() {
+        reg.close_task(&plan.task.id)?;
+    }
     match plan.kind {
-        Kind::Task => reg.close_task(&plan.task.id)?,
         Kind::Workspace if !plan.parks => {
             let left: Vec<&str> = plan.workspaces.iter().map(|w| w.address.as_str()).collect();
             task::notify(
@@ -504,6 +581,89 @@ pub async fn apply(engine: &Engine, plan: &AddrPlan, log: &Progress) -> Result<(
         _ => {}
     }
     Ok(())
+}
+
+async fn close_one(
+    engine: &Engine,
+    plan: &AddrPlan,
+    project: &Project,
+    p: &WsPlan,
+    task_too: Option<&str>,
+    branch_machines: &mut Vec<(Place, String)>,
+    log: &Progress,
+) -> Result<()> {
+    let cfg = &engine.config;
+    let reg = Registry::open()?;
+    let w = &p.ws;
+    if let Some(cp) = &p.local {
+        let mut cp = cp.clone();
+        if let Some(t) = task_too {
+            cp.close_task_too(t);
+        }
+        let opts = super::close::CloseOpts { force: plan.force };
+        let fresh = engine.snapshot(false).await;
+        let rep = super::close::apply_real(&cp, &fresh, &opts, log).await?;
+        if !rep.ok() {
+            anyhow::bail!("{}: {}", p.address, rep.failure_lines().join("\n"));
+        }
+        if plan.kind == Kind::Task {
+            if let Some(b) = &plan.task.branch {
+                if w.local_branch.as_deref() != Some(b.as_str()) {
+                    if let Ok(place) = place_of(cfg, w, project).await {
+                        if !branch_machines.iter().any(|(pl, _)| pl.id == place.id) {
+                            branch_machines.push((place, b.clone()));
+                        }
+                    }
+                }
+            }
+        }
+        return reg.close_workspace(&w.id);
+    }
+    if !p.gone {
+        let place = place_of(cfg, w, project).await?;
+        let on = place.on();
+        log(&format!("end host {}", w.host));
+        Tmux { on: &on }.kill(&host_ref(w), None).await.ok();
+        if p.destroys_machine {
+            log(&format!("delete machine {}", w.machine_name));
+            place.adapter.destroy(&w.machine_id).await?;
+        } else {
+            let path = w.path.to_string_lossy().into_owned();
+            log(&format!("remove checkout {}", p.path));
+            let r = on
+                .run(
+                    &["git", "worktree", "remove", "--force", &path],
+                    Some(&place.repo),
+                )
+                .await;
+            if let Err(e) = r {
+                log(&format!("worktree remove: {e:#}; pruning instead"));
+                on.run(&["git", "worktree", "prune"], Some(&place.repo))
+                    .await
+                    .ok();
+            }
+            for o in &w.old_paths {
+                let o = o.to_string_lossy().into_owned();
+                on.exec(&["sh", "-c", "test -L \"$1\" && rm \"$1\"", "sh", &o], None)
+                    .await
+                    .ok();
+            }
+            if let Some(b) = &w.local_branch {
+                log(&format!("delete local branch {b}"));
+                on.exec(&["git", "branch", "-D", b], Some(&place.repo))
+                    .await
+                    .ok();
+            }
+            if plan.kind == Kind::Task {
+                if let Some(b) = &plan.task.branch {
+                    if !branch_machines.iter().any(|(pl, _)| pl.id == place.id) {
+                        branch_machines.push((place, b.clone()));
+                    }
+                }
+            }
+        }
+    }
+    reg.close_workspace(&w.id)
 }
 
 /// `fleet task gc`: plans for the open tasks whose review merged.
