@@ -77,20 +77,28 @@ RS
 rustc -O -o "$T/bin/opencode" "$T/stub.rs" 2>/dev/null
 cat >"$T/bin/gh" <<EOF
 #!/bin/sh
-# Stub gh: only \`pr list\` is answered. A merged PR of branch B exists when $T/merged/<B with / as %>
-# holds "<number> <head sha>".
+# Stub gh: answers fleet's \`gh api graphql\` queries (open PRs: none; merged PRs of a branch).
+# A merged PR of branch B exists when $T/merged/<B with / as %> holds "<number> <head sha>".
 echo "\$*" >>"$T/gh.log"
-head=""; state="open"
+branch=""; query=""
 while [ \$# -gt 0 ]; do
-  case "\$1" in --head) head=\$2; shift ;; --state) state=\$2; shift ;; esac; shift
+  case "\$1" in
+    -F) case "\$2" in branch=*) branch=\${2#branch=} ;; esac; shift ;;
+    -f) case "\$2" in query=*) query=\${2#query=} ;; esac; shift ;;
+  esac; shift
 done
-f="$T/merged/\$(printf %s "\$head" | tr / %)"
-if [ "\$state" = merged ] && [ -f "\$f" ]; then
-  read -r n sha <"\$f"
-  printf '[{"number":%s,"title":"t","author":{"login":"me"},"headRefName":"%s","baseRefName":"main","headRefOid":"%s","url":"u","updatedAt":"2026-11-01T00:00:00Z","state":"MERGED"}]\n' "\$n" "\$head" "\$sha"
-else
-  echo '[]'
-fi
+empty='{"data":{"repository":{"pullRequests":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}'
+case "\$query" in
+  *states:MERGED*)
+    f="$T/merged/\$(printf %s "\$branch" | tr / %)"
+    if [ -f "\$f" ]; then
+      read -r n sha <"\$f"
+      printf '{"data":{"repository":{"pullRequests":{"nodes":[{"number":%s,"title":"t","url":"u","updatedAt":"2026-11-01T00:00:00Z","state":"MERGED","isDraft":false,"mergeable":"UNKNOWN","headRefName":"%s","baseRefName":"main","headRefOid":"%s","author":{"login":"me"}}]}}}}\n' "\$n" "\$branch" "\$sha"
+    else
+      echo "\$empty"
+    fi ;;
+  *) echo "\$empty" ;;
+esac
 EOF
 chmod +x "$T/bin/gh"
 export PATH=$T/bin:$PATH
@@ -320,13 +328,15 @@ for i in 1 2 3; do f close "idle$i" --yes || die "close idle$i"; done
 
 echo "9f. gc applies only what is still true: an agent started after the dry run is not hit"
 git -C "$REPO" worktree add -q -b feat/late "$WT/late" main
+# gc offers only merged-review work (a branch merely in base is kept on purpose, 7819543).
+merged_pr feat/late 11 "$(git -C "$WT/late" rev-parse HEAD)"
 # An interactive gc in a scratch pane (a terminal, so it asks [y/N]); the agent starts while
 # the dry run is on screen, then the answer is yes.
 t new-session -d -s gcrun -c "$T"
 t send-keys -t "gcrun:1" "'$FLEET' worktree gc >'$T/gc.log' 2>&1" Enter
 for _ in $(seq 1 80); do grep -q "apply" "$T/gc.log" 2>/dev/null && break; sleep 0.25; done
 cp "$T/gc.log" "$T/out"
-check "dry run offers the merged-into-main worktree" out_has "close late (in base)"
+check "dry run offers the merged worktree" out_has "close late (merged)"
 t new-session -d -s late -c "$WT/late"
 t send-keys -t "late:1" "opencode --port 4999 late" Enter
 sleep 1
@@ -334,7 +344,7 @@ t send-keys -t "gcrun:1" "y" Enter
 for _ in $(seq 1 80); do grep -q "skipped\|ok$" "$T/gc.log" 2>/dev/null && break; sleep 0.25; done
 sleep 0.5
 cp "$T/gc.log" "$T/out"
-check "  the item is skipped" out_has "close late (in base): skipped"
+check "  the item is skipped" out_has "close late (merged): skipped"
 check "  worktree kept" has_wt late
 check "  agent alive" test -n "$(agent_pid late)"
 t kill-session -t "=gcrun"
