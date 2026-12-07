@@ -18,7 +18,8 @@ command goes to the user's server. `TMUX_TMPDIR=/tmp/x tmux kill-server` therefo
 ## Tests
 
 - `cargo fmt && cargo test`; `cargo clippy --all-targets` should add no new warnings.
-- `scripts/e2e-close.sh` (after `cargo build`): close/gc end to end against a scratch repo,
+- `scripts/e2e-close.sh` (after `cargo build`): close/gc and tasks with several workspaces
+  (push/pull guard rails, stop, park, reopen) end to end against a scratch repo,
   registry and tmux server (explicit socket), with stub `opencode` and `gh` binaries. It
   asserts every agent it starts is the stub, so no real agent or model is ever called.
 - Test configs must declare `defaults.agent` and an `agents` table (`Config::validate`).

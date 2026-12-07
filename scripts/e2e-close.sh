@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# End-to-end check of `fleet worktree close` (and gc on the same engine) against a scratch repo.
+# End-to-end check of `fleet close` / `fleet worktree close` (and gc on the same engine), and of
+# tasks with several workspaces (push/pull guard rails, stop, park, reopen), against a scratch repo.
 #
 # Isolated from your setup: its own repo + bare origin under /tmp, its own fleet config and
 # registry (FLEET_CONFIG_DIR / FLEET_DATA_DIR), an empty agent data dir (XDG_DATA_HOME), a stub
@@ -385,6 +386,99 @@ for _ in $(seq 1 60); do has_session "$(host t11)" || break; sleep 0.25; done
 cp "$T/self-close.log" "$T/out" 2>/dev/null || true
 nocheck "session gone (agent stopped last)" has_session "$(host t11)"
 check "  worktree, branch, task gone" gone_all t11 feat/t11
+
+echo "12. two agents on one task: + branch, plain push/pull, guard rails, stop keeps a terminal"
+f new "e2e m1" --name m1 --project demo --no-attach || die "new m1"
+check "prints the address" out_has "m1/opencode"
+f agent add m1 --name tester --no-attach || die "agent add"
+check "second workspace m1/tester" out_has "m1/tester"
+check "  in its own folder" test -d "$WT/m1+tester"
+check "  on a + branch" has_branch "feat/m1+tester"
+check "  with its own host session" has_session "m1+tester"
+git -C "$WT/m1" commit -q --allow-empty -m "c-builder"
+check "plain git push from the first workspace" git -C "$WT/m1" push -q
+# grep reads everything (no -q): under pipefail an early exit would SIGPIPE git log.
+on_forge() { git -C "$ORIGIN" log --format=%s feat/m1 | grep -x "$1" >/dev/null; }
+check "  lands on the task branch" on_forge c-builder
+check "plain git pull in the second workspace" git -C "$WT/m1+tester" pull -q --no-rebase
+check "  gets it" bash -c "git -C '$WT/m1+tester' log --format=%s | grep -x c-builder >/dev/null"
+git -C "$WT/m1+tester" commit -q --allow-empty -m "c-tester"
+check "plain git push from the + branch" git -C "$WT/m1+tester" push -q
+check "  lands on the task branch, not a + branch" on_forge c-tester
+nogone() { ! git -C "$ORIGIN" rev-parse -q --verify "refs/heads/feat/m1+tester" >/dev/null; }
+check "  no + branch on the forge" nogone
+git -C "$WT/m1+tester" push origin HEAD:refs/heads/feat/m1+tester >"$T/out" 2>&1 && die "pushing a + branch was allowed"
+check "pushing a + branch is refused" out_has "workspace branches stay local"
+git -C "$WT/m1" commit -q --allow-empty -m "c-diverged"
+git -C "$WT/m1" push --force >"$T/out" 2>&1 && die "force push was allowed"
+check "force push is refused" out_has "force push to feat/m1 refused"
+git -C "$WT/m1" reset -q --hard HEAD~1
+f pull m1/opencode || die "fleet pull"
+check "fleet pull takes the forge commits" bash -c "git -C '$WT/m1' log --format=%s | grep -x c-tester >/dev/null"
+f term add m1/tester --name dev --cmd "sleep 1000" || die "term add"
+check "term add prints its address" out_has "m1/tester/dev"
+# The agent of a workspace: the process in its `agent` window (or that shell's child).
+ws_agent() {
+  local sh; sh=$(t display -p -t "=$1:=agent" '#{pane_pid}' 2>/dev/null) || return 0
+  pgrep -P "$sh" -f opencode | head -1 || true
+  ps -o command= -p "$sh" | grep -q opencode && echo "$sh" || true
+}
+tester_pid=$(ws_agent "m1+tester" | head -1)
+[ -n "$tester_pid" ] || die "no agent for m1/tester"
+f stop m1/tester || die "stop m1/tester"
+sleep 0.5
+nocheck "stop ends the agent" kill -0 "$tester_pid" 2>/dev/null
+dev_runs() { [ "$(t display -p -t "=m1+tester:=dev" '#{pane_current_command}')" = sleep ]; }
+check "  and leaves its terminal running" dev_runs
+check "  and its checkout" test -d "$WT/m1+tester"
+f ls || die "ls"
+check "fleet ls lists both workspaces" bash -c "grep -q 'm1/opencode' '$T/out' && grep -q 'm1/tester' '$T/out'"
+
+echo "13. close a workspace, park the task, reopen it, close it"
+check "close m1/tester (its work is on the forge)" f close m1/tester --yes
+check "  its folder is gone" bash -c "! test -d '$WT/m1+tester'"
+nocheck "  its + branch is gone" has_branch "feat/m1+tester"
+nocheck "  its host session is gone" has_session "m1+tester"
+check "  the task stays open" task_open m1
+check "  the other workspace is untouched" has_session "m1+opencode"
+git -C "$WT/m1" commit -q --allow-empty -m "c-unpushed"
+nocheck "close m1/opencode with an unpushed commit is refused" f close m1/opencode --yes
+check "  naming the commit" out_has "c-unpushed"
+git -C "$WT/m1" push -q
+f stop m1 || die "stop m1"
+check "close the last workspace once pushed" f close m1/opencode --yes
+check "  says the task is parked" out_has "parked"
+check "  the task stays open" task_open m1
+f ls m1 || die "ls m1"
+check "  fleet ls shows it parked" out_has "parked"
+f task reopen m1 --mine || die "reopen"
+check "reopen gives it a workspace" out_has "m1/me"
+check "  from the forge branch" bash -c "git -C \"\$(sqlite3 '$FLEET_DATA_DIR/fleet.db' \"select path from workspaces where name='me' and closed_at is null\")\" log --format=%s | grep -x c-unpushed >/dev/null"
+nocheck "closing the task with unmerged work is refused" f close m1 --yes
+check "  says not merged" out_has "not merged"
+git -C "$REPO" fetch -q origin
+git -C "$REPO" merge -q --no-ff -m "merge m1" origin/feat/m1
+git -C "$REPO" push -q origin main
+check "merged: close the task" f close m1 --yes
+nocheck "  task closed" task_open m1
+nocheck "  task branch deleted locally" has_branch feat/m1
+forge_has_m1() { git -C "$ORIGIN" rev-parse -q --verify refs/heads/feat/m1 >/dev/null; }
+check "  task branch kept on the forge" forge_has_m1
+
+echo "14. unpushed work held by two workspaces blocks closing the task, naming it"
+f new "e2e m2" --name m2 --project demo --no-attach || die "new m2"
+f agent add m2 --name second --no-attach || die "agent add m2"
+f stop m2 || die "stop m2"
+git -C "$WT/m2" commit -q --allow-empty -m "c-shared"
+git -C "$WT/m2+second" merge -q --ff-only feat/m2
+nocheck "close m2 refused" f close m2 --yes
+check "  names the commit in m2/opencode" out_has "m2/opencode"
+check "  and in m2/second" out_has "m2/second"
+check "  the commit" out_has "c-shared"
+check "  nothing removed" bash -c "test -d '$WT/m2' && test -d '$WT/m2+second'"
+check "close --force" f close m2 --force --yes
+nocheck "  task closed" task_open m2
+check "  both folders gone" bash -c "! test -d '$WT/m2' && ! test -d '$WT/m2+second'"
 
 check "the scratch tmux server is the only one touched (keep session alive)" has_session keep
 echo "all $PASS checks passed"
