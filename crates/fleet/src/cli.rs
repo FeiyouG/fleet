@@ -1078,10 +1078,20 @@ async fn dispatch(cli: Cli, cfg: Config) -> Result<()> {
             if rows.is_empty() {
                 println!("no credentials defined (see `fleet config --default`, credentials)");
             }
+            let now = chrono::Utc::now();
             for r in &rows {
                 let c = &r.credential;
+                // A short-lived login: when it lapses, and a warning when that is soon.
+                let expiry = r.expires_at.map(|t| {
+                    let label = fleet_core::credentials::expiry_label(t, now);
+                    if t - now < chrono::Duration::minutes(30) {
+                        format!("  ⚠ {label}")
+                    } else {
+                        format!("  {label}")
+                    }
+                });
                 println!(
-                    "{:<14} {} {:<44} → {:<36} {}{}",
+                    "{:<14} {} {:<44} → {:<36} {}{}{}",
                     c.name,
                     match &r.error {
                         None => "✓",
@@ -1094,6 +1104,7 @@ async fn dispatch(cli: Cli, cfg: Config) -> Result<()> {
                     } else {
                         r.used_by.join(", ")
                     },
+                    expiry.unwrap_or_default(),
                     r.error
                         .as_deref()
                         .map(|e| format!("  {e}"))

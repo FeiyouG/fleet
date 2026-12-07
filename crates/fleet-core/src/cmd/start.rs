@@ -323,7 +323,7 @@ async fn start_remote(
     match remote::configure_fleet(&on, &task.machine, &layout, &repo.name, &task.agent).await {
         Ok(true) => log("agent state: published by fleet on the machine"),
         Ok(false) => log(
-            "agent state: unknown on the laptop (no fleet on the machine, or no publish_key); build a snapshot with `fleet machine snapshot`",
+            "agent state: unknown on the laptop (no fleet on the machine, or no provider key there: publish_key or a pushed credential); build a snapshot with `fleet machine snapshot`",
         ),
         Err(e) => log(&format!("agent state: could not configure fleet on the machine: {e:#}")),
     }

@@ -85,6 +85,8 @@ pub enum Action {
     MachineIdle,
     MachineStopStart,
     MachineDelete,
+    /// Push the machine's credentials now (`fleet creds push MACHINE`).
+    MachineCreds,
     /// Leave the TUI and keep the fleet server running (tmux: prefix d).
     Detach,
     // the view menu (`Space v`): how this tab is organised
@@ -213,6 +215,7 @@ impl Action {
         Action::MachineIdle,
         Action::MachineStopStart,
         Action::MachineDelete,
+        Action::MachineCreds,
         Action::Detach,
         Action::ViewGroup,
         Action::ViewStatus,
@@ -306,6 +309,7 @@ impl Action {
             Action::MachineIdle => ("machine.idle", "idle pause: 10m → 30m → off", Machine),
             Action::MachineStopStart => ("machine.stop", "stop / start", Machine),
             Action::MachineDelete => ("machine.delete", "delete machine (confirm)", Machine),
+            Action::MachineCreds => ("machine.creds", "push credentials now", Machine),
             Action::Detach => ("detach", "detach: quit, keep the fleet server", Any),
             Action::ViewGroup => (
                 "view.group",

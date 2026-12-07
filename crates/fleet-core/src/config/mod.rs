@@ -97,6 +97,9 @@ pub struct ServerConfig {
     pub listen: String,
     /// MR/PR details (`GET /v1/reviews/{key}`) kept in memory, oldest dropped first.
     pub review_detail_cache: usize,
+    /// How often the server re-reads credentials and pushes the ones that changed to running
+    /// cloud machines (0 = never; start, review, attach and `fleet creds push` still push).
+    pub credentials_secs: u64,
 }
 
 impl Default for ServerConfig {
@@ -108,6 +111,7 @@ impl Default for ServerConfig {
             unattached_refresh_secs: 30,
             listen: "127.0.0.1:7788".into(),
             review_detail_cache: 50,
+            credentials_secs: 300,
         }
     }
 }
@@ -354,6 +358,12 @@ pub struct CredentialDef {
     pub env: Option<String>,
     /// Target: a file, relative to the machine's home.
     pub path: Option<String>,
+    /// Target: git hosts this token answers for over HTTPS (`"gitlab.example.com"` or a list).
+    #[serde(default, deserialize_with = "lua_string_or_list_opt")]
+    pub git: Option<Vec<String>>,
+    /// The git user name sent with the token (default: `x-access-token` on GitHub hosts,
+    /// `oauth2` elsewhere).
+    pub git_user: Option<String>,
     /// Remove OAuth refresh tokens from a JSON value (only this computer refreshes).
     pub strip_refresh: Option<bool>,
 }
@@ -474,6 +484,24 @@ fn lua_string_list_opt<'de, D: serde::Deserializer<'de>>(
         Map(BTreeMap<String, String>),
     }
     Ok(Option::<Raw>::deserialize(d)?.map(|r| match r {
+        Raw::Seq(v) => v,
+        Raw::Map(m) => m.into_values().collect(),
+    }))
+}
+
+/// A string or a list of strings (`git = "gitlab.com"` or `git = { "a", "b" }`).
+fn lua_string_or_list_opt<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Vec<String>>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Raw {
+        One(String),
+        Seq(Vec<String>),
+        Map(BTreeMap<String, String>),
+    }
+    Ok(Option::<Raw>::deserialize(d)?.map(|r| match r {
+        Raw::One(s) => vec![s],
         Raw::Seq(v) => v,
         Raw::Map(m) => m.into_values().collect(),
     }))
@@ -1345,6 +1373,54 @@ mod tests {
         assert!(
             e.contains(r#"machines.instabox.api_key: "nope" is not defined"#),
             "{e}"
+        );
+
+        // A credential exporting a proxy secret's variable would hand the agent the real
+        // token: refused. Two credentials on one file, variable or git host: refused.
+        let e = err(format!(
+            r#"return {{ {base} credentials = {{ gitlab = {{ cmd = "x", env = "GITLAB_TOKEN" }} }},
+                 machines = {{ instabox = {{ provider = "instabox", credentials = {{ "gitlab" }},
+                   secrets = {{ "GITLAB_TOKEN" }} }} }} }}"#
+        ));
+        assert!(
+            e.contains(r#"machines.instabox: credential "gitlab" exports $GITLAB_TOKEN, which is also a proxy secret"#),
+            "{e}"
+        );
+        let e = err(format!(
+            r#"return {{ {base} credentials = {{ a = {{ cmd = "x", path = "f", git = "gitlab.com" }},
+                                                b = {{ cmd = "y", path = "f", git = {{ "gitlab.com" }} }} }},
+                 machines = {{ instabox = {{ provider = "instabox", credentials = {{ "a", "b" }} }} }} }}"#
+        ));
+        assert!(e.contains(r#""a" and "b" both write ~/f"#), "{e}");
+        assert!(
+            e.contains(r#""a" and "b" both answer git for gitlab.com"#),
+            "{e}"
+        );
+        // A git target alone is enough to push.
+        let c = Config::from_lua(
+            &format!(
+                r#"return {{ {base} credentials = {{ gl = {{ cmd = "x", git = "gitlab.example.com", git_user = "me" }} }},
+                     machines = {{ instabox = {{ provider = "instabox", credentials = {{ "gl" }} }} }} }}"#
+            ),
+            "t",
+        )
+        .unwrap();
+        assert!(c.warnings.is_empty(), "{:?}", c.warnings);
+        // Pushing fleet's own provider key is allowed, with a warning.
+        let c = Config::from_lua(
+            &format!(
+                r#"return {{ {base} credentials = {{ k = {{ cmd = "x", env = "INSTABOX_API_KEY" }} }},
+                     machines = {{ instabox = {{ provider = "instabox", api_key = "k", credentials = {{ "k" }} }} }} }}"#
+            ),
+            "t",
+        )
+        .unwrap();
+        assert!(
+            c.warnings
+                .join("\n")
+                .contains("push a separate restricted key"),
+            "{:?}",
+            c.warnings
         );
 
         // Listing them on the laptop profile is only a warning; a typo'd key is flagged.

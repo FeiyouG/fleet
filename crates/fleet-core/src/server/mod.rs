@@ -193,6 +193,8 @@ pub struct State {
     pub wake: Notify,
     /// Stop serving and exit.
     pub shutdown: Notify,
+    /// Problems from the last credentials refresh, shown with every snapshot's warnings.
+    pub creds_warnings: Mutex<Vec<String>>,
 }
 
 impl State {
@@ -389,6 +391,7 @@ pub async fn run(cfg: Config, opts: Opts) -> Result<()> {
         token,
         wake: Notify::new(),
         shutdown: Notify::new(),
+        creds_warnings: Mutex::new(vec![]),
     });
     discovery::write(&discovery::Discovery {
         url: url.clone(),
@@ -415,7 +418,9 @@ pub async fn run(cfg: Config, opts: Opts) -> Result<()> {
             loop {
                 let cold_now = st.reload_config_if_changed() || std::mem::take(&mut cold);
                 let t0 = Instant::now();
-                let f = st.engine().snapshot(cold_now).await;
+                let mut f = st.engine().snapshot(cold_now).await;
+                f.warnings
+                    .extend(st.creds_warnings.lock().expect("lock").iter().cloned());
                 let ms = t0.elapsed().as_millis() as u64;
                 st.last_ms.store(ms.max(1), Ordering::Relaxed);
                 if st.opts.verbose {
@@ -444,6 +449,35 @@ pub async fn run(cfg: Config, opts: Opts) -> Result<()> {
         })
     };
 
+    // Credentials: re-read every `server.credentials_secs` and push what changed to running
+    // cloud machines, so a token the laptop renewed reaches agents without an attach.
+    let creds = {
+        let st = state.clone();
+        tokio::spawn(async move {
+            let mut last = crate::cmd::creds::LastPushed::default();
+            loop {
+                let secs = st.engine().config.server.credentials_secs;
+                if secs == 0 {
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                    continue;
+                }
+                tokio::time::sleep(Duration::from_secs(secs)).await;
+                let cfg = st.engine().config.clone();
+                let mut warnings = vec![];
+                for p in crate::cmd::creds::refresh(&cfg, &mut last).await {
+                    match p.result {
+                        Ok(r) => tracing::info!("credentials on {}: {}", p.machine, r.label()),
+                        Err(e) => {
+                            tracing::warn!("credentials on {}: {e}", p.machine);
+                            warnings.push(format!("credentials not pushed to {}: {e}", p.machine));
+                        }
+                    }
+                }
+                *st.creds_warnings.lock().expect("lock") = warnings;
+            }
+        })
+    };
+
     let app = api::router(state.clone());
     let serve = axum::serve(listener, app);
     let result = tokio::select! {
@@ -452,6 +486,7 @@ pub async fn run(cfg: Config, opts: Opts) -> Result<()> {
         _ = signals() => { tracing::info!("signal, exiting"); Ok(()) }
     };
     looper.abort();
+    creds.abort();
     discovery::remove();
     result
 }
@@ -619,6 +654,7 @@ mod tests {
             token: String::new(),
             wake: Notify::new(),
             shutdown: Notify::new(),
+            creds_warnings: Mutex::new(vec![]),
         }
     }
 

@@ -17,8 +17,9 @@ tokens around.
   `credentials.<name> = { <source>, <targets>, strip_refresh }`.
   - Source (exactly one): `cmd` (a command's stdout), `file` (a file on this computer),
     `from_env` (a variable in fleet's environment).
-  - Targets (one or both): `env = "VAR"` (a variable in every shell on the machine) and
-    `path = "home/relative/path"` (a file in the machine's home). A `file` source under
+  - Targets (one or more): `env = "VAR"` (a variable in every shell on the machine),
+    `path = "home/relative/path"` (a file in the machine's home) and `git = "host"` (git over
+    HTTPS to that host uses the token, `git_user` sets the user name). A `file` source under
     `~` defaults `path` to the same place.
   - `strip_refresh = true` removes OAuth refresh tokens from a JSON value, so only the
     laptop ever refreshes a login.
@@ -33,8 +34,9 @@ tokens around.
   files are symlinked to their usual path, variables are exported by an `env.sh` that every
   shell sources, and git's credential helper re-reads it on each call (a rotated token reaches
   running agents without a restart). A digest on the machine makes repeated pushes free.
-- Pushed automatically when a task or review starts on a cloud machine (before the clone)
-  and when you attach; `fleet creds push [MACHINE]` pushes by hand, `fleet creds ls` lists
+- Pushed automatically when a task or review starts on a cloud machine (before the clone),
+  when you attach, and every `server.credentials_secs` by the fleet server (only what changed,
+  only to running machines); `fleet creds push [MACHINE]` pushes by hand, `fleet creds ls` lists
   each credential, its source and whether it resolves (never the value).
 - Unchanged: `secrets`, `files`, `publish_key` and `fleet creds sync` (the InstaBox secret
   store) keep working; the new path does not need them.

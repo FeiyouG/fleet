@@ -718,7 +718,7 @@ impl App {
                 None => self.set_status("no machine on this row".into(), true),
             },
             MachineShell | MachinePause | MachineResume | MachineKeep | MachineIdle
-            | MachineStopStart | MachineDelete => self.machine_action(a),
+            | MachineStopStart | MachineDelete | MachineCreds => self.machine_action(a),
             Task(name) => self.run_task(&name).await?,
             // Only the label of the view submenu in the leader menu.
             ViewMenu => {}
@@ -1311,6 +1311,26 @@ impl App {
                         vec![]
                     };
                     ad.tty_command(&r.id, &sh).await
+                });
+            }
+            Action::MachineCreds => {
+                if m.row.provider == "local" {
+                    self.set_status(
+                        format!("{name} is this computer; it already has its credentials"),
+                        true,
+                    );
+                    return;
+                }
+                self.spawn("credentials", async move {
+                    let r = cmd::creds::push(&cfg, Some(&name)).await?;
+                    let p = r
+                        .into_iter()
+                        .next()
+                        .ok_or_else(|| anyhow::anyhow!("no machine {name}"))?;
+                    match p.result {
+                        Ok(r) => Ok(format!("credentials on {}: {}", p.machine, r.label())),
+                        Err(e) => anyhow::bail!("credentials on {}: {e}", p.machine),
+                    }
                 });
             }
             Action::MachineDelete => {

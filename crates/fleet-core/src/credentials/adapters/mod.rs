@@ -1,12 +1,17 @@
 //! Credential adapters: the `cmd`, `file` and `env` sources, and the `local` store built from
 //! the config.
 
-use super::interfaces::{Credential, CredentialSource, CredentialStore, Secret, Targets};
+use super::interfaces::{Credential, CredentialSource, CredentialStore, Lease, Secret, Targets};
 use crate::config::{Config, CredentialDef};
 use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// How long a `cmd` source may run. A command that waits for a person (a password prompt, a
+/// biometric check) fails instead of hanging a start or the server's refresh loop.
+pub const CMD_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// A shell command's stdout, trailing newline removed.
 pub struct CmdSource {
@@ -21,13 +26,19 @@ impl CredentialSource for CmdSource {
     fn describe(&self) -> String {
         self.cmd.clone()
     }
-    async fn read(&self) -> Result<Secret> {
-        let out = tokio::process::Command::new("sh")
+    async fn read(&self) -> Result<Lease> {
+        let run = tokio::process::Command::new("sh")
             .args(["-c", &self.cmd])
             .stdin(std::process::Stdio::null())
-            .output()
-            .await
-            .context("running the command")?;
+            .kill_on_drop(true)
+            .output();
+        let out = match tokio::time::timeout(CMD_TIMEOUT, run).await {
+            Ok(r) => r.context("running the command")?,
+            Err(_) => bail!(
+                "command timed out after {} s (does it wait for a prompt?)",
+                CMD_TIMEOUT.as_secs()
+            ),
+        };
         if !out.status.success() {
             bail!(
                 "command failed ({}): {}",
@@ -42,7 +53,7 @@ impl CredentialSource for CmdSource {
         if v.is_empty() {
             bail!("command printed nothing");
         }
-        Ok(Secret::new(v))
+        Ok(Lease::new(Secret::new(v)))
     }
 }
 
@@ -59,14 +70,14 @@ impl CredentialSource for FileSource {
     fn describe(&self) -> String {
         tilde(&self.path)
     }
-    async fn read(&self) -> Result<Secret> {
+    async fn read(&self) -> Result<Lease> {
         let v = tokio::fs::read(&self.path)
             .await
             .with_context(|| format!("reading {}", tilde(&self.path)))?;
         if v.is_empty() {
             bail!("{} is empty", tilde(&self.path));
         }
-        Ok(Secret::new(v))
+        Ok(Lease::new(Secret::new(v)))
     }
 }
 
@@ -83,9 +94,11 @@ impl CredentialSource for EnvSource {
     fn describe(&self) -> String {
         format!("${}", self.var)
     }
-    async fn read(&self) -> Result<Secret> {
+    async fn read(&self) -> Result<Lease> {
         match std::env::var_os(&self.var) {
-            Some(v) if !v.is_empty() => Ok(Secret::new(v.to_string_lossy().into_owned())),
+            Some(v) if !v.is_empty() => {
+                Ok(Lease::new(Secret::new(v.to_string_lossy().into_owned())))
+            }
             _ => bail!("${} is not set", self.var),
         }
     }
@@ -106,13 +119,22 @@ pub fn valid_env_name(s: &str) -> bool {
         && c.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
 }
 
-/// A credential name: `[A-Za-z0-9_.-]+` (it becomes a file name on the machine).
+/// A credential name: a letter or digit, then `[A-Za-z0-9_.-]*` (it becomes a file name on
+/// the machine). Names fleet uses for its own files there are refused.
 pub fn valid_name(s: &str) -> bool {
+    let mut c = s.chars();
+    matches!(c.next(), Some(ch) if ch.is_ascii_alphanumeric())
+        && c.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | '-'))
+        && !super::layout::RESERVED.contains(&s)
+        && !s.ends_with(".new")
+}
+
+/// A git host: `gitlab.example.com` or `host:8443`, no scheme or path.
+fn valid_host(s: &str) -> bool {
     !s.is_empty()
-        && s != "."
-        && s != ".."
         && s.chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':'))
+        && !s.starts_with(['.', '-', ':'])
 }
 
 /// A home-relative target path: relative, no `..`, not empty.
@@ -164,13 +186,17 @@ pub fn resolve_source(d: &CredentialDef) -> Result<Box<dyn CredentialSource>> {
 /// provider `api_key` needs none; one a profile pushes needs one (`config::validate`).
 pub fn resolve(name: &str, d: &CredentialDef) -> Result<Resolved> {
     if !valid_name(name) {
-        bail!("the name may only use letters, digits, `_`, `.` and `-`");
+        bail!(
+            "the name must start with a letter or digit, use only letters, digits, `_`, `.` and `-`, \
+             not end in `.new`, and not be {}",
+            super::layout::RESERVED.join(", ")
+        );
     }
     let source = resolve_source(d)?;
     let mut path = nonempty(&d.path).map(|p| p.trim_start_matches("~/").to_string());
     let env = nonempty(&d.env).map(String::from);
     if let Some(f) = nonempty(&d.file) {
-        if env.is_none() && path.is_none() {
+        if env.is_none() && path.is_none() && d.git.as_ref().is_none_or(|g| g.is_empty()) {
             // A login file goes to the same place on the machine.
             let full = crate::config::expand(Path::new(f));
             if let Ok(rest) = full.strip_prefix(crate::config::home()) {
@@ -188,12 +214,40 @@ pub fn resolve(name: &str, d: &CredentialDef) -> Result<Resolved> {
             bail!("path `{p}` must be relative to the machine's home, without `..`");
         }
     }
+    let mut git = vec![];
+    for h in d.git.iter().flatten() {
+        let h = h
+            .trim()
+            .trim_start_matches("https://")
+            .trim_end_matches('/')
+            .to_ascii_lowercase();
+        if !valid_host(&h) {
+            bail!("git `{h}` is not a host name (e.g. \"gitlab.example.com\")");
+        }
+        if !git.contains(&h) {
+            git.push(h);
+        }
+    }
+    let git_user = nonempty(&d.git_user).map(String::from);
+    if let Some(u) = &git_user {
+        if git.is_empty() {
+            bail!("git_user needs git = \"<host>\"");
+        }
+        if u.contains(['\n', '\'', '"', '\\', '$', '`']) {
+            bail!("git_user `{u}` has a character git helpers cannot carry");
+        }
+    }
     Ok(Resolved {
         credential: Credential {
             name: name.to_string(),
             source_kind: source.kind().to_string(),
             source: source.describe(),
-            targets: Targets { env, path },
+            targets: Targets {
+                env,
+                path,
+                git,
+                git_user,
+            },
             strip_refresh: d.strip_refresh.unwrap_or(false),
         },
         source,
@@ -238,20 +292,23 @@ impl CredentialStore for LocalStore {
     fn list(&self) -> Vec<Credential> {
         self.items.values().map(|r| r.credential.clone()).collect()
     }
-    async fn read(&self, name: &str) -> Result<Secret> {
+    async fn read(&self, name: &str) -> Result<Lease> {
         let r = self
             .items
             .get(name)
             .with_context(|| format!("credentials.{name} is not defined"))?;
-        let v = r
+        let lease = r
             .source
             .read()
             .await
             .with_context(|| format!("credentials.{name}"))?;
         Ok(if r.credential.strip_refresh {
-            super::strip_refresh_bytes(v)
+            Lease {
+                value: super::strip_refresh_bytes(lease.value),
+                ..lease
+            }
         } else {
-            v
+            lease
         })
     }
 }
@@ -290,6 +347,41 @@ mod tests {
         }))
         .contains("relative"));
         assert!(resolve("a/b", &def(|d| d.cmd = Some("a".into()))).is_err());
+        for reserved in ["env.sh", ".digest", ".x", "gitlab.new", "-x"] {
+            assert!(
+                resolve(reserved, &def(|d| d.cmd = Some("a".into()))).is_err(),
+                "{reserved}"
+            );
+        }
+    }
+
+    #[test]
+    fn git_targets() {
+        let r = resolve(
+            "gl",
+            &def(|d| {
+                d.cmd = Some("a".into());
+                d.git = Some(vec![
+                    "https://GitLab.example.com/".into(),
+                    "gitlab.example.com".into(),
+                ]);
+            }),
+        )
+        .unwrap();
+        assert_eq!(r.credential.targets.git, vec!["gitlab.example.com"]);
+        assert!(!r.credential.targets.is_empty());
+        let err = |d: CredentialDef| resolve("x", &d).err().unwrap().to_string();
+        assert!(err(def(|d| {
+            d.cmd = Some("a".into());
+            d.git = Some(vec!["gitlab.com/group".into()]);
+        }))
+        .contains("not a host"));
+        assert!(err(def(|d| {
+            d.cmd = Some("a".into());
+            d.env = Some("T".into());
+            d.git_user = Some("me".into());
+        }))
+        .contains("git_user needs git"));
     }
 
     #[test]
@@ -312,7 +404,7 @@ mod tests {
         let ok = CmdSource {
             cmd: "printf 'tok\\n'".into(),
         };
-        assert_eq!(ok.read().await.unwrap().expose(), b"tok");
+        assert_eq!(ok.read().await.unwrap().value.expose(), b"tok");
         let bad = CmdSource {
             cmd: "echo nope >&2; exit 3".into(),
         };
@@ -345,7 +437,7 @@ mod tests {
         let s = LocalStore::from_config(&cfg);
         assert_eq!(s.list().len(), 1);
         let v = s.read("oc").await.unwrap();
-        assert_eq!(v.expose(), br#"{"a":{"access":"x"}}"#);
+        assert_eq!(v.value.expose(), br#"{"a":{"access":"x"}}"#);
         assert!(s.read("nope").await.is_err());
     }
 }
