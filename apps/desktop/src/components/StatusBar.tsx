@@ -6,7 +6,7 @@ import { shell } from "@/api/shell";
 import type { StatusFilter } from "@/api/types";
 import { cn } from "@/lib/cn";
 import { index } from "@/api/store";
-import { agentRows, reviewRows, worktreeRows } from "@/lib/rows";
+import { agentRows, reviewRows, taskRows } from "@/lib/rows";
 import { ago, statusInfo, toneBg } from "@/lib/status";
 import { useApp } from "@/state";
 
@@ -15,12 +15,12 @@ const SHOWN: StatusFilter[] = ["needs_you", "working", "ready", "failed", "idle"
 export function StatusBar() {
   const app = useApp();
   const { link, lists, error } = useFleet();
-  // Count exactly the rows the list would show for each status (agents in Agents, worktrees in
-  // Worktrees, reviews in Reviews), so a count and its filter always agree.
+  // Count exactly the rows the list would show for each status (tasks in Tasks, agents in
+  // Agents, reviews in Reviews), so a count and its filter always agree.
   const ix = index(lists);
   const rows =
-    app.view === "worktrees"
-      ? worktreeRows(lists, ix)
+    app.view === "tasks"
+      ? taskRows(lists, ix)
       : app.view === "reviews"
         ? reviewRows(lists, ix, app.config?.projects ?? [])
         : agentRows(lists, ix);

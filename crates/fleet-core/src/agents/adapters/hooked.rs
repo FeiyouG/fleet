@@ -82,6 +82,8 @@ pub fn row(
         pending,
         control_url: None,
         control_token: None,
+        agent_id: None,
+        address: None,
     }
 }
 

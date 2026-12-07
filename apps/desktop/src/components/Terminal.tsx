@@ -73,7 +73,17 @@ export function Terminal({ spec, active }: { spec: TermSpec; active: boolean }) 
     ];
     const input = term.onData((d) => void actions.ptyWrite(id, d));
     const resize = term.onResize(({ cols, rows }) => void actions.ptyResize(id, cols, rows));
-    actions.ptyOpen(id, spec, term.cols, term.rows).catch((e) => term.write(`\x1b[31m${e}\x1b[0m\r\n`));
+    // Opening can take a moment (an address is resolved first). A view closed before its
+    // terminal opened must still close it, or a hidden client stays attached.
+    let closed = false;
+    actions
+      .ptyOpen(id, spec, term.cols, term.rows)
+      .then(() => {
+        if (closed) void actions.ptyClose(id);
+      })
+      .catch((e) => {
+        if (!closed) term.write(`\x1b[31m${e}\x1b[0m\r\n`);
+      });
     const ro = new ResizeObserver(() => {
       try {
         fit.fit();
@@ -88,6 +98,7 @@ export function Terminal({ spec, active }: { spec: TermSpec; active: boolean }) 
       input.dispose();
       resize.dispose();
       unlisten.forEach((u) => u.then((f) => f()));
+      closed = true;
       void actions.ptyClose(id);
       term.dispose();
     };

@@ -22,6 +22,8 @@ const empty: Lists = {
   reviews: [],
   machines: [],
   tasks: [],
+  workspaces: [],
+  terminals: [],
 };
 
 let state: State = { lists: empty, link: "connecting", error: null, loaded: false };

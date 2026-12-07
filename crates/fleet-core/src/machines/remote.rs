@@ -36,46 +36,6 @@ impl On<'_> {
         self.run(&["bash", "-lc", script], None).await
     }
 
-    // ── tmux (same arguments as `crate::tmux`) ──
-
-    pub async fn has_session(&self, name: &str) -> bool {
-        self.exec(&["tmux", "has-session", "-t", &format!("={name}")], None)
-            .await
-            .map(|o| o.success())
-            .unwrap_or(false)
-    }
-
-    pub async fn new_session(&self, name: &str, cwd: &Path) -> Result<()> {
-        let c = cwd.to_string_lossy();
-        self.run(&["tmux", "new-session", "-d", "-s", name, "-c", &c], None)
-            .await
-            .map(|_| ())
-    }
-
-    pub async fn split_window(&self, target: &str, cwd: &Path) -> Result<()> {
-        let c = cwd.to_string_lossy();
-        self.run(
-            &["tmux", "split-window", "-h", "-t", target, "-c", &c],
-            None,
-        )
-        .await
-        .map(|_| ())
-    }
-
-    pub async fn send_keys(&self, target: &str, text: &str) -> Result<()> {
-        self.run(&["tmux", "send-keys", "-t", target, "-l", text], None)
-            .await?;
-        self.run(&["tmux", "send-keys", "-t", target, "Enter"], None)
-            .await
-            .map(|_| ())
-    }
-
-    pub async fn select_pane(&self, target: &str) -> Result<()> {
-        self.run(&["tmux", "select-pane", "-t", target], None)
-            .await
-            .map(|_| ())
-    }
-
     // ── git (same arguments as `crate::worktrees::git`) ──
 
     pub async fn fetch(&self, repo: &Path, remote: &str, refspec: &str) -> Result<()> {
@@ -306,7 +266,9 @@ fi
 /// What `fleet machine doctor` checks: (tool, present).
 pub async fn doctor(on: &On<'_>, harness: &str) -> Result<Vec<(String, bool)>> {
     let mut out = vec![];
-    for tool in ["tmux", "git", harness] {
+    // doctor checks these are installed; it never runs tmux.
+    let tools = ["tmux", "git", harness]; // host-adapter: ok
+    for tool in tools {
         let ok = on
             .exec(&["bash", "-lc", &format!("command -v {tool}")], None)
             .await?
@@ -323,15 +285,7 @@ pub async fn open_tty(cmd: &[String], title: &str) -> Result<()> {
         bail!("empty terminal command");
     }
     if crate::tmux::inside_tmux() {
-        let st = tokio::process::Command::new("tmux")
-            .args(["new-window", "-n", title, &shell_words::join(cmd)])
-            .status()
-            .await
-            .context("tmux new-window")?;
-        if !st.success() {
-            bail!("tmux new-window failed");
-        }
-        return Ok(());
+        return crate::tmux::open_window(title, &shell_words::join(cmd)).await;
     }
     let st = std::process::Command::new(&cmd[0])
         .args(&cmd[1..])
@@ -375,26 +329,44 @@ pub fn spec_for(cfg: &MachineConfig, name: &str) -> MachineSpec {
     }
 }
 
-/// The machine a new agent `slug` runs on (spec: machines, "Machine lifecycle per profile"):
-/// a new `<profile>-<slug>` for `per_task`, else a live machine of the profile (woken when
-/// paused) or a new `<profile>-<n>`.
+/// Metadata key a per-task sandbox carries: the task's record id (spec: tasks, "Cloud
+/// sandboxes per task"). The sandbox is found by it, never by its name.
+pub const TASK_TAG: &str = "fleet.task";
+
+/// The machine for a new workspace of task `task_id` (named `task_name` now): for `per_task`,
+/// the sandbox tagged with the task (woken when paused), else a new one named after the task
+/// and tagged; otherwise a live machine of the profile (woken when paused) or a new
+/// `<profile>-<n>`.
 pub async fn acquire(
     cfg: &MachineConfig,
     adapter: &dyn MachineAdapter,
-    slug: &str,
+    task_id: &str,
+    task_name: &str,
     log: &crate::cmd::Progress,
 ) -> Result<MachineRow> {
     let existing = adapter.list().await?;
     if cfg.per_task {
-        let name = machine_name(&cfg.name, slug);
-        if let Some(m) = existing.iter().find(|m| m.name == name) {
-            bail!(
-                "machine {name} already exists ({}); remove it first: fleet machine rm {name}",
-                m.state.label()
-            );
+        let mine = existing.iter().find(|m| {
+            m.metadata.get(TASK_TAG).map(String::as_str) == Some(task_id)
+                && !matches!(m.state, MachineState::Gone)
+        });
+        if let Some(m) = mine {
+            if !m.state.is_running() {
+                log(&format!("resume machine {} (task {task_name})", m.name));
+                adapter.resume(&m.id).await?;
+            }
+            return adapter.get(&m.id).await;
+        }
+        // Fixed at creation: a later rename of the task does not rename the sandbox.
+        let mut name = machine_name(&cfg.name, task_name);
+        if existing.iter().any(|m| m.name == name) {
+            // Another task once had this name: keep both apart.
+            name = machine_name(&cfg.name, &format!("{task_name}-{}", short_hash(task_id)));
         }
         log(&format!("create machine {name} ({})", cfg.provider));
-        return adapter.create(&spec_for(cfg, &name)).await;
+        let mut spec = spec_for(cfg, &name);
+        spec.metadata.insert(TASK_TAG.into(), task_id.into());
+        return adapter.create(&spec).await;
     }
     let live = existing.iter().find(|m| {
         m.profile() == Some(cfg.name.as_str())
@@ -415,16 +387,123 @@ pub async fn acquire(
     adapter.create(&spec_for(cfg, &name)).await
 }
 
-/// The machine name for a per-task machine: `<profile>-<slug>`, cut to InstaBox's 63 chars.
-pub fn machine_name(profile: &str, slug: &str) -> String {
-    let mut n = format!("{profile}-{slug}");
-    n.truncate(63);
-    n.trim_end_matches('-').to_string()
+/// Longest machine name a provider takes (InstaBox: 63).
+pub const NAME_MAX: usize = 63;
+
+fn short_hash(s: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    s.hash(&mut h);
+    format!("{:06x}", h.finish() & 0xff_ffff)
+}
+
+/// A machine name: `<profile>-<name>`; when that is too long, cut and ended with a short
+/// hash of the whole, so two long names never cut to the same one.
+pub fn machine_name(profile: &str, name: &str) -> String {
+    let full = format!("{profile}-{name}");
+    if full.len() <= NAME_MAX {
+        return full;
+    }
+    let hash = short_hash(&full);
+    let mut cut: String = full.chars().take(NAME_MAX - hash.len() - 1).collect();
+    while cut.ends_with('-') {
+        cut.pop();
+    }
+    format!("{cut}-{hash}")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::machines::ExecOut;
+    use std::sync::Mutex;
+
+    /// A provider that keeps machines in memory.
+    #[derive(Default)]
+    struct Fake {
+        machines: Mutex<Vec<MachineRow>>,
+    }
+
+    #[async_trait::async_trait]
+    impl MachineAdapter for Fake {
+        fn provider(&self) -> &'static str {
+            "fake"
+        }
+        async fn list(&self) -> Result<Vec<MachineRow>> {
+            Ok(self.machines.lock().unwrap().clone())
+        }
+        async fn get(&self, id: &str) -> Result<MachineRow> {
+            Ok(self.list().await?.into_iter().find(|m| m.id == id).unwrap())
+        }
+        async fn create(&self, spec: &MachineSpec) -> Result<MachineRow> {
+            let mut v = self.machines.lock().unwrap();
+            let m = MachineRow {
+                provider: "fake".into(),
+                id: format!("box_{}", v.len()),
+                name: spec.name.clone(),
+                state: MachineState::Running,
+                size: None,
+                idle_after: None,
+                max_run: None,
+                oom_kills: None,
+                cost_usd: None,
+                metadata: spec.metadata.clone(),
+                created_at: None,
+            };
+            v.push(m.clone());
+            Ok(m)
+        }
+        async fn destroy(&self, _id: &str) -> Result<()> {
+            Ok(())
+        }
+        async fn exec(&self, _id: &str, _argv: &[String], _cwd: Option<&Path>) -> Result<ExecOut> {
+            Ok(ExecOut::default())
+        }
+        async fn tty_command(&self, _id: &str, argv: &[String]) -> Result<Vec<String>> {
+            Ok(argv.to_vec())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_task_keeps_its_sandbox_found_by_its_id() {
+        let cfg = crate::config::MachineConfig {
+            name: "instabox".into(),
+            provider: "fake".into(),
+            api_key: None,
+            api_key_env: None,
+            api_url: None,
+            template: None,
+            snapshot: None,
+            size: None,
+            per_task: true,
+            idle_min: None,
+            max_run_min: None,
+            secrets: vec![],
+            files: Default::default(),
+            env: Default::default(),
+            workdir: None,
+            mosh: false,
+            publish_key: None,
+            publish_secs: 30,
+            fleet_source: String::new(),
+            fleet_ref: String::new(),
+            setup: vec![],
+            credentials: vec![],
+        };
+        let f = Fake::default();
+        let q = crate::cmd::quiet();
+        let a = acquire(&cfg, &f, "t_1", "fix-a", &q).await.unwrap();
+        assert_eq!(a.name, "instabox-fix-a");
+        assert_eq!(a.metadata.get(TASK_TAG).map(String::as_str), Some("t_1"));
+        // A second workspace of the task, after a rename: the same sandbox, by its id.
+        let b = acquire(&cfg, &f, "t_1", "fix-limit", &q).await.unwrap();
+        assert_eq!(b.id, a.id);
+        assert_eq!(b.name, "instabox-fix-a", "the name is fixed at creation");
+        // Another task that reuses the name gets its own sandbox.
+        let c = acquire(&cfg, &f, "t_2", "fix-a", &q).await.unwrap();
+        assert_ne!(c.id, a.id);
+        assert!(c.name.starts_with("instabox-fix-a-"), "{}", c.name);
+    }
 
     #[test]
     fn origin_to_https() {
@@ -449,7 +528,14 @@ mod tests {
     #[test]
     fn names_and_layout() {
         assert_eq!(machine_name("ibx", "fix-a"), "ibx-fix-a");
-        assert!(machine_name("ibx", &"x".repeat(80)).len() <= 63);
+        let long = machine_name("ibx", &"x".repeat(80));
+        assert!(long.len() <= 63, "{long}");
+        assert_ne!(
+            long,
+            machine_name("ibx", &format!("{}y", "x".repeat(80))),
+            "cut with a hash"
+        );
+        assert_eq!(machine_name("instabox", "fix-a"), "instabox-fix-a");
         let cfg = crate::config::MachineConfig {
             name: "ibx".into(),
             provider: "instabox".into(),

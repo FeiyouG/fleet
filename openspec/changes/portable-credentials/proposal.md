@@ -48,8 +48,9 @@ tokens around.
   `fleet creds ls|push` commands.
 
 ### Modified Capabilities
-- none: `machines` is still an open change (`add-remote-machines`); this change adds one
-  key to its profiles and one step to its start path.
+- `tui-machines`: a machine row also offers "push credentials" (`Space P`).
+- `desktop`: the machine screen also offers "Push credentials" on a running cloud machine.
+- `machines` gains the `credentials` and `api_key` profile keys, specified in `credentials`.
 
 ## Impact
 

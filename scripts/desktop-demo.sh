@@ -132,12 +132,20 @@ t -f "$T/tmux.conf" new-session -d -s keep -c "$T"
 "$FLEET" server start >/dev/null
 printf '# Plan: fix the login redirect loop\n\n## Steps\n- Check the token expiry before redirecting\n- Add a unit test for an expired token\n- Keep the redirect for valid sessions\n' >"$T/plans/fix-login-redirect.md"
 for n in fix-login-redirect bump-axum add-sso-docs; do
-  "$FLEET" agent start "$n" -m "demo $n" --repo demo --no-left-pane --no-attach >/dev/null
+  "$FLEET" new "demo $n" --name "$n" --project demo --no-attach >/dev/null 2>&1
 done
+# A second agent on the first task (its own checkout on fix/login-redirect+tester), a
+# terminal of your own next to it, and a parked task (its only workspace closed).
+"$FLEET" agent add fix-login-redirect --name tester -m "test what the builder pushed" --no-attach >/dev/null 2>&1
+"$FLEET" term add fix-login-redirect --mine >/dev/null 2>&1
+"$FLEET" new "demo parked" --name explore-cache --project demo --no-attach >/dev/null 2>&1
+"$FLEET" close explore-cache/opencode --yes --force >/dev/null 2>&1
 sleep 1
 # Agent states, the way the opencode plugin writes them.
 for n in bump-axum add-sso-docs; do
-  pid=$(pgrep -f "opencode --port .*$n" | head -1 || true)
+  # The agent of a workspace: the process in its host session's `agent` window.
+  sh=$(t display -p -t "=$n+opencode:=agent" '#{pane_pid}' 2>/dev/null || true)
+  pid=$({ [ -n "$sh" ] && ps -o command= -p "$sh" | grep -q opencode && echo "$sh"; [ -n "$sh" ] && pgrep -P "$sh" opencode; } | head -1 || true)
   status=busy; [ "$n" = add-sso-docs ] && status=idle
   [ -n "$pid" ] && printf '{"pid":%s,"agent":"opencode","directory":"%s","current_session":"ses_%s","sessions":{"ses_%s":{"status":"%s","title":"%s"}},"updated_at":%s000}\n' \
     "$pid" "$WT/$n" "$n" "$n" "$status" "Demo: $n" "$(date +%s)" >"$FLEET_DATA_DIR/agents/$pid.json"

@@ -1,15 +1,15 @@
-//! Acting on a task that runs on a cloud machine: attach, send, stop, rename, close, plan,
-//! diff. Everything goes through the machine (tmux and git there), the same commands fleet
-//! runs locally.
+//! Acting on a workspace on a cloud machine: attach, send, stop, plan, diff, close.
+//! Everything goes through the machine (tmux and git there), the same commands fleet runs
+//! locally.
 
 use super::Progress;
 use crate::config::{Config, MachineConfig};
+use crate::hosts::{ProcessHost, Tmux, AGENT};
 use crate::machines::{adapter_for, remote, MachineAdapter};
 use crate::registry::{Registry, Task};
-use crate::slug;
 use anyhow::{bail, Context, Result};
 
-/// The machine adapter and profile that reach a remote task.
+/// The machine adapter and profile that reach a remote workspace.
 pub struct Reach {
     pub profile: MachineConfig,
     pub adapter: Box<dyn MachineAdapter>,
@@ -25,15 +25,23 @@ impl Reach {
             id: self.task.machine_id.clone(),
         }
     }
+    fn at(&self) -> crate::hosts::HostRef {
+        crate::hosts::HostRef::new(&self.task.tmux_session, self.task.layout)
+    }
 }
 
-/// The open remote task named `name` (its slug), if there is one.
+/// The open remote workspace named by `name` (`task` or `task/workspace`), if there is one.
 pub fn find(name: &str) -> Result<Option<Task>> {
-    Ok(Registry::open()?.get(name)?.filter(|t| t.is_remote()))
+    let reg = Registry::open()?;
+    let t = match name.split_once('/') {
+        Some((t, w)) => reg.get_workspace(t, w)?,
+        None => reg.get(name)?,
+    };
+    Ok(t.filter(|t| t.is_remote()))
 }
 
-/// The open remote task behind a row's pane target (`<session>:1.1`). Task names are unique
-/// across machines, so the session identifies it.
+/// The open remote workspace behind a row's pane target (`<host>:…`). Host names are
+/// unique, so the session identifies it.
 pub fn find_by_pane(target: &str) -> Result<Option<Task>> {
     let session = target.split(':').next().unwrap_or(target);
     Ok(Registry::open()?
@@ -45,8 +53,9 @@ pub fn find_by_pane(target: &str) -> Result<Option<Task>> {
 pub fn reach(cfg: &Config, task: Task) -> Result<Reach> {
     let profile = cfg.machine(&task.machine).with_context(|| {
         format!(
-            "task `{}` runs on profile `{}`, which is no longer in config",
-            task.slug, task.machine
+            "{} runs on profile `{}`, which is no longer in config",
+            task.address(),
+            task.machine
         )
     })?;
     let adapter = adapter_for(&profile)?;
@@ -77,43 +86,41 @@ pub async fn refresh_credentials(r: &Reach) -> Option<String> {
         .map(|e| format!("credentials not pushed to {}: {e:#}", r.task.machine))
 }
 
-/// Attach to the task's tmux session (wakes the machine), after pushing its credentials.
+/// Attach to the workspace's agent (wakes the machine), after pushing its credentials.
 pub async fn attach(r: &Reach) -> Result<()> {
     if let Some(w) = refresh_credentials(r).await {
         eprintln!("warning: {w}");
     }
-    super::start::attach_remote(&r.on(), &r.task.tmux_session).await
+    let name = if r.task.agent_id.is_some() {
+        AGENT
+    } else {
+        "term-1"
+    };
+    let argv = crate::hosts::attach_argv(&r.at(), name, None);
+    let tty = r.adapter.tty_command(&r.task.machine_id, &argv).await?;
+    remote::open_tty(&tty, &r.task.address()).await
 }
 
-/// Type `text` into the agent pane. Per-message mode/model switches need the agent's local
+/// Type `text` into the agent. Per-message mode/model switches need the agent's local
 /// control endpoint, which is inside the machine: refused, never silently dropped.
 pub async fn send(r: &Reach, text: &str, mode: Option<&str>, model: Option<&str>) -> Result<()> {
     if mode.is_some() || model.is_some() {
         bail!(
-            "a per-message mode/model is not supported for agents on cloud machines yet; send without --mode/--model"
+            "a per-message mode/model is not supported for agents on cloud machines yet; send without --mode/--model, or change the model with fleet model"
         );
     }
     r.adapter.resume(&r.task.machine_id).await.ok();
-    r.on()
-        .send_keys(&format!("{}:1.1", r.task.tmux_session), text)
-        .await
+    Tmux { on: &r.on() }.send_text(&r.at(), AGENT, text).await
 }
 
-/// Kill the agent pane (the worktree and machine stay).
+/// End the agent's run (a fresh shell is left in its window; the workspace stays).
 pub async fn stop(r: &Reach) -> Result<()> {
     r.adapter.resume(&r.task.machine_id).await.ok();
-    r.on()
-        .run(
-            &[
-                "tmux",
-                "kill-pane",
-                "-t",
-                &format!("{}:1.1", r.task.tmux_session),
-            ],
-            None,
-        )
-        .await
-        .map(|_| ())
+    Tmux { on: &r.on() }.reset(&r.at(), AGENT).await?;
+    if let Some(a) = &r.task.agent_id {
+        Registry::open()?.set_stopped(a, true)?;
+    }
+    Ok(())
 }
 
 /// A private link to the plan page (port `port` on the machine).
@@ -121,28 +128,17 @@ pub async fn plan_url(r: &Reach, port: u16) -> Result<String> {
     r.adapter.port_url(&r.task.machine_id, port).await
 }
 
-/// A new tmux window on the machine with nvim's diff against `origin/<base>`, then attach.
+/// A new window on the machine with nvim's diff against `origin/<base>`, then attach.
 pub async fn diff(r: &Reach, base: &str) -> Result<()> {
     r.adapter.resume(&r.task.machine_id).await.ok();
-    let path = r.task.path.to_string_lossy().into_owned();
     let cmd = format!("nvim -c 'DiffviewOpen origin/{base}' || git diff origin/{base} | less -R");
-    r.on()
-        .run(
-            &[
-                "tmux",
-                "new-window",
-                "-t",
-                &r.task.tmux_session,
-                "-n",
-                "diff",
-                "-c",
-                &path,
-                &cmd,
-            ],
-            None,
-        )
+    let host = Tmux { on: &r.on() };
+    host.kill(&r.at(), Some("diff")).await.ok();
+    host.spawn(&r.at(), "diff", &r.task.path, Some(&cmd))
         .await?;
-    attach(r).await
+    let argv = crate::hosts::attach_argv(&r.at(), "diff", None);
+    let tty = r.adapter.tty_command(&r.task.machine_id, &argv).await?;
+    remote::open_tty(&tty, &r.task.address()).await
 }
 
 /// What could be lost by closing: uncommitted files and commits not on any remote.
@@ -170,8 +166,9 @@ pub async fn unsaved(r: &Reach) -> Result<Vec<String>> {
     Ok(out)
 }
 
-/// Close a remote task: refuse when work would be lost (unless `force`); a per-task machine
-/// is deleted, on a shared one the session, worktree and local branch are removed.
+/// Close a remote workspace: refuse when work would be lost (unless `force`); its host
+/// session, checkout and own branch go. The machine goes with the last workspace on it: of
+/// its task for a per-task machine, of any task for a shared one.
 pub async fn close(r: &Reach, force: bool, log: &Progress) -> Result<()> {
     let state = r.adapter.get(&r.task.machine_id).await;
     let reachable = match &state {
@@ -184,34 +181,35 @@ pub async fn close(r: &Reach, force: bool, log: &Progress) -> Result<()> {
         if !lost.is_empty() {
             bail!(
                 "{} on {}: {}; close --force to close anyway",
-                r.task.slug,
+                r.task.address(),
                 state.as_ref().map(|m| m.name.as_str()).unwrap_or("?"),
                 lost.join(", ")
             );
         }
     }
+    let reg = Registry::open()?;
+    let others = reg
+        .open_tasks()?
+        .into_iter()
+        .filter(|t| t.machine_id == r.task.machine_id && t.workspace_id != r.task.workspace_id)
+        .collect::<Vec<_>>();
+    let last_here = if r.profile.per_task {
+        !others.iter().any(|t| t.task_id == r.task.task_id)
+    } else {
+        others.is_empty()
+    };
     if reachable {
-        if r.profile.per_task {
-            log(&format!("delete machine {}", r.task.machine_id));
+        if last_here {
+            log(&format!(
+                "delete machine {} (its last workspace)",
+                r.task.machine_id
+            ));
             r.adapter.destroy(&r.task.machine_id).await?;
         } else {
             let on = r.on();
             let layout = remote::Layout::new(&r.profile, &r.task.repo);
-            log(&format!(
-                "kill session {} on {}",
-                r.task.tmux_session, on.id
-            ));
-            on.exec(
-                &[
-                    "tmux",
-                    "kill-session",
-                    "-t",
-                    &format!("={}", r.task.tmux_session),
-                ],
-                None,
-            )
-            .await
-            .ok();
+            log(&format!("kill host {} on {}", r.task.tmux_session, on.id));
+            Tmux { on: &on }.kill(&r.at(), None).await.ok();
             let p = r.task.path.to_string_lossy().into_owned();
             log(&format!("worktree remove {p}"));
             on.run(
@@ -219,86 +217,17 @@ pub async fn close(r: &Reach, force: bool, log: &Progress) -> Result<()> {
                 Some(&layout.repo),
             )
             .await?;
-            if let Some(b) = &r.task.branch {
+            if let Some(b) = &r.task.local_branch {
                 on.exec(&["git", "branch", "-D", b], Some(&layout.repo))
                     .await
                     .ok();
             }
-            // The last task on a shared machine takes the machine with it.
-            let others = Registry::open()?
-                .open_tasks()?
-                .into_iter()
-                .filter(|t| t.machine_id == r.task.machine_id && t.slug != r.task.slug)
-                .count();
-            if others == 0 {
-                log(&format!("delete machine {} (last task)", r.task.machine_id));
-                r.adapter.destroy(&r.task.machine_id).await?;
-            }
         }
+    } else {
+        log(&format!(
+            "{} is gone: closing the record only",
+            r.task.machine_id
+        ));
     }
-    Registry::open()?.close(&r.task.slug)
-}
-
-/// Rename a remote task: branch (ours only), worktree folder (+ symlink at the old path),
-/// tmux session, registry. The machine keeps its name.
-pub async fn rename(r: &Reach, new: &str, log: &Progress) -> Result<super::rename::Renamed> {
-    let on = r.on();
-    r.adapter.resume(&r.task.machine_id).await.ok();
-    let layout = remote::Layout::new(&r.profile, &r.task.repo);
-    let new_path = layout.worktree(new);
-    if on.has_session(new).await {
-        bail!("tmux session `{new}` already exists on the machine");
-    }
-    let new_branch = match &r.task.branch {
-        Some(b) if r.task.kind == "start" => {
-            let nb = slug::branch_for(new);
-            log(&format!("git branch -m {b} {nb}"));
-            on.run(&["git", "branch", "-m", b, &nb], Some(&layout.repo))
-                .await?;
-            Some(nb)
-        }
-        other => other.clone(),
-    };
-    let from = r.task.path.to_string_lossy().into_owned();
-    let to = new_path.to_string_lossy().into_owned();
-    log(&format!("git worktree move {from} {to}"));
-    on.run(&["git", "worktree", "move", &from, &to], Some(&layout.repo))
-        .await?;
-    on.run(&["ln", "-s", &to, &from], None).await?;
-    if on.has_session(&r.task.tmux_session).await {
-        on.run(
-            &["tmux", "rename-session", "-t", &r.task.tmux_session, new],
-            None,
-        )
-        .await?;
-    }
-    Registry::open()?.rename(&r.task.slug, new, new_branch.as_deref(), &new_path)?;
-    Ok(super::rename::Renamed {
-        slug: new.into(),
-        branch: new_branch,
-        path: new_path,
-    })
-}
-
-/// Re-review on the machine: fetch the review head there, reset the worktree, tell the agent.
-pub async fn rereview(r: &Reach, refspec: &str, text: &str, log: &Progress) -> Result<String> {
-    let on = r.on();
-    r.adapter.resume(&r.task.machine_id).await.ok();
-    let layout = remote::Layout::new(&r.profile, &r.task.repo);
-    log(&format!("fetch origin {refspec} on {}", on.id));
-    on.fetch(&layout.repo, "origin", refspec).await?;
-    let sha = on
-        .run(&["git", "rev-parse", "FETCH_HEAD"], Some(&layout.repo))
-        .await?
-        .trim()
-        .to_string();
-    log(&format!(
-        "reset --hard {} in {}",
-        &sha[..sha.len().min(8)],
-        r.task.path.display()
-    ));
-    on.run(&["git", "reset", "--hard", &sha], Some(&r.task.path))
-        .await?;
-    send(r, text, None, None).await?;
-    Ok(sha)
+    reg.close_workspace(&r.task.workspace_id)
 }

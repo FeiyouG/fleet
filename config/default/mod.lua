@@ -6,7 +6,7 @@
 return {
   defaults = require("defaults"),
   agents   = require("agents"),
-  tasks    = require("tasks"),
+  presets  = require("presets"),
   machines = require("machines"),
   credentials = require("credentials"),
   server   = require("server"),

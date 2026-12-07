@@ -52,7 +52,7 @@ agent.
 The app SHALL offer the TUI's actions: new task, start or re-run a review agent, send a
 message, stop, rename, close (showing what would be removed and refusing what would lose work
 unless forced), gc, push, pull, bring a pane to the front in the terminal app, and the
-machine verbs (pause, resume, keep awake, idle pause, stop or start, delete, push credentials on a running cloud machine). Each SHALL act on
+machine verbs (pause, resume, keep awake, idle pause, stop or start, delete). Each SHALL act on
 a fresh snapshot taken by the app, with the same rules as the TUI, and ask the server to
 refresh afterwards. Destructive actions MUST ask for confirmation. Close and gc MUST apply the
 plan the dialog showed, refusing what changed since, and close SHALL name the worktree by its

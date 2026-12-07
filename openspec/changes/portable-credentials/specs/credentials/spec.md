@@ -121,10 +121,10 @@ every call and SHALL NOT be added for a host a credential's `git` target already
 - **THEN** the next `git fetch` in a running agent's worktree uses the new token without restarting the agent
 
 ### Requirement: When credentials are pushed
-Starting a task or a review on a cloud machine SHALL read the profile's credentials before the
+Starting a task, a review or a new workspace on a cloud machine SHALL read the profile's credentials before the
 machine is acquired and deliver them after it is acquired and before the project is cloned;
 a failure MUST stop the start with the credential's error, and a read failure MUST stop it
-before any machine is created. Attaching to a remote task SHALL push them first; a failure
+before any machine is created. Attaching to a workspace on a cloud machine SHALL wake the machine and push them first; a failure
 there MUST be a warning and the attach MUST continue. While a fleet server runs it SHALL, every
 `server.credentials_secs` (default 300; 0 = never), read the credentials of each running cloud
 machine whose profile lists some (once per profile per pass) and deliver them to the machines
@@ -133,7 +133,7 @@ machine, and each failure SHALL appear in the snapshot's warnings until the next
 machine snapshot` MUST NOT push credentials.
 
 #### Scenario: Start
-- **WHEN** `fleet agent start fix-a --machine instabox` runs with `credentials = { "gitlab" }`
+- **WHEN** `fleet new "fix a" --name fix-a --machine instabox` runs with `credentials = { "gitlab" }`
 - **THEN** the progress shows `credentials on instabox-fix-a: pushed gitlab` before `prepare instabox-fix-a`
 
 #### Scenario: Broken credential

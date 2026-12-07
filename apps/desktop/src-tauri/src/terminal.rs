@@ -31,6 +31,9 @@ pub enum Spec {
     Fleet { name: String },
     /// A login shell in a directory.
     Shell { cwd: String },
+    /// A process of a task by address (`task/ws` = its agent, `task/ws/term-2`), viewed
+    /// through its own grouped viewer session: closing the view ends the viewer only.
+    Address { address: String, viewer: String },
 }
 
 #[derive(Serialize, Clone)]
@@ -39,27 +42,28 @@ struct Data {
     data: String,
 }
 
+/// The argv that views an address (a local tmux client, or the machine's tty command).
+async fn address_argv(address: &str, viewer: &str) -> Result<Vec<String>, String> {
+    let cfg = fleet_core::config::Config::load().map_err(|e| format!("{e:#}"))?;
+    let engine = fleet_core::Engine::new(cfg).merged_lookups(false);
+    let a = fleet_core::address::Address::parse(address).map_err(|e| format!("{e:#}"))?;
+    let plan = fleet_core::cmd::task::attach_command(&engine, &a, Some(viewer))
+        .await
+        .map_err(|e| format!("{e:#}"))?;
+    Ok(plan.argv)
+}
+
+fn argv_command(argv: &[String]) -> Result<CommandBuilder, String> {
+    let (first, rest) = argv.split_first().ok_or("nothing to run")?;
+    let mut c = CommandBuilder::new(first);
+    c.args(rest);
+    Ok(c)
+}
+
 fn command(spec: &Spec) -> Result<CommandBuilder, String> {
     Ok(match spec {
-        Spec::Tmux { target } => {
-            let session = target.split(':').next().unwrap_or(target);
-            // Point the session at the agent's pane first, then attach as a new client.
-            let mut c = CommandBuilder::new("tmux");
-            c.args([
-                "attach",
-                "-t",
-                &fleet_core::tmux::session_target(session),
-                ";",
-                "select-window",
-                "-t",
-                target,
-                ";",
-                "select-pane",
-                "-t",
-                target,
-            ]);
-            c
-        }
+        Spec::Address { .. } => unreachable!("resolved in pty_open"),
+        Spec::Tmux { target } => argv_command(&fleet_core::tmux::attach_argv(target))?,
         Spec::Fleet { name } => {
             let bin = crate::connect::fleet_bin().map_err(|e| format!("{e:#}"))?;
             let mut c = CommandBuilder::new(bin);
@@ -77,7 +81,7 @@ fn command(spec: &Spec) -> Result<CommandBuilder, String> {
 }
 
 #[tauri::command]
-pub fn pty_open(
+pub async fn pty_open(
     app: AppHandle,
     ptys: State<'_, Ptys>,
     id: String,
@@ -85,6 +89,10 @@ pub fn pty_open(
     cols: u16,
     rows: u16,
 ) -> Result<(), String> {
+    let mut cmd = match &spec {
+        Spec::Address { address, viewer } => argv_command(&address_argv(address, viewer).await?)?,
+        other => command(other)?,
+    };
     let pair = native_pty_system()
         .openpty(PtySize {
             rows,
@@ -93,7 +101,6 @@ pub fn pty_open(
             pixel_height: 0,
         })
         .map_err(|e| e.to_string())?;
-    let mut cmd = command(&spec)?;
     cmd.env("TERM", "xterm-256color");
     cmd.env_remove("TMUX");
     let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
