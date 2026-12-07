@@ -1,6 +1,8 @@
 //! The fleet server: one background process per machine that runs the snapshot loop, keeps
-//! the Engine caches warm and serves the latest [`Fleet`] over HTTP (JSON + Server-Sent
-//! Events, bearer token). The TUI and the read-only CLI are its clients.
+//! the Engine caches warm and serves the latest snapshot over HTTP as REST lists
+//! ([`crate::lists`]: agents, panes, worktrees, reviews, machines, tasks, meta), each with an
+//! ETag, plus Server-Sent Events naming the lists that changed (bearer token on every route).
+//! The TUI, the read-only CLI and the desktop app are its clients.
 //!
 //! Its lifecycle copies tmux's server: `fleet` forks one when none runs and attaches; a server
 //! forked that way exits `exit_unattached` after its last client leaves (tmux's
@@ -110,7 +112,57 @@ pub struct Health {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum Event {
-    Snapshot { taken_at: Option<DateTime<Utc>> },
+    /// A tick finished; `resources` are the lists whose ETag changed (see [`crate::lists`]).
+    Changed {
+        taken_at: Option<DateTime<Utc>>,
+        resources: Vec<String>,
+    },
+}
+
+/// The lists of the last tick as served: name, ETag, JSON body. Only the newest is kept.
+#[derive(Debug, Default)]
+pub struct Published {
+    pub taken_at: Option<DateTime<Utc>>,
+    pub lists: Vec<(&'static str, String, bytes::Bytes)>,
+}
+
+impl Published {
+    /// Serialise every list of `f` and fingerprint it.
+    pub fn of(f: &Fleet) -> Self {
+        let l = crate::lists::split(f);
+        let lists = crate::lists::RESOURCES
+            .iter()
+            .map(|name| {
+                let body = l.body(name).unwrap_or_default();
+                (*name, etag(&body), bytes::Bytes::from(body))
+            })
+            .collect();
+        Self {
+            taken_at: f.taken_at,
+            lists,
+        }
+    }
+
+    pub fn get(&self, name: &str) -> Option<&(&'static str, String, bytes::Bytes)> {
+        self.lists.iter().find(|(n, _, _)| *n == name)
+    }
+
+    /// Names of the lists whose ETag differs from `prev` (all of them when there is none).
+    pub fn changed_since(&self, prev: Option<&Published>) -> Vec<String> {
+        self.lists
+            .iter()
+            .filter(|(n, e, _)| prev.and_then(|p| p.get(n)).map(|(_, pe, _)| pe) != Some(e))
+            .map(|(n, _, _)| n.to_string())
+            .collect()
+    }
+}
+
+/// A strong ETag for a body: a quoted hex hash.
+pub fn etag(body: &[u8]) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    body.hash(&mut h);
+    format!("\"{:016x}-{:x}\"", h.finish(), body.len())
 }
 
 /// Everything the handlers and the loop share.
@@ -121,6 +173,10 @@ pub struct State {
     config_loaded_at: Mutex<DateTime<Utc>>,
     config_error: Mutex<Option<String>>,
     pub latest: watch::Sender<Option<Arc<Fleet>>>,
+    /// The lists of `latest`, serialised once per tick.
+    pub published: watch::Sender<Option<Arc<Published>>>,
+    /// MR/PR details fetched on demand (`GET /v1/reviews/{key}`), oldest dropped first.
+    pub review_details: crate::reviews::DetailCache,
     pub events: broadcast::Sender<Event>,
     pub attached: AtomicUsize,
     /// Bumped on every attach and detach: an exit timer only fires when nothing happened
@@ -310,6 +366,7 @@ pub async fn run(cfg: Config, opts: Opts) -> Result<()> {
     let token = discovery::load_or_create_token()?;
     let now = Utc::now();
     let (latest, _) = watch::channel(None);
+    let (published, _) = watch::channel(None);
     let (events, _) = broadcast::channel(64);
     let stamp = opts.config_path.as_deref().map(ConfigStamp::of);
     let state = Arc::new(State {
@@ -318,6 +375,8 @@ pub async fn run(cfg: Config, opts: Opts) -> Result<()> {
         config_loaded_at: Mutex::new(now),
         config_error: Mutex::new(None),
         latest,
+        published,
+        review_details: crate::reviews::DetailCache::default(),
         events,
         attached: AtomicUsize::new(0),
         attach_gen: AtomicU64::new(0),
@@ -368,8 +427,14 @@ pub async fn run(cfg: Config, opts: Opts) -> Result<()> {
                     );
                 }
                 let taken_at = f.taken_at;
+                let p = Published::of(&f);
+                let resources = p.changed_since(st.published.borrow().as_deref());
                 st.latest.send_replace(Some(Arc::new(f)));
-                let _ = st.events.send(Event::Snapshot { taken_at });
+                st.published.send_replace(Some(Arc::new(p)));
+                let _ = st.events.send(Event::Changed {
+                    taken_at,
+                    resources,
+                });
                 let wait = st.next_interval();
                 tokio::select! {
                     _ = tokio::time::sleep(wait) => {}
@@ -534,6 +599,8 @@ mod tests {
             config_loaded_at: Mutex::new(Utc::now()),
             config_error: Mutex::new(None),
             latest: watch::channel(None).0,
+            published: watch::channel(None).0,
+            review_details: crate::reviews::DetailCache::default(),
             events: broadcast::channel(1).0,
             attached: AtomicUsize::new(attached),
             attach_gen: AtomicU64::new(0),

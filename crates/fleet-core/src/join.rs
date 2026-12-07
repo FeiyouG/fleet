@@ -52,9 +52,9 @@ pub fn join(inp: Inputs<'_>) -> Fleet {
         let idx = procs
             .and_then(|t| t.ancestor_in(a.pid, &pane_by_pid))
             .or_else(|| {
-                panes
-                    .iter()
-                    .position(|p| p.command == a.adapter && canon(&p.cwd) == a.cwd)
+                panes.iter().position(|p| {
+                    p.machine == a.machine && p.command == a.adapter && canon(&p.cwd) == a.cwd
+                })
             });
         if let Some(i) = idx {
             agent_pane.insert(a.pid, i);
@@ -182,30 +182,22 @@ pub fn join(inp: Inputs<'_>) -> Fleet {
     let mut outside: Vec<_> = outside.into_iter().collect();
     outside.sort_by(|a, b| a.0.cmp(&b.0));
     for (dir, ags) in outside {
-        let pns: Vec<PaneRow> = ags
-            .iter()
-            .filter_map(|a| agent_pane.get(&a.pid).map(|&i| panes[i].clone()))
-            .collect();
+        // Panes follow the agents' order, so `lists::assemble` rebuilds the same row.
+        let ags = sort_agents(ags);
+        let pns: Vec<PaneRow> = ags.iter().filter_map(|a| pane_of(a, &panes)).collect();
         let last_activity = ags.iter().filter_map(|a| a.last_activity).max();
         overview.push(OverviewRow {
             overall: status::overall(None, &ags, None),
             worktree: None,
             dir,
-            agents: sort_agents(ags),
+            agents: ags,
             panes: pns,
             reviews: vec![],
             last_activity,
         });
     }
 
-    overview.sort_by(|a, b| {
-        a.worktree
-            .is_none()
-            .cmp(&b.worktree.is_none())
-            .then(a.overall.cmp(&b.overall))
-            .then(b.last_activity.cmp(&a.last_activity))
-            .then(a.name().cmp(&b.name()))
-    });
+    overview_order(&mut overview);
 
     // ─── Panes ───
     let pane_views: Vec<PaneView> = panes
@@ -261,7 +253,30 @@ pub fn join(inp: Inputs<'_>) -> Fleet {
     }
 }
 
-fn sort_agents(mut v: Vec<AgentRow>) -> Vec<AgentRow> {
+/// The pane an agent runs in: the one named by its `pane_target` on its machine.
+pub fn pane_of(a: &AgentRow, panes: &[PaneRow]) -> Option<PaneRow> {
+    let t = a.pane_target.as_deref()?;
+    panes
+        .iter()
+        .find(|p| p.machine == a.machine && p.target() == t)
+        .cloned()
+}
+
+/// The Overview order: worktrees before outside-repo groups, then by status, most recent
+/// activity, name. Stable, so ties keep the joiner's order.
+pub fn overview_order(overview: &mut [OverviewRow]) {
+    overview.sort_by(|a, b| {
+        a.worktree
+            .is_none()
+            .cmp(&b.worktree.is_none())
+            .then(a.overall.cmp(&b.overall))
+            .then(b.last_activity.cmp(&a.last_activity))
+            .then(a.name().cmp(&b.name()))
+    });
+}
+
+/// Agents in display order: needs-you first, then the most recently active.
+pub fn sort_agents(mut v: Vec<AgentRow>) -> Vec<AgentRow> {
     v.sort_by(|a, b| {
         a.activity
             .cmp(&b.activity)
@@ -388,6 +403,56 @@ mod tests {
             .find(|w| w.worktree.name == "wt-head")
             .unwrap();
         assert_eq!(dead.gc, GcVerdict::Yes("stale tmp".into()));
+        roundtrip(&f);
+    }
+
+    /// The server serves lists; the TUI joins them back. Both must give the same Fleet.
+    fn roundtrip(f: &Fleet) {
+        let l = crate::lists::split(f);
+        // Through JSON too, the way the lists travel.
+        let mut back = crate::lists::Lists::default();
+        for name in crate::lists::RESOURCES {
+            back.set(name, &l.body(name).unwrap()).unwrap();
+        }
+        let a = serde_json::to_value(crate::lists::assemble(&back)).unwrap();
+        let b = serde_json::to_value(f).unwrap();
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn lists_roundtrip_outside_groups_and_panes() {
+        let out_pane = |pid: u32, cwd: &str| PaneRow {
+            machine: None,
+            session: format!("s{pid}"),
+            window: 1,
+            window_name: "w".into(),
+            pane: 1,
+            pid,
+            cwd: cwd.into(),
+            command: "opencode".into(),
+            title: "".into(),
+            attached: false,
+        };
+        let mut a1 = agent(21, "/home/me/a", Activity::Idle);
+        a1.last_activity = Some(chrono::Utc::now());
+        let a2 = agent(22, "/home/me/a", Activity::WaitQuestion);
+        let a3 = agent(23, "/home/me/b", Activity::Working);
+        let mut remote = agent(24, "/r/wt/x", Activity::Working);
+        remote.machine = Some("box1".into());
+        let f = join(Inputs {
+            panes: vec![
+                out_pane(1, "/home/me/a"),
+                out_pane(2, "/home/me/a"),
+                out_pane(3, "/r/wt/x"),
+            ],
+            agents: vec![a1, a2, a3, remote, agent(25, "/r/wt/x", Activity::Idle)],
+            worktrees: vec![wt("/r/main", Some("main")), wt("/r/wt/x", Some("feat/x"))],
+            reviews: vec![],
+            merged: vec![],
+            procs: None,
+            repo_sources: HashMap::new(),
+        });
+        roundtrip(&f);
     }
 
     #[test]
@@ -433,5 +498,6 @@ mod tests {
         assert!(y.review.is_none());
         // Merged reviews never become Reviews-tab rows.
         assert!(f.reviews.is_empty());
+        roundtrip(&f);
     }
 }

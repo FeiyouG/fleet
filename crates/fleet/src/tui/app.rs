@@ -220,7 +220,8 @@ pub async fn run(cfg: Config, project: Option<String>, server_opt: ServerOpt) ->
 }
 
 /// The background snapshot source. Server first: connect, or fork one and connect; then pull
-/// `/v1/fleet` on every `snapshot` event until the stream ends, then reconnect. Without a
+/// the lists a `changed` event names (the rest is unchanged, see `Client::fleet_with`) until
+/// the stream ends, then reconnect. Without a
 /// server (disabled, `FLEET_NO_SERVER`, fork failed) snapshot in-process at the configured
 /// interval, retrying the server now and then.
 async fn feed(engine: Arc<Engine>, cfg: Config, opt: ServerOpt, tx: mpsc::UnboundedSender<Msg>) {
@@ -304,8 +305,8 @@ async fn feed(engine: Arc<Engine>, cfg: Config, opt: ServerOpt, tx: mpsc::Unboun
                     Err(_) => {}
                 }
                 if let Ok(mut events) = events {
-                    while let Some(server::Event::Snapshot { .. }) = events.next().await {
-                        match c.fleet().await {
+                    while let Some(server::Event::Changed { resources, .. }) = events.next().await {
+                        match c.fleet_with(&resources).await {
                             Ok(f) => {
                                 if tx.send(Msg::Snapshot(f)).is_err() {
                                     return;
@@ -347,7 +348,7 @@ async fn feed(engine: Arc<Engine>, cfg: Config, opt: ServerOpt, tx: mpsc::Unboun
 }
 
 /// Ask for a new snapshot after `r`, `R` or an action. Attached: the server drops the named
-/// caches and ticks, and the result arrives with the next `snapshot` event (returns true).
+/// caches and ticks, and the result arrives with the next `changed` event (returns true).
 /// Otherwise refresh this process's Engine and snapshot here (returns false). Snapshotting
 /// with the TUI's own Engine while attached would show its cold caches (no reviews, no
 /// merged lookups) until the server's next tick overwrote them.

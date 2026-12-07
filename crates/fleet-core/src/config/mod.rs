@@ -91,6 +91,8 @@ pub struct ServerConfig {
     pub unattached_refresh_secs: u64,
     /// `host:port` to listen on. Loopback by default.
     pub listen: String,
+    /// MR/PR details (`GET /v1/reviews/{key}`) kept in memory, oldest dropped first.
+    pub review_detail_cache: usize,
 }
 
 impl Default for ServerConfig {
@@ -101,6 +103,7 @@ impl Default for ServerConfig {
             exit_unattached_secs: 10,
             unattached_refresh_secs: 30,
             listen: "127.0.0.1:7788".into(),
+            review_detail_cache: 50,
         }
     }
 }

@@ -252,7 +252,7 @@ check "  still lists s1 (in-process)" out_has "s1"
 nocheck "server status from the rebuilt binary" sh -c "'$T/bin/fleet-copy' server status >'$T/out' 2>&1"
 check "  names the mismatch" out_has "another build of fleet"
 check "server kill" f server kill
-# A server of this very build whose /v1/fleet this binary cannot parse: the TUI must not stay
+# A server of this very build whose lists this binary cannot parse: the TUI must not stay
 # empty reconnecting forever.
 cat >"$T/fake.py" <<'PY'
 import json, os, sys, time
@@ -271,8 +271,8 @@ class R(BaseHTTPRequestHandler):
             if self.path == "/v1/events":
                 self.send_response(200); self.send_header("content-type", "text/event-stream"); self.end_headers()
                 while True:
-                    self.wfile.write(b'event: snapshot\ndata: {"taken_at":null}\n\n'); self.wfile.flush(); time.sleep(1)
-            b = b'{"overview": "a shape from another build"}' if self.path == "/v1/fleet" else json.dumps(H).encode()
+                    self.wfile.write(b'event: changed\ndata: {"taken_at":null,"resources":["agents"]}\n\n'); self.wfile.flush(); time.sleep(1)
+            b = json.dumps(H).encode() if self.path == "/v1/health" else b'{"items": "a shape from another build"}'
             self.send_response(200); self.send_header("content-type", "application/json")
             self.send_header("content-length", str(len(b))); self.end_headers(); self.wfile.write(b)
         except (BrokenPipeError, ConnectionResetError):

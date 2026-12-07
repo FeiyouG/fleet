@@ -25,6 +25,7 @@ mlua = { version = "0.12.2", features = ["lua54", "vendored", "serialize"] }
 axum.workspace = true
 tokio-stream.workspace = true
 bytes.workspace = true
+tower-http.workspace = true
 libc = "0.2"
 
 [dev-dependencies]

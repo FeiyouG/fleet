@@ -1,6 +1,6 @@
 //! GitHub adapter via the already-authenticated `gh` CLI.
 
-use super::ReviewAdapter;
+use super::{cap_diff, Comment, FileChange, Job, ReviewAdapter, ReviewDetail, Thread};
 use crate::model::{Ci, ReviewRow, ReviewStatus, Threads};
 use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
@@ -251,6 +251,135 @@ pub fn row_from_node(source: &str, pr: &Value) -> Option<ReviewRow> {
     })
 }
 
+/// What the detail screen adds to `PR_FIELDS`: the body, thread comments and every check.
+/// Aliased so they never clash with the same fields in `PR_FIELDS`.
+const DETAIL_FIELDS: &str = "body \
+detailThreads: reviewThreads(first:100){nodes{isResolved path line originalLine \
+comments(first:50){nodes{author{login} body createdAt}}}} \
+checks: commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){nodes{\
+__typename ... on CheckRun{name status conclusion detailsUrl checkSuite{workflowRun{workflow{name}}}} \
+... on StatusContext{context state targetUrl}}}}}}}";
+
+/// Pure: a PR node with `PR_FIELDS` + `DETAIL_FIELDS`, and the REST `pulls/N/files` list ->
+/// a [`ReviewDetail`].
+pub fn detail_from(row: ReviewRow, pr: &Value, files: &Value) -> ReviewDetail {
+    let s = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).map(String::from);
+    let time = |v: &Value, k: &str| {
+        v.get(k)
+            .and_then(Value::as_str)
+            .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
+            .map(|d| d.with_timezone(&Utc))
+    };
+    let threads = pr
+        .pointer("/detailThreads/nodes")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|t| Thread {
+            resolved: t
+                .get("isResolved")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            resolvable: true,
+            path: s(t, "path"),
+            line: t
+                .get("line")
+                .filter(|l| !l.is_null())
+                .or_else(|| t.get("originalLine"))
+                .and_then(Value::as_u64)
+                .map(|n| n as u32),
+            comments: t
+                .pointer("/comments/nodes")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .map(|c| Comment {
+                    author: c
+                        .pointer("/author/login")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    body: s(c, "body").unwrap_or_default(),
+                    created_at: time(c, "createdAt"),
+                })
+                .collect(),
+        })
+        .collect();
+    let pipeline =
+        pr.pointer("/checks/nodes/0/commit/statusCheckRollup/contexts/nodes")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .map(|c| {
+                if c.get("__typename").and_then(Value::as_str) == Some("StatusContext") {
+                    Job {
+                        name: s(c, "context").unwrap_or_default(),
+                        stage: None,
+                        status: match c.get("state").and_then(Value::as_str) {
+                            Some("SUCCESS") => "success",
+                            Some("FAILURE") | Some("ERROR") => "failed",
+                            _ => "pending",
+                        }
+                        .into(),
+                        url: s(c, "targetUrl"),
+                    }
+                } else {
+                    let status = match (
+                        c.get("status").and_then(Value::as_str),
+                        c.get("conclusion").and_then(Value::as_str),
+                    ) {
+                        (Some("COMPLETED"), Some("SUCCESS")) => "success",
+                        (Some("COMPLETED"), Some("FAILURE"))
+                        | (Some("COMPLETED"), Some("TIMED_OUT"))
+                        | (Some("COMPLETED"), Some("STARTUP_FAILURE")) => "failed",
+                        (Some("COMPLETED"), Some("CANCELLED")) => "canceled",
+                        (Some("COMPLETED"), Some("SKIPPED"))
+                        | (Some("COMPLETED"), Some("NEUTRAL")) => "skipped",
+                        (Some("COMPLETED"), Some("ACTION_REQUIRED")) => "manual",
+                        (Some("IN_PROGRESS"), _) => "running",
+                        _ => "pending",
+                    };
+                    Job {
+                        name: s(c, "name").unwrap_or_default(),
+                        stage: c
+                            .pointer("/checkSuite/workflowRun/workflow/name")
+                            .and_then(Value::as_str)
+                            .map(String::from),
+                        status: status.into(),
+                        url: s(c, "detailsUrl"),
+                    }
+                }
+            })
+            .collect();
+    let files = files
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|f| {
+            let raw = s(f, "patch").unwrap_or_default();
+            let (diff, truncated) = cap_diff(&raw);
+            let n = |k: &str| f.get(k).and_then(Value::as_u64).unwrap_or(0) as u32;
+            FileChange {
+                path: s(f, "filename").unwrap_or_default(),
+                old_path: s(f, "previous_filename"),
+                status: s(f, "status").unwrap_or_else(|| "modified".into()),
+                added: n("additions"),
+                removed: n("deletions"),
+                // GitHub leaves `patch` out of binary and very large files.
+                truncated: truncated || (f.get("patch").is_none() && n("changes") > 0),
+                diff,
+            }
+        })
+        .collect();
+    ReviewDetail {
+        review: row,
+        description: s(pr, "body").unwrap_or_default(),
+        pipeline,
+        threads,
+        files,
+    }
+}
+
 #[async_trait]
 impl ReviewAdapter for GitHub {
     fn source(&self) -> &str {
@@ -326,6 +455,25 @@ impl ReviewAdapter for GitHub {
     fn id_prefix(&self) -> &'static str {
         "#"
     }
+
+    async fn detail(&self, id: u64) -> Result<ReviewDetail> {
+        let q = format!(
+            "query($owner:String!,$name:String!,$id:Int!){{repository(owner:$owner,name:$name){{\
+             pullRequest(number:$id){{{PR_FIELDS} {DETAIL_FIELDS}}}}}}}"
+        );
+        let id_s = id.to_string();
+        let files_path = format!("repos/{}/pulls/{id}/files?per_page=100", self.repo);
+        let vars = [("id", id_s.as_str())];
+        let files_args = ["api", files_path.as_str()];
+        let (v, files) = tokio::join!(self.graphql(&q, &vars), self.gh(&files_args));
+        let v = v?;
+        let node = v
+            .pointer("/data/repository/pullRequest")
+            .filter(|n| !n.is_null())
+            .with_context(|| format!("PR #{id} not found in {}", self.repo))?;
+        let row = row_from_node(&self.source, node).context("unexpected PR json")?;
+        Ok(detail_from(row, node, &files?))
+    }
 }
 
 #[cfg(test)]
@@ -377,6 +525,28 @@ mod tests {
         let info = v.pointer("/data/repository/pullRequests/pageInfo").unwrap();
         assert_eq!(info["hasNextPage"], Value::Bool(true));
         assert!(info["endCursor"].as_str().unwrap().starts_with("Y3Vyc29y"));
+    }
+
+    #[test]
+    fn parses_detail() {
+        let v: Value =
+            serde_json::from_str(include_str!("../../../../fixtures/github-pr-detail.json"))
+                .unwrap();
+        let row = row_from_node("github:o/r", &v["node"]).unwrap();
+        let d = detail_from(row, &v["node"], &v["files"]);
+        assert_eq!(d.review.display_id, "#12");
+        assert_eq!(d.description, "Adds the thing.");
+        assert_eq!(d.threads.len(), 1);
+        assert_eq!(d.threads[0].line, Some(7));
+        assert_eq!(d.threads[0].comments[0].author, "alice");
+        assert_eq!(d.pipeline.len(), 2);
+        assert_eq!(d.pipeline[0].status, "success");
+        assert_eq!(d.pipeline[0].stage.as_deref(), Some("CI"));
+        assert_eq!(d.pipeline[1].status, "failed");
+        assert_eq!(d.files.len(), 2);
+        assert_eq!(d.files[0].added, 3);
+        assert!(d.files[1].truncated, "binary file without a patch");
+        assert_eq!(d.files[1].old_path.as_deref(), Some("old.png"));
     }
 
     #[test]

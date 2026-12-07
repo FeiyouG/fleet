@@ -1,0 +1,425 @@
+//! The snapshot as REST lists: one list per kind of thing (agents, panes, worktrees, reviews,
+//! machines, tasks, plus `meta`), each row once, rows pointing at each other by `key`.
+//!
+//! The server serves each list at `GET /v1/<name>` with an ETag, and tells clients which
+//! lists changed after a tick. [`split`] turns a [`Fleet`] into lists; [`assemble`] joins
+//! lists back into the exact same `Fleet`, so the TUI's tabs (built on `Fleet`) keep working
+//! unchanged on top of the lists.
+//!
+//! Keys are strings that stay stable across ticks: `agent:<machine>:<pid>`,
+//! `pane:<machine>:<session:w.p>`, `wt:<machine>:<path>`, `<source>!<id>` for a review,
+//! `<profile>:<id>` for a machine, the slug for a task. `<machine>` is `local` for this
+//! computer. The field is `key`, not `id`, because review and machine rows already carry an
+//! `id` of their own (the forge's number, the provider's id).
+
+use crate::join::{overview_order, pane_of, sort_agents};
+use crate::machines::MachineRow;
+use crate::model::*;
+use crate::status;
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+
+/// Every list the server serves, in a fixed order (also the order of `changed` events).
+pub const RESOURCES: [&str; 7] = [
+    "meta",
+    "agents",
+    "panes",
+    "worktrees",
+    "reviews",
+    "machines",
+    "tasks",
+];
+
+/// `GET /v1/meta`: when the snapshot was taken and what went wrong collecting it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Meta {
+    pub taken_at: Option<DateTime<Utc>>,
+    pub reviews_fetched_at: Option<DateTime<Utc>>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentItem {
+    pub key: String,
+    /// The worktree it works in; `None` = outside every configured repo.
+    pub worktree_key: Option<String>,
+    /// The tmux pane hosting it.
+    pub pane_key: Option<String>,
+    #[serde(flatten)]
+    pub agent: AgentRow,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PaneItem {
+    pub key: String,
+    pub worktree_key: Option<String>,
+    pub agent_key: Option<String>,
+    #[serde(flatten)]
+    pub pane: PaneRow,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorktreeItem {
+    pub key: String,
+    pub overall: Overall,
+    pub gc: GcVerdict,
+    /// Its agents, needs-you first (the order the tabs show).
+    pub agent_keys: Vec<String>,
+    pub pane_keys: Vec<String>,
+    /// Every review matched to it (open ones on its branch, else merged ones).
+    pub review_keys: Vec<String>,
+    /// The one review that decides its status: the first open one, else the first.
+    pub review_key: Option<String>,
+    pub last_activity: Option<DateTime<Utc>>,
+    #[serde(flatten)]
+    pub worktree: WorktreeRow,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReviewItem {
+    pub key: String,
+    /// False for a merged review fleet looked up only to match a worktree: it is not one
+    /// of the project's open reviews, so the Reviews tab does not list it.
+    pub listed: bool,
+    pub worktree_keys: Vec<String>,
+    pub agent_keys: Vec<String>,
+    #[serde(flatten)]
+    pub review: ReviewRow,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MachineItem {
+    pub key: String,
+    pub profile: String,
+    pub tasks: Vec<String>,
+    #[serde(flatten)]
+    pub machine: MachineRow,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TaskItem {
+    pub key: String,
+    #[serde(flatten)]
+    pub task: TaskBrief,
+}
+
+/// One list as served: `{"items": [...]}` (an object, so fields can be added later).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Items<T> {
+    pub items: Vec<T>,
+}
+
+/// All lists of one snapshot.
+#[derive(Debug, Clone, Default)]
+pub struct Lists {
+    pub meta: Meta,
+    pub agents: Vec<AgentItem>,
+    pub panes: Vec<PaneItem>,
+    pub worktrees: Vec<WorktreeItem>,
+    pub reviews: Vec<ReviewItem>,
+    pub machines: Vec<MachineItem>,
+    pub tasks: Vec<TaskItem>,
+}
+
+fn machine_part(m: &Option<String>) -> &str {
+    m.as_deref().unwrap_or("local")
+}
+
+pub fn agent_key(a: &AgentRow) -> String {
+    format!("agent:{}:{}", machine_part(&a.machine), a.pid)
+}
+pub fn pane_key(p: &PaneRow) -> String {
+    format!("pane:{}:{}", machine_part(&p.machine), p.target())
+}
+pub fn worktree_key(w: &WorktreeRow) -> String {
+    format!("wt:{}:{}", machine_part(&w.machine), w.path.display())
+}
+pub fn review_key(r: &ReviewRow) -> String {
+    format!("{}!{}", r.source, r.id)
+}
+pub fn machine_key(m: &MachineView) -> String {
+    format!("{}:{}", m.profile, m.row.id)
+}
+
+impl Lists {
+    /// The JSON body of one list (`meta` is the object itself, the others `{"items": …}`).
+    pub fn body(&self, name: &str) -> Option<Vec<u8>> {
+        #[derive(Serialize)]
+        struct Out<'a, T> {
+            items: &'a [T],
+        }
+        fn out<T: Serialize>(items: &[T]) -> serde_json::Result<Vec<u8>> {
+            serde_json::to_vec(&Out { items })
+        }
+        let v = match name {
+            "meta" => serde_json::to_vec(&self.meta),
+            "agents" => out(&self.agents),
+            "panes" => out(&self.panes),
+            "worktrees" => out(&self.worktrees),
+            "reviews" => out(&self.reviews),
+            "machines" => out(&self.machines),
+            "tasks" => out(&self.tasks),
+            _ => return None,
+        };
+        v.ok()
+    }
+
+    /// Fill one list from its JSON body (the inverse of [`Lists::body`]).
+    pub fn set(&mut self, name: &str, body: &[u8]) -> serde_json::Result<()> {
+        match name {
+            "meta" => self.meta = serde_json::from_slice(body)?,
+            "agents" => self.agents = serde_json::from_slice::<Items<_>>(body)?.items,
+            "panes" => self.panes = serde_json::from_slice::<Items<_>>(body)?.items,
+            "worktrees" => self.worktrees = serde_json::from_slice::<Items<_>>(body)?.items,
+            "reviews" => self.reviews = serde_json::from_slice::<Items<_>>(body)?.items,
+            "machines" => self.machines = serde_json::from_slice::<Items<_>>(body)?.items,
+            "tasks" => self.tasks = serde_json::from_slice::<Items<_>>(body)?.items,
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+/// Split a snapshot into lists. Every agent sits in exactly one Overview row (its
+/// worktree's, or an outside-repo group), which gives its `worktree_key`.
+pub fn split(f: &Fleet) -> Lists {
+    let mut agents = vec![];
+    let mut seen_agents = HashSet::new();
+    let mut extra_reviews: Vec<ReviewRow> = vec![];
+    let mut overview_by_wt: HashMap<String, &OverviewRow> = HashMap::new();
+    for row in &f.overview {
+        let wk = row.worktree.as_ref().map(worktree_key);
+        if let Some(k) = &wk {
+            overview_by_wt.insert(k.clone(), row);
+        }
+        for a in &row.agents {
+            let k = agent_key(a);
+            if seen_agents.insert(k.clone()) {
+                agents.push(AgentItem {
+                    pane_key: a
+                        .pane_target
+                        .as_ref()
+                        .map(|t| format!("pane:{}:{t}", machine_part(&a.machine))),
+                    key: k,
+                    worktree_key: wk.clone(),
+                    agent: a.clone(),
+                });
+            }
+        }
+        for r in &row.reviews {
+            extra_reviews.push(r.clone());
+        }
+    }
+
+    let panes = f
+        .panes
+        .iter()
+        .map(|pv| PaneItem {
+            key: pane_key(&pv.pane),
+            worktree_key: pv.worktree.as_ref().map(worktree_key),
+            agent_key: pv.agent.as_ref().map(agent_key),
+            pane: pv.pane.clone(),
+        })
+        .collect();
+
+    let worktrees = f
+        .worktrees
+        .iter()
+        .map(|wv| {
+            let key = worktree_key(&wv.worktree);
+            let row = overview_by_wt.get(&key);
+            WorktreeItem {
+                overall: wv.overall,
+                gc: wv.gc.clone(),
+                agent_keys: wv.agents.iter().map(agent_key).collect(),
+                pane_keys: wv.panes.iter().map(pane_key).collect(),
+                review_keys: row
+                    .map(|r| r.reviews.iter().map(review_key).collect())
+                    .unwrap_or_default(),
+                review_key: wv.review.as_ref().map(review_key),
+                last_activity: row.and_then(|r| r.last_activity),
+                worktree: wv.worktree.clone(),
+                key,
+            }
+        })
+        .collect();
+
+    let mut reviews: Vec<ReviewItem> = f
+        .reviews
+        .iter()
+        .map(|rv| ReviewItem {
+            key: review_key(&rv.review),
+            listed: true,
+            worktree_keys: rv.worktrees.iter().map(worktree_key).collect(),
+            agent_keys: rv.agents.iter().map(agent_key).collect(),
+            review: rv.review.clone(),
+        })
+        .collect();
+    let mut have: HashSet<String> = reviews.iter().map(|r| r.key.clone()).collect();
+    for r in extra_reviews {
+        let k = review_key(&r);
+        if have.insert(k.clone()) {
+            reviews.push(ReviewItem {
+                key: k,
+                listed: false,
+                worktree_keys: vec![],
+                agent_keys: vec![],
+                review: r,
+            });
+        }
+    }
+
+    Lists {
+        meta: Meta {
+            taken_at: f.taken_at,
+            reviews_fetched_at: f.reviews_fetched_at,
+            warnings: f.warnings.clone(),
+        },
+        agents,
+        panes,
+        worktrees,
+        reviews,
+        machines: f
+            .machines
+            .iter()
+            .map(|m| MachineItem {
+                key: machine_key(m),
+                profile: m.profile.clone(),
+                tasks: m.tasks.clone(),
+                machine: m.row.clone(),
+            })
+            .collect(),
+        tasks: f
+            .tasks
+            .iter()
+            .map(|t| TaskItem {
+                key: t.slug.clone(),
+                task: t.clone(),
+            })
+            .collect(),
+    }
+}
+
+/// Join lists back into a [`Fleet`]: `assemble(&split(f))` equals `f`. A key that points
+/// at nothing (lists fetched at slightly different ticks) is skipped.
+pub fn assemble(l: &Lists) -> Fleet {
+    let agents: HashMap<&str, &AgentRow> = l
+        .agents
+        .iter()
+        .map(|a| (a.key.as_str(), &a.agent))
+        .collect();
+    let panes: HashMap<&str, &PaneRow> =
+        l.panes.iter().map(|p| (p.key.as_str(), &p.pane)).collect();
+    let wts: HashMap<&str, &WorktreeRow> = l
+        .worktrees
+        .iter()
+        .map(|w| (w.key.as_str(), &w.worktree))
+        .collect();
+    let reviews: HashMap<&str, &ReviewRow> = l
+        .reviews
+        .iter()
+        .map(|r| (r.key.as_str(), &r.review))
+        .collect();
+    fn pick<T: Clone>(m: &HashMap<&str, &T>, keys: &[String]) -> Vec<T> {
+        keys.iter()
+            .filter_map(|k| m.get(k.as_str()).map(|v| (*v).clone()))
+            .collect()
+    }
+
+    let mut overview = vec![];
+    let mut worktree_views = vec![];
+    for w in &l.worktrees {
+        let ags = pick(&agents, &w.agent_keys);
+        let pns = pick(&panes, &w.pane_keys);
+        overview.push(OverviewRow {
+            overall: w.overall,
+            worktree: Some(w.worktree.clone()),
+            dir: w.worktree.path.clone(),
+            agents: ags.clone(),
+            panes: pns.clone(),
+            reviews: pick(&reviews, &w.review_keys),
+            last_activity: w.last_activity,
+        });
+        worktree_views.push(WorktreeView {
+            worktree: w.worktree.clone(),
+            overall: w.overall,
+            agents: ags,
+            panes: pns,
+            review: w
+                .review_key
+                .as_ref()
+                .and_then(|k| reviews.get(k.as_str()).map(|r| (*r).clone())),
+            gc: w.gc.clone(),
+        });
+    }
+
+    // Agents outside every repo: one group per working directory, as the joiner builds them.
+    let mut outside: Vec<(PathBuf, Vec<&AgentItem>)> = vec![];
+    for a in l.agents.iter().filter(|a| a.worktree_key.is_none()) {
+        match outside.iter_mut().find(|(d, _)| *d == a.agent.cwd) {
+            Some((_, v)) => v.push(a),
+            None => outside.push((a.agent.cwd.clone(), vec![a])),
+        }
+    }
+    outside.sort_by(|a, b| a.0.cmp(&b.0));
+    for (dir, items) in outside {
+        let ags = sort_agents(items.iter().map(|a| a.agent.clone()).collect());
+        let all_panes: Vec<PaneRow> = l.panes.iter().map(|p| p.pane.clone()).collect();
+        let pns: Vec<PaneRow> = ags.iter().filter_map(|a| pane_of(a, &all_panes)).collect();
+        overview.push(OverviewRow {
+            overall: status::overall(None, &ags, None),
+            worktree: None,
+            dir,
+            last_activity: ags.iter().filter_map(|a| a.last_activity).max(),
+            agents: ags,
+            panes: pns,
+            reviews: vec![],
+        });
+    }
+    overview_order(&mut overview);
+
+    Fleet {
+        taken_at: l.meta.taken_at,
+        reviews_fetched_at: l.meta.reviews_fetched_at,
+        overview,
+        panes: l
+            .panes
+            .iter()
+            .map(|p| PaneView {
+                pane: p.pane.clone(),
+                worktree: p
+                    .worktree_key
+                    .as_deref()
+                    .and_then(|k| wts.get(k).map(|w| (*w).clone())),
+                agent: p
+                    .agent_key
+                    .as_deref()
+                    .and_then(|k| agents.get(k).map(|a| (*a).clone())),
+            })
+            .collect(),
+        worktrees: worktree_views,
+        reviews: l
+            .reviews
+            .iter()
+            .filter(|r| r.listed)
+            .map(|r| ReviewView {
+                review: r.review.clone(),
+                worktrees: pick(&wts, &r.worktree_keys),
+                agents: pick(&agents, &r.agent_keys),
+            })
+            .collect(),
+        machines: l
+            .machines
+            .iter()
+            .map(|m| MachineView {
+                profile: m.profile.clone(),
+                row: m.machine.clone(),
+                tasks: m.tasks.clone(),
+            })
+            .collect(),
+        tasks: l.tasks.iter().map(|t| t.task.clone()).collect(),
+        warnings: l.meta.warnings.clone(),
+    }
+}
