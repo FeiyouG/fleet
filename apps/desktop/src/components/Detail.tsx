@@ -124,6 +124,7 @@ function MachineDetail({ k }: { k: string }) {
             {verb("keep", "Keep awake 1h")}
             {verb("idle", "Idle pause: 10m → 30m → off")}
             {m.state.state === "running" ? verb("stop", "Stop") : verb("start", "Start")}
+            {m.state.state === "running" && verb("credentials", "Push credentials")}
             <Button
               variant="danger"
               onClick={() =>
