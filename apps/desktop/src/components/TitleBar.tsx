@@ -1,11 +1,15 @@
-// The top strip: the four views (as the TUI's tabs), the command palette, the server link.
-import { Plus, RefreshCw } from "lucide-react";
-import { connect, useFleet } from "@/api/server";
-import { shell } from "@/api/shell";
+// The top strip: the mark, the four views (as the TUI's tabs), the command palette and the
+// New button. The strip drags the window (and a double-click zooms it): Tauri's
+// `data-tauri-drag-region="deep"` covers the whole subtree, and its buttons and inputs still
+// click, because Tauri never starts a drag from an interactive element.
+import { Plus, Search } from "lucide-react";
+import { useFleet } from "@/api/server";
+import { index } from "@/api/store";
+import { agentRows } from "@/lib/rows";
 import type { ViewName } from "@/api/types";
 import { cn } from "@/lib/cn";
-import { ago } from "@/lib/status";
 import { useApp } from "@/state";
+import { Wordmark } from "./Mark";
 import { Button, Kbd } from "./ui/button";
 
 // The TUI's tab order (1 Agents, 2 Machines, 3 Worktrees, 4 Reviews).
@@ -18,61 +22,53 @@ export const VIEWS: [ViewName, string][] = [
 
 export function TitleBar() {
   const app = useApp();
-  const { link, lists, error } = useFleet();
-  const needs = lists.worktrees.filter((w) => w.overall === "needs_you").length;
+  const { lists } = useFleet();
+  // The same rows the Agents list shows, so the badge and the list agree.
+  const needs = agentRows(lists, index(lists)).filter((r) => r.status === "needs_you").length;
   return (
-    <div className="drag flex h-11 shrink-0 items-center gap-3 border-b border-zinc-800/80 bg-[#0e1014] pl-[84px] pr-3">
-      <div className="flex items-center gap-0.5">
-        {VIEWS.map(([v, label], i) => (
-          <button
-            key={v}
-            title={`${label} (⌘${i + 1})`}
-            onClick={() => app.setView(v)}
-            className={cn(
-              "no-drag rounded-md px-2.5 py-1 text-[12px]",
-              app.view === v ? "bg-zinc-800 text-zinc-50" : "text-zinc-500 hover:text-zinc-200",
-            )}
-          >
-            {label}
-            {v === "agents" && needs > 0 && <span className="ml-1 text-amber-400">◆{needs}</span>}
-          </button>
-        ))}
+    <header
+      data-tauri-drag-region="deep"
+      className="relative z-10 flex h-[54px] shrink-0 items-center gap-3 border-b border-line bg-panel pl-[92px] pr-3"
+    >
+      <div className="flex min-w-0 flex-1 items-center gap-5">
+        <Wordmark />
+        <nav className="flex items-center gap-0.5 rounded-full bg-hover p-[3px]">
+          {VIEWS.map(([v, label], i) => {
+            const on = app.view === v;
+            return (
+              <button
+                key={v}
+                title={`${label}  ⌘${i + 1}`}
+                onClick={() => app.setView(v)}
+                className={cn(
+                  "flex h-[28px] items-center gap-1.5 rounded-full px-3 text-[13.5px] font-medium transition-all duration-150",
+                  on ? "bg-raised text-ink shadow-[0_1px_2px_rgb(0_0_0/0.18),0_0_0_1px_var(--line)]" : "text-ink-3 hover:text-ink-2",
+                )}
+              >
+                {label}
+                {v === "agents" && needs > 0 && (
+                  <span className="lamp-warn num grid h-[17px] min-w-[17px] place-items-center rounded-full bg-signal px-1 text-[12px] font-semibold text-[var(--on-signal)]">
+                    {needs}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
       </div>
       <button
         onClick={() => app.setPalette(true)}
-        className="no-drag mx-auto flex h-7 w-[340px] items-center gap-2 rounded-md border border-zinc-800 bg-zinc-900/70 px-2.5 text-[12px] text-zinc-500 hover:border-zinc-700"
+        className="flex h-[34px] w-[clamp(200px,26vw,380px)] items-center gap-2.5 rounded-full border border-line bg-sunken px-3.5 text-[13.5px] text-ink-3 transition-colors hover:border-line-strong hover:text-ink-2"
       >
-        Search or run a command…
-        <span className="ml-auto">
-          <Kbd>⌘K</Kbd>
-        </span>
+        <Search size={14} strokeWidth={2} />
+        Search or run a command
+        <Kbd className="ml-auto">⌘K</Kbd>
       </button>
-      <div className="flex items-center gap-2 text-[11px]">
-        {link === "error" ? (
-          <button className="no-drag text-red-400" title={error ?? ""} onClick={() => connect(true)}>
-            ● {error?.includes("version") ? "restart server" : "no server"}
-          </button>
-        ) : (
-          <span
-            className={link === "attached" ? "text-emerald-400" : "text-amber-400"}
-            title={error ?? undefined}
-          >
-            ● {link}
-          </span>
-        )}
-        <span className="text-zinc-600">{ago(lists.meta.taken_at)} ago</span>
-        <Button
-          variant="ghost"
-          size="icon"
-          title="Refresh now (⌘R); ⇧⌘R also asks the forge"
-          onClick={() => shell.refresh().catch(() => {})}
-        >
-          <RefreshCw size={13} />
-        </Button>
+      <div className="flex items-center">
         <Button variant="default" onClick={() => app.open({ kind: "start" })} title="New task (⌘N)">
-          <Plus size={13} /> New
+          <Plus size={15} strokeWidth={2.4} /> New task
         </Button>
       </div>
-    </div>
+    </header>
   );
 }
