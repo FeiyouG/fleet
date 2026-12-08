@@ -31,6 +31,12 @@ A cloud agent should start like a laptop one or not at all, with a reason that s
   the snapshot is saved. This edits the open `portable-credentials` change, whose
   requirement said a snapshot never pushes.
 
+- **InstaBox snapshots are waited for and found by name.** A snapshot's `status` is read
+  (fleet read a `state` field InstaBox does not send and took the snapshot as ready at once, so
+  the build machine was deleted mid-save and the snapshot failed); a profile's
+  `snapshot = "<name>"` resolves to the newest ready snapshot of that name (the create API
+  takes ids), and a failed one is named in the error.
+
 ## Impact
 
 - `crates/fleet-core/src/machines/remote.rs`: `tar_folder`, `unpack_folder`, `ship_skills`,
