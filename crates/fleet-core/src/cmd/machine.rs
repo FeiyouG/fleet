@@ -375,40 +375,62 @@ pub async fn build_snapshot(
         );
         background(&on, "install-fleet", &install, Duration::from_secs(40 * 60)).await?;
 
+        let excludes = ["node_modules", "*auth*.json", ".git"];
         let oc = crate::config::xdg_config_home().join("opencode");
         if oc.is_dir() {
-            log(&format!("copy {} (no auth files)", oc.display()));
-            let tgz = std::env::temp_dir().join(format!("fleet-opencode-{}.tgz", std::process::id()));
-            let st = tokio::process::Command::new("tar")
-                .args([
-                    "czf",
-                    &tgz.to_string_lossy(),
-                    "--exclude",
-                    "node_modules",
-                    "--exclude",
-                    "*auth*.json",
-                    "--exclude",
-                    ".git",
-                    "-C",
-                    &oc.parent().unwrap().to_string_lossy(),
-                    "opencode",
-                ])
-                .status()
-                .await?;
-            if !st.success() {
-                bail!("tar of {} failed", oc.display());
+            log(&format!(
+                "copy {} (no auth files; linked skills as files)",
+                oc.display()
+            ));
+            let theirs = on
+                .bash("cat ~/.config/opencode/opencode.json 2>/dev/null || true")
+                .await
+                .unwrap_or_default();
+            let bytes = remote::tar_folder(&oc, &excludes).await?;
+            copy_over(&on, bytes, ".config").await?;
+            // Plugins given as a path on this computer don't exist there; the machine's own
+            // MCP servers stay.
+            if let Ok(mine) = std::fs::read_to_string(oc.join("opencode.json")) {
+                if let Some((text, dropped)) = remote::machine_opencode_config(
+                    &mine,
+                    Some(theirs.trim()).filter(|s| !s.is_empty()),
+                ) {
+                    for d in &dropped {
+                        log(&format!(
+                            "opencode plugin {d}: a path on this computer; left out"
+                        ));
+                    }
+                    let home = on.bash("printf %s \"$HOME\"").await?;
+                    a.write_file(
+                        &m.id,
+                        &format!("{home}/.config/opencode/opencode.json"),
+                        text.into_bytes(),
+                    )
+                    .await?;
+                }
             }
-            let bytes = std::fs::read(&tgz)?;
-            std::fs::remove_file(&tgz).ok();
-            a.write_file(&m.id, "/data/home/.fleet-opencode.tgz", bytes).await?;
-            on.bash("mkdir -p ~/.config && tar xzf ~/.fleet-opencode.tgz -C ~/.config && rm ~/.fleet-opencode.tgz")
-                .await?;
+        }
+        // Skills shared by every harness (`~/.agents/skills`), linked ones as files.
+        let shared = crate::config::home().join(".agents").join("skills");
+        if shared.is_dir() {
+            log(&format!("copy {}", shared.display()));
+            let bytes = remote::tar_folder(&shared, &excludes).await?;
+            copy_over(&on, bytes, ".agents").await?;
         }
         log("fleet setup");
         on.bash("fleet setup >/dev/null 2>&1 || true").await?;
         for (i, c) in p.setup.iter().enumerate() {
             log(&format!("setup {}: {c}", i + 1));
-            background(&on, &format!("setup-{i}"), &format!("cd {} && {c}", shell_words::quote(&layout.repo.to_string_lossy())), Duration::from_secs(60 * 60)).await?;
+            background(
+                &on,
+                &format!("setup-{i}"),
+                &format!(
+                    "cd {} && {c}",
+                    shell_words::quote(&layout.repo.to_string_lossy())
+                ),
+                Duration::from_secs(60 * 60),
+            )
+            .await?;
         }
         // The build task's own state must not ride along into every machine.
         on.bash("rm -f ~/.config/fleet/machine.json; pkill -f 'fleet machine publish' || true")
@@ -422,6 +444,24 @@ pub async fn build_snapshot(
     let id = result?;
     del?;
     Ok(id)
+}
+
+/// Unpack a [`remote::tar_folder`] archive into `$HOME/<parent_rel>` on the machine, over
+/// what is there (files the machine has and the archive doesn't are kept).
+async fn copy_over(
+    on: &crate::machines::remote::On<'_>,
+    bytes: Vec<u8>,
+    parent_rel: &str,
+) -> Result<()> {
+    let home = on.bash("printf %s \"$HOME\"").await?;
+    let tmp = format!("{home}/.fleet-copy.tgz");
+    on.adapter.write_file(&on.id, &tmp, bytes).await?;
+    on.bash(&format!(
+        "mkdir -p ~/{p} && tar xzf ~/.fleet-copy.tgz -C ~/{p} && rm ~/.fleet-copy.tgz",
+        p = shell_words::quote(parent_rel)
+    ))
+    .await
+    .map(|_| ())
 }
 
 /// Run a long command detached on the machine (exec is capped at 10 minutes) and wait for it.

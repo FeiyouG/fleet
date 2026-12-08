@@ -415,7 +415,18 @@ waking a paused one (their state is shown frozen, `⏸`). `fleet task rename` ru
 a sandbox is applied by the laptop's server.
 
 `fleet machine snapshot PROFILE` builds the profile's snapshot (tmux, fleet, the repo clone,
-the agent config, `setup` commands); it never contains pushed credentials.
+the agent config, `setup` commands); it never contains pushed credentials. It copies
+`~/.config/opencode` (no auth files, no `node_modules`) and `~/.agents/skills` with symlinks
+resolved; plugins given as a path on this computer are left out of the machine's
+`opencode.json` (logged), and the template's own MCP servers stay. A bare template has none of
+your plugins: without the one that provides your model's login, opencode quietly picks another
+provider it has a login for (a pushed `GITLAB_TOKEN` is enough for GitLab Duo).
+
+Two checks make a cloud agent start like a laptop one. **Skills:** each start copies the task's
+skill folders (links resolved) into the harness's skill folder on the machine
+(`~/.config/opencode/skills/<name>`), so an edited skill is current. **Model:** before an
+opencode agent starts there, fleet lists `opencode models` on the machine and refuses a model it
+doesn't offer, naming the providers it does.
 `fleet creds sync [--profile P] [--watch]` (InstaBox only) copies the laptop's login files into
 InstaBox secrets with refresh tokens stripped.
 

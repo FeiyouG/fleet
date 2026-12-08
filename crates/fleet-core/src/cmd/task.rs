@@ -678,6 +678,23 @@ async fn launch_line(
             )),
         }
     }
+    // On a cloud machine opencode does not refuse a model it can't use: it quietly falls back
+    // to another provider it has a login for. Check the machine's own list first.
+    if !place.is_local() && resume.is_none() && plan.preset.agent.harness == "opencode" {
+        if let Some(model) = plan.preset.model.as_deref() {
+            match remote::opencode_models(&place.on(), &plan.preset.agent.bin, &place.repo).await {
+                Ok(models) => {
+                    if let Some(why) = remote::missing_model(model, &models, &place.name) {
+                        bail!(why);
+                    }
+                }
+                Err(e) => log(&format!(
+                    "could not list models on {} ({e:#}); not checking",
+                    place.name
+                )),
+            }
+        }
+    }
     let skills: Vec<String> = if place.is_local() {
         let mut v = vec![];
         for sk in &plan.preset.skills {
@@ -687,12 +704,28 @@ async fn launch_line(
             }
         }
         v
+    } else if plan.preset.skills.is_empty() {
+        vec![]
     } else {
-        plan.preset
-            .skills
-            .iter()
-            .map(|s| crate::config::validate::skill_name(s))
-            .collect()
+        // The skills live on this computer: copy them into the harness's skill folder there.
+        match adapter
+            .skill_dirs()
+            .first()
+            .and_then(|d| remote::home_relative(d))
+        {
+            Some(rel) => {
+                log(&format!(
+                    "skills on {}: copying {}",
+                    place.name,
+                    plan.preset.skills.len()
+                ));
+                remote::ship_skills(&place.on(), &plan.preset.skills, &rel, log).await
+            }
+            None => {
+                log("skills: the harness's skill folder is outside your home; not copied");
+                vec![]
+            }
+        }
     };
     let mut facts = facts_for(&reg, project, task, ws, &a.profile, plan.review.as_ref());
     // Only the first agent of a `wip-` task renames it.

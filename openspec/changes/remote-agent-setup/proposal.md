@@ -1,0 +1,34 @@
+## Why
+
+The first review started on an InstaBox machine failed with `402 Payment Required … not enough
+GitLab Credits`. The machine was a bare template: opencode there had no Anthropic login
+plugin, so `--model anthropic/claude-opus-5-5` was quietly replaced by GitLab Duo (opencode
+found the pushed `GITLAB_TOKEN`), and the agent asked GitLab for credits. The review skills
+named in the prompt did not exist on the machine either: fleet links skills into the
+harness's folder on the laptop only, and a snapshot copied the links, not the files they
+point at.
+
+A cloud agent should start like a laptop one or not at all, with a reason that says what to fix.
+
+## What Changes
+
+- **Skills reach the machine.** Starting a workspace on a cloud machine copies each of the
+  task's skill folders (symlinks resolved, `.git`/`node_modules` left out) into the harness's
+  first skill folder under the machine's home (`~/.config/opencode/skills/<name>`), every
+  start, so an edited skill is current. A skill that fails to copy is logged and not named,
+  as on the laptop.
+- **The model is checked on the machine.** Before an opencode agent starts on a cloud
+  machine with a model set, fleet lists `opencode models` there; a model it does not offer
+  stops the start with the providers it does offer and how to give it the login and plugin.
+  A listing that fails is logged and not checked, as on the laptop.
+- **Snapshots carry a working agent config.** `fleet machine snapshot` copies
+  `~/.config/opencode` and `~/.agents/skills` with symlinks resolved; plugins given as a
+  path on the laptop are left out of the machine's `opencode.json` (logged), and MCP servers
+  the template defines are kept unless yours names the same server.
+
+## Impact
+
+- `crates/fleet-core/src/machines/remote.rs`: `tar_folder`, `unpack_folder`, `ship_skills`,
+  `home_relative`, `opencode_models`, `missing_model`, `machine_opencode_config`.
+- `crates/fleet-core/src/cmd/task.rs` (`launch_line`), `cmd/machine.rs` (`build_snapshot`).
+- README (Machines), spec `machines`.

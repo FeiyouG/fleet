@@ -260,6 +260,194 @@ fi
     Ok(out.contains("publishing"))
 }
 
+/// A name no other fleet process uses right now (temporary files).
+fn unique() -> String {
+    let n = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("{}-{n}", std::process::id())
+}
+
+/// A gzipped tar of the folder `dir` (archived under its own name), symlinks resolved: a
+/// skill linked from elsewhere on this computer arrives as plain files. `excludes` are tar
+/// patterns.
+pub async fn tar_folder(dir: &Path, excludes: &[&str]) -> Result<Vec<u8>> {
+    let dir = dir
+        .canonicalize()
+        .with_context(|| format!("{} does not exist", dir.display()))?;
+    let parent = dir.parent().context("no parent folder")?;
+    let base = dir.file_name().context("no folder name")?.to_string_lossy();
+    let tgz = std::env::temp_dir().join(format!("fleet-{}.tgz", unique()));
+    let mut cmd = tokio::process::Command::new("tar");
+    cmd.arg("czhf").arg(&tgz);
+    for e in excludes {
+        cmd.args(["--exclude", e]);
+    }
+    cmd.arg("-C").arg(parent).arg(&*base);
+    let st = cmd.status().await.context("running tar")?;
+    let bytes = std::fs::read(&tgz);
+    std::fs::remove_file(&tgz).ok();
+    if !st.success() {
+        bail!("tar of {} failed", dir.display());
+    }
+    Ok(bytes?)
+}
+
+/// Unpack a [`tar_folder`] archive of folder `src_name` to `$HOME/<dest_rel>` on the machine,
+/// replacing what was there. (Renaming happens on the machine: bsdtar and GNU tar spell
+/// "store under another name" differently.)
+pub async fn unpack_folder(
+    on: &On<'_>,
+    bytes: Vec<u8>,
+    src_name: &str,
+    dest_rel: &str,
+) -> Result<()> {
+    let tmp = format!("/tmp/fleet-upload-{}.tgz", unique());
+    on.adapter.write_file(&on.id, &tmp, bytes).await?;
+    let q = |s: &str| shell_words::quote(s).into_owned();
+    let script = format!(
+        r#"set -e
+dest="$HOME"/{dest}
+x=$(mktemp -d)
+tar xzf {tmp} -C "$x"
+rm -f {tmp}
+rm -rf "$dest"
+mkdir -p "$(dirname "$dest")"
+mv "$x"/{src} "$dest"
+rm -rf "$x"
+"#,
+        dest = q(dest_rel),
+        tmp = q(&tmp),
+        src = q(src_name),
+    );
+    on.bash(&script).await.map(|_| ())
+}
+
+/// Copy each skill (an absolute `SKILL.md` path on this computer) into `skills_rel` (a skill
+/// folder of the harness, relative to the machine's home) as `<name>/`, symlinks resolved.
+/// Returns the names the agent loads them by; a skill that fails to copy is logged and left
+/// out (as on the laptop, where a skill that can't be linked is not loaded).
+pub async fn ship_skills(
+    on: &On<'_>,
+    skills: &[PathBuf],
+    skills_rel: &str,
+    log: &crate::cmd::Progress,
+) -> Vec<String> {
+    let mut names = vec![];
+    for sk in skills {
+        let name = crate::config::validate::skill_name(sk);
+        let r = async {
+            let folder = sk.parent().context("the skill has no folder")?;
+            let src = folder
+                .canonicalize()
+                .with_context(|| format!("{} does not exist", folder.display()))?;
+            let src_name = src
+                .file_name()
+                .context("no folder name")?
+                .to_string_lossy()
+                .into_owned();
+            let bytes = tar_folder(&src, &[".git", "node_modules"]).await?;
+            unpack_folder(on, bytes, &src_name, &format!("{skills_rel}/{name}")).await
+        }
+        .await;
+        match r {
+            Ok(()) => names.push(name),
+            Err(e) => log(&format!("skill {}: {e:#}; not loaded", sk.display())),
+        }
+    }
+    names
+}
+
+/// `dir` (a harness skill folder on this computer) relative to this computer's home, which
+/// is where the same folder is on a machine; `None` when it is outside home.
+pub fn home_relative(dir: &Path) -> Option<String> {
+    dir.strip_prefix(crate::config::home())
+        .ok()
+        .map(|p| p.to_string_lossy().into_owned())
+        .filter(|s| !s.is_empty())
+}
+
+/// The `provider/model` names `opencode models` lists on the machine, from `cwd` (a repo's
+/// `opencode.json` can add providers).
+pub async fn opencode_models(on: &On<'_>, bin: &str, cwd: &Path) -> Result<Vec<String>> {
+    let out = on
+        .run(
+            &[
+                "bash",
+                "-lc",
+                &format!("{} models", shell_words::quote(bin)),
+            ],
+            Some(cwd),
+        )
+        .await?;
+    Ok(out
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.contains('/') && !l.contains(' '))
+        .map(String::from)
+        .collect())
+}
+
+/// Why `model` can't run on `machine`, or `None` when `models` lists it. opencode does not
+/// refuse an unknown `--model`: it falls back to any provider it has a login for (a pushed
+/// `GITLAB_TOKEN` is enough for GitLab Duo), so fleet checks first.
+pub fn missing_model(model: &str, models: &[String], machine: &str) -> Option<String> {
+    if models.iter().any(|m| m == model) {
+        return None;
+    }
+    let provider = model.split('/').next().unwrap_or(model);
+    let mut providers: Vec<&str> = models.iter().filter_map(|m| m.split('/').next()).collect();
+    providers.dedup();
+    providers.sort_unstable();
+    providers.dedup();
+    let offers = if providers.is_empty() {
+        "no model at all".to_string()
+    } else {
+        format!("models of {}", providers.join(", "))
+    };
+    Some(format!(
+        "opencode on {machine} can't use {model} (it offers {offers}). Give the machine the \
+         `{provider}` login and the plugin that provides it: list the login file in \
+         `credentials` (e.g. opencode = {{ file = \"~/.local/share/opencode/auth.json\" }}) and \
+         build the profile's snapshot with `fleet machine snapshot` (it copies your opencode \
+         config and plugins)"
+    ))
+}
+
+/// Your opencode config made fit for a machine: plugins given as a path on this computer are
+/// dropped (they don't exist there), and MCP servers the machine's own config defines (e.g. a
+/// template's) are kept when yours doesn't name them. Returns the config and the dropped
+/// plugins; `None` when your config is not plain JSON (then it is copied as is).
+pub fn machine_opencode_config(
+    laptop: &str,
+    machine: Option<&str>,
+) -> Option<(String, Vec<String>)> {
+    let mut cfg: serde_json::Value = serde_json::from_str(laptop).ok()?;
+    let mut dropped = vec![];
+    if let Some(list) = cfg.get_mut("plugin").and_then(|p| p.as_array_mut()) {
+        list.retain(|p| match p.as_str() {
+            Some(s) if s.starts_with('/') || s.starts_with("~/") || s.starts_with("file:") => {
+                dropped.push(s.to_string());
+                false
+            }
+            _ => true,
+        });
+    }
+    let theirs = machine
+        .and_then(|m| serde_json::from_str::<serde_json::Value>(m).ok())
+        .and_then(|m| m.get("mcp").and_then(|x| x.as_object()).cloned());
+    if let (Some(theirs), Some(obj)) = (theirs, cfg.as_object_mut()) {
+        let mcp = obj.entry("mcp").or_insert_with(|| serde_json::json!({}));
+        if let Some(mcp) = mcp.as_object_mut() {
+            for (k, v) in theirs {
+                mcp.entry(k).or_insert(v);
+            }
+        }
+    }
+    Some((serde_json::to_string_pretty(&cfg).ok()?, dropped))
+}
+
 /// What `fleet machine doctor` checks: (tool, present).
 pub async fn doctor(on: &On<'_>, harness: &str) -> Result<Vec<(String, bool)>> {
     let mut out = vec![];
@@ -563,5 +751,78 @@ mod tests {
             l.worktree("fix-a"),
             PathBuf::from("/data/home/src/wt/fix-a")
         );
+    }
+
+    #[test]
+    fn a_model_the_machine_lacks_is_refused_with_what_it_offers() {
+        let models = vec![
+            "gitlab/duo-chat-gpt-5-6-terra".to_string(),
+            "gitlab/duo-chat-haiku-5-5".to_string(),
+            "openai/gpt-5.6".to_string(),
+        ];
+        let why = missing_model("anthropic/claude-opus-5-5", &models, "instabox-1").unwrap();
+        assert!(why.contains("can't use anthropic/claude-opus-5-5"), "{why}");
+        assert!(why.contains("models of gitlab, openai"), "{why}");
+        assert!(why.contains("`anthropic` login"), "{why}");
+        assert_eq!(missing_model("openai/gpt-5.6", &models, "m"), None);
+        assert!(missing_model("a/b", &[], "m")
+            .unwrap()
+            .contains("no model at all"));
+    }
+
+    #[test]
+    fn machine_config_drops_local_plugins_and_keeps_the_machines_mcp() {
+        let mine = r#"{"model":"anthropic/x","plugin":["@plannotator/opencode@1","/Users/me/meridian.ts","@ex/auth@1"],
+            "mcp":{"notion":{"type":"remote","url":"https://n"},"instabox":{"type":"remote","url":"mine"}}}"#;
+        let theirs = r#"{"mcp":{"instabox":{"type":"local","command":["x"]},"computer-use":{"type":"local","command":["y"]}}}"#;
+        let (text, dropped) = machine_opencode_config(mine, Some(theirs)).unwrap();
+        assert_eq!(dropped, vec!["/Users/me/meridian.ts"]);
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            v["plugin"],
+            serde_json::json!(["@plannotator/opencode@1", "@ex/auth@1"])
+        );
+        assert_eq!(v["mcp"]["instabox"]["url"], "mine", "yours wins on a clash");
+        assert_eq!(v["mcp"]["computer-use"]["command"][0], "y");
+        assert_eq!(v["model"], "anthropic/x");
+        assert!(machine_opencode_config("{ // jsonc\n}", None).is_none());
+    }
+
+    #[test]
+    fn harness_folders_are_found_again_under_the_machines_home() {
+        let h = crate::config::home();
+        assert_eq!(
+            home_relative(&h.join(".config/opencode/skills")).as_deref(),
+            Some(".config/opencode/skills")
+        );
+        assert_eq!(home_relative(Path::new("/opt/skills")), None);
+        assert_eq!(home_relative(&h), None);
+    }
+
+    #[tokio::test]
+    async fn a_linked_skill_is_archived_as_files() {
+        let t = tempfile::tempdir().unwrap();
+        let real = t.path().join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::write(real.join("SKILL.md"), "---\nname: s\n---\n").unwrap();
+        let skills = t.path().join("skills");
+        std::fs::create_dir_all(&skills).unwrap();
+        std::os::unix::fs::symlink(&real, skills.join("s")).unwrap();
+        let bytes = tar_folder(&skills, &[".git"]).await.unwrap();
+        let out = t.path().join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(out.join("a.tgz"), bytes).unwrap();
+        let st = std::process::Command::new("tar")
+            .args(["xzf", "a.tgz"])
+            .current_dir(&out)
+            .status()
+            .unwrap();
+        assert!(st.success());
+        let got = out.join("skills/s/SKILL.md");
+        assert!(got.is_file());
+        assert!(!std::fs::symlink_metadata(out.join("skills/s"))
+            .unwrap()
+            .file_type()
+            .is_symlink());
     }
 }
