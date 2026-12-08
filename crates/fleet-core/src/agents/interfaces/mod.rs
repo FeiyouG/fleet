@@ -268,6 +268,12 @@ pub trait AgentAdapter: Send + Sync {
         prepare_skill_in(&self.skill_dirs(), skill)
     }
 
+    /// Does the harness listen on `LaunchSpec::port`? Then fleet checks the port is free
+    /// before every launch (spec: agents, "Agent port").
+    fn serves_port(&self) -> bool {
+        false
+    }
+
     /// Does this process name belong to the adapter?
     fn owns_process(&self, name: &str) -> bool {
         self.process_names().contains(&name)

@@ -1,9 +1,9 @@
 ## 1. Agent ports
 
-- [ ] 1.1 `port_holder(port)` and `owned_by_agent` (cwd = workspace, harness in command line), local and through a machine
-- [ ] 1.2 Start and restart check the recorded port: free → use; owned → stop it; other → fresh port, `set_agent_port`
-- [ ] 1.3 Restart waits for the previous run to exit (5 s) before launching
-- [ ] 1.4 Tests: port free, held by own process, held by another process
+- [x] 1.1 `port_holder(port)` and `owned_by_agent` (cwd = workspace, harness in command line), local and through a machine
+- [x] 1.2 Start and restart check the recorded port: free → use; owned → stop it; other → fresh port, `set_agent_port`
+- [x] 1.3 Restart waits for the previous run to exit (5 s) before launching
+- [x] 1.4 Tests: port free, held by own process, held by another process
 
 ## 2. Safe rename
 

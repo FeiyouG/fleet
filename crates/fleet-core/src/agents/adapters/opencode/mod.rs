@@ -126,6 +126,10 @@ impl AgentAdapter for OpenCode {
         "opencode"
     }
 
+    fn serves_port(&self) -> bool {
+        true
+    }
+
     fn process_names(&self) -> &'static [&'static str] {
         &["opencode"]
     }

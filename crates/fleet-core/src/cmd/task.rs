@@ -5,7 +5,7 @@
 //! runs it here, a cloud adapter on the sandbox. A workspace's name is reserved in the
 //! registry before any machine is touched; a failure afterwards closes the reservation.
 
-use super::{free_port, Progress};
+use super::{free_port, ports, Progress};
 use crate::address::{self, Address, Match, Target};
 use crate::agents::{LaunchSpec, Mode, SendMsg};
 use crate::config::{Config, MachineConfig, On as Preset, Project, ResolvedTask};
@@ -438,8 +438,11 @@ pub async fn spawn_workspace(
             // Windows made later (terminals) inherit it; the agent exports it itself.
             host.set_env(&at, WS_ENV, &ws.id).await.ok();
             if let (Some(plan), Some(a)) = (&agent, &n.agent) {
-                let line =
-                    launch_line(engine, project, task, &ws, a, plan, None, place, log).await?;
+                let pp = port_plan(engine, place, &ws, a, plan, log).await?;
+                let port =
+                    settle_port(place, a, pp.as_ref(), std::time::Duration::ZERO, log).await?;
+                let line = launch_line(engine, project, task, &ws, a, plan, None, port, place, log)
+                    .await?;
                 log(&format!("start {} ({})", address, a.profile));
                 host.spawn(&at, AGENT, &ws.path, Some(&line)).await?;
             }
@@ -649,6 +652,50 @@ pub fn facts_for(
     f
 }
 
+/// Where an agent of a harness that listens on a port will listen this launch (spec: agents,
+/// "Agent port"). `None` for harnesses without a port.
+async fn port_plan(
+    engine: &Engine,
+    place: &Place,
+    ws: &WorkspaceRec,
+    a: &AgentRec,
+    plan: &AgentPlan,
+    log: &Progress,
+) -> Result<Option<ports::PortPlan>> {
+    let serves = engine
+        .adapter_for_agent(&plan.preset.agent)
+        .is_some_and(|ad| ad.serves_port());
+    if !serves {
+        return Ok(None);
+    }
+    let mut paths = vec![ws.path.clone()];
+    paths.extend(ws.old_paths.iter().cloned());
+    ports::plan(&place.on(), a.port, &a.harness, &paths, log)
+        .await
+        .map(Some)
+}
+
+/// Carry out a port plan once the old run (if any) was told to end: wait `grace` for a
+/// leftover to exit, stop it otherwise, and record a new port. Returns the port to launch on.
+async fn settle_port(
+    place: &Place,
+    a: &AgentRec,
+    pp: Option<&ports::PortPlan>,
+    grace: std::time::Duration,
+    log: &Progress,
+) -> Result<u16> {
+    let Some(p) = pp else {
+        return Ok(a.port.unwrap_or(0));
+    };
+    if let Some(pid) = p.stale {
+        ports::stop_stale(&place.on(), pid, grace, log).await?;
+    }
+    if p.changed {
+        Registry::open()?.set_agent_run(&a.id, None, None, Some(p.port))?;
+    }
+    Ok(p.port)
+}
+
 /// The shell line that starts (or, with `resume`, continues) an agent in its workspace.
 #[allow(clippy::too_many_arguments)]
 async fn launch_line(
@@ -659,6 +706,7 @@ async fn launch_line(
     a: &AgentRec,
     plan: &AgentPlan,
     resume: Option<String>,
+    port: u16,
     place: &Place,
     log: &Progress,
 ) -> Result<String> {
@@ -726,7 +774,6 @@ async fn launch_line(
         Some(_) => (String::new(), plan.prompt.clone()),
     };
     reg.set_brief(&a.id, &sha)?;
-    let port = a.port.or_else(|| free_port().ok()).unwrap_or(0);
     let line = adapter.launch(&LaunchSpec {
         cwd: ws.path.clone(),
         mode,
@@ -1222,18 +1269,23 @@ async fn restart_agent(
     )?;
     let place = place_of(cfg, ws, project).await?;
     let review = review_row(engine, task).await;
+    let plan = AgentPlan {
+        preset,
+        prompt: String::new(),
+        review,
+    };
+    // The port is decided before the old run ends: the run itself is the leftover then.
+    let pp = port_plan(engine, &place, ws, a, &plan, log).await?;
+    let port = pp.as_ref().map(|p| p.port).or(a.port).unwrap_or(0);
     let line = launch_line(
         engine,
         project,
         task,
         ws,
         a,
-        &AgentPlan {
-            preset,
-            prompt: String::new(),
-            review,
-        },
+        &plan,
         Some(conversation),
+        port,
         &place,
         log,
     )
@@ -1241,6 +1293,16 @@ async fn restart_agent(
     let host = Tmux { on: &place.on() };
     let at = host_ref(ws);
     host.reset(&at, AGENT).await.ok();
+    // The new run must not start while the old one still holds the port (opencode 1.18 then
+    // hangs without drawing its TUI).
+    settle_port(
+        &place,
+        a,
+        pp.as_ref(),
+        std::time::Duration::from_secs(3),
+        log,
+    )
+    .await?;
     host.set_env(&at, WS_ENV, &ws.id).await.ok();
     log(&format!("restart {}/{}", task.name, ws.name));
     host.spawn(&at, AGENT, &ws.path, None).await?;

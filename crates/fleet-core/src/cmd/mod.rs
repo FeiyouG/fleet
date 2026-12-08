@@ -6,6 +6,7 @@ pub mod close_addr;
 pub mod creds;
 pub mod gc;
 pub mod machine;
+pub mod ports;
 pub mod project;
 pub mod prompt;
 pub mod remote_task;
