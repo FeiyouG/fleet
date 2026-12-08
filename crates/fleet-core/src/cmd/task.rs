@@ -361,6 +361,10 @@ pub async fn spawn_workspace(
     log: &Progress,
 ) -> Result<Spawned> {
     let cfg = &engine.config;
+    // Before anything is made on the machine: a refused model leaves nothing behind.
+    if let Some(p) = &agent {
+        check_model_on(place, &p.preset, log).await?;
+    }
     let mut reg = Registry::open()?;
     let siblings: Vec<WorkspaceRec> = reg
         .workspaces(&task.id, true)?
@@ -650,6 +654,31 @@ pub fn facts_for(
     f
 }
 
+/// On a cloud machine opencode does not refuse a model it can't use: it quietly falls back to
+/// another provider it has a login for. Check the machine's own list (laptop: a no-op; the
+/// local check is the harness's `choices`).
+async fn check_model_on(place: &Place, preset: &ResolvedTask, log: &Progress) -> Result<()> {
+    if place.is_local() || preset.agent.harness != "opencode" {
+        return Ok(());
+    }
+    let Some(model) = preset.model.as_deref() else {
+        return Ok(());
+    };
+    match remote::opencode_models(&place.on(), &preset.agent.bin, &place.repo).await {
+        Ok(models) => match remote::missing_model(model, &models, &place.name) {
+            Some(why) => bail!(why),
+            None => Ok(()),
+        },
+        Err(e) => {
+            log(&format!(
+                "could not list models on {} ({e:#}); not checking",
+                place.name
+            ));
+            Ok(())
+        }
+    }
+}
+
 /// The shell line that starts (or, with `resume`, continues) an agent in its workspace.
 #[allow(clippy::too_many_arguments)]
 async fn launch_line(
@@ -679,22 +708,8 @@ async fn launch_line(
             )),
         }
     }
-    // On a cloud machine opencode does not refuse a model it can't use: it quietly falls back
-    // to another provider it has a login for. Check the machine's own list first.
-    if !place.is_local() && resume.is_none() && plan.preset.agent.harness == "opencode" {
-        if let Some(model) = plan.preset.model.as_deref() {
-            match remote::opencode_models(&place.on(), &plan.preset.agent.bin, &place.repo).await {
-                Ok(models) => {
-                    if let Some(why) = remote::missing_model(model, &models, &place.name) {
-                        bail!(why);
-                    }
-                }
-                Err(e) => log(&format!(
-                    "could not list models on {} ({e:#}); not checking",
-                    place.name
-                )),
-            }
-        }
+    if resume.is_none() {
+        check_model_on(place, &plan.preset, log).await?;
     }
     let skills: Vec<String> = if place.is_local() {
         let mut v = vec![];

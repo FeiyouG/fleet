@@ -243,11 +243,8 @@ printf %s {machine_json} > "$d/machine.json"
 first=$(ls "$d/agents" | head -1 | sed 's/\.lua$//')
 {{ echo "return {{"; echo "  agents = {{"; cat "$d"/agents/*.lua; echo "  }},";
    echo "  defaults = {{ agent = \"$first\" }},"; echo "  projects = {{"; cat "$d"/projects/*.lua; echo "  }},"; echo "}}"; }} > "$d/init.lua"
-if command -v fleet >/dev/null 2>&1 && [ -n "${{{key_env}:-}}" ]; then
-  pgrep -f '[f]leet machine publish' >/dev/null 2>&1 || {{ mkdir -p ~/.local/share/fleet; nohup fleet machine publish >~/.local/share/fleet/publish.log 2>&1 </dev/null & }}
-  echo publishing
-fi
-"#,
+{start}"#,
+        start = publisher_start(&key_env),
         agent_line = q(&agent_line),
         project_line = q(&project_line),
         machine_json = q(&serde_json::to_string(&mf)?),
@@ -452,6 +449,25 @@ pub fn machine_opencode_config(
         }
     }
     Some((serde_json::to_string_pretty(&cfg).ok()?, dropped))
+}
+
+/// Shell text that starts `fleet machine publish` once (when fleet is installed and the
+/// provider key variable is set) and prints `publishing`. A pid file says whether it runs, not
+/// `pgrep -f`: the script's own command line holds the words pgrep would look for, so it
+/// always matched itself and the publisher never started.
+pub fn publisher_start(key_env: &str) -> String {
+    format!(
+        r#"if command -v fleet >/dev/null 2>&1 && [ -n "${{{key_env}:-}}" ]; then
+  pf="$HOME/.local/share/fleet/publish.pid"
+  if ! {{ [ -f "$pf" ] && kill -0 "$(cat "$pf")" 2>/dev/null; }}; then
+    mkdir -p "$HOME/.local/share/fleet"
+    nohup fleet machine publish >"$HOME/.local/share/fleet/publish.log" 2>&1 </dev/null &
+    echo $! > "$pf"
+  fi
+  echo publishing
+fi
+"#
+    )
 }
 
 /// What `fleet machine doctor` checks: (tool, present).
@@ -757,6 +773,42 @@ mod tests {
             l.worktree("fix-a"),
             PathBuf::from("/data/home/src/wt/fix-a")
         );
+    }
+
+    /// The publisher starts once, even though the script names it (the old `pgrep -f` matched
+    /// the script's own shell, so it never started).
+    #[test]
+    fn the_publisher_starts_once() {
+        let t = tempfile::tempdir().unwrap();
+        let bin = t.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let fake = bin.join("fleet");
+        std::fs::write(&fake, "#!/bin/sh\necho run >> \"$HOME/runs\"\nsleep 30\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let script = publisher_start("FLEET_TEST_KEY");
+        let run = || {
+            let o = std::process::Command::new("bash")
+                .args(["-c", &script])
+                .env("HOME", t.path())
+                .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+                .env("FLEET_TEST_KEY", "k")
+                .output()
+                .unwrap();
+            assert!(o.status.success());
+            String::from_utf8_lossy(&o.stdout).to_string()
+        };
+        assert!(run().contains("publishing"));
+        std::thread::sleep(Duration::from_millis(500));
+        run();
+        std::thread::sleep(Duration::from_millis(500));
+        let runs = std::fs::read_to_string(t.path().join("runs")).unwrap();
+        assert_eq!(runs.lines().count(), 1, "started once: {runs}");
+        let pid = std::fs::read_to_string(t.path().join(".local/share/fleet/publish.pid")).unwrap();
+        std::process::Command::new("kill")
+            .arg(pid.trim())
+            .status()
+            .unwrap();
     }
 
     #[test]
