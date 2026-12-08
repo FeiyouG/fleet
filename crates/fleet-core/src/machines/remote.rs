@@ -142,7 +142,7 @@ pub async fn deliver_credentials(
 /// outside login shells): a rotated token reaches running agents on their next git call.
 const LOAD_CREDS: &str = "[ -r /dev/shm/fleet/creds/env.sh ] && . /dev/shm/fleet/creds/env.sh";
 
-/// One-time, idempotent machine setup for a project: tmux (window base-index 1), git
+/// One-time, idempotent machine setup for a project: tmux (window base-index 1), lsof (the publisher finds a waiting plan by its port), git
 /// credentials that read the pushed or proxied tokens, and the main clone.
 pub async fn prepare(on: &On<'_>, layout: &Layout, origin: &str) -> Result<()> {
     let url = https_url(origin);
@@ -150,7 +150,10 @@ pub async fn prepare(on: &On<'_>, layout: &Layout, origin: &str) -> Result<()> {
     let script = format!(
         r#"set -e
 {load}
-command -v tmux >/dev/null 2>&1 || {{ sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq tmux >/dev/null; }}
+missing=""
+command -v tmux >/dev/null 2>&1 || missing="$missing tmux"
+command -v lsof >/dev/null 2>&1 || missing="$missing lsof"
+[ -z "$missing" ] || {{ sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $missing >/dev/null; }}
 [ -f ~/.tmux.conf ] || printf "set -g base-index 1\n" > ~/.tmux.conf
 if [ -n "$GITLAB_TOKEN" ]; then git config --global credential.https://gitlab.com.helper '!f() {{ {load}; echo username=oauth2; echo "password=$GITLAB_TOKEN"; }}; f'; fi
 if [ -n "${{GITHUB_TOKEN:-$GH_TOKEN}}" ]; then git config --global credential.https://github.com.helper '!f() {{ {load}; echo username=x-access-token; echo "password=${{GITHUB_TOKEN:-$GH_TOKEN}}"; }}; f'; fi

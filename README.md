@@ -337,7 +337,7 @@ machines = {
 presets = { review = { machine = "instabox" } },
 ```
 
-On a cloud machine, a new workspace creates (or reuses) the machine, installs tmux if missing,
+On a cloud machine, a new workspace creates (or reuses) the machine, installs tmux and lsof if missing,
 sets git credentials to read `GITLAB_TOKEN` / `GITHUB_TOKEN`, clones the project over HTTPS into
 `workdir` (default `/data/home/src`), then makes the same checkout, host session and agent as on
 the laptop. With `per_task`, a task gets one sandbox, tagged with the task's id and found by it:
