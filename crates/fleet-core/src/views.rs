@@ -1,10 +1,16 @@
-//! How you like to see each view: grouping, sort order, status filter, folded sections, and
-//! the order and pins of projects. Saved once in `<data dir>/views.json` and shared by every
-//! frontend (the TUI and the desktop app read and write the same file), so a project pinned
-//! in one shows pinned in the other.
+//! How a client shows each view: grouping, sort order, status filter, folded sections, and
+//! its scopes (spec: views, "Client-owned view settings"). These belong to the client that
+//! shows them: a change in the desktop app never changes the TUI. The TUI remembers its own in
+//! `<state dir>/tui.json` ([`ClientState`]); the desktop app in its web storage.
 //!
-//! A missing file gives the defaults, which match the TUI before this file existed: group by
-//! project, sort by status, projects in config order.
+//! The order and pins of projects ([`Projects`]) are fleet state: they live in the registry
+//! (`Registry::project_order`) and are served as the `projects` list.
+//!
+//! `<data dir>/views.json` is where all of this was shared before 0.5. It is only read now: to
+//! seed a client that has no store yet, and once to import the project order.
+//!
+//! Missing settings give the defaults: group by project, sort by status, projects in config
+//! order.
 
 use anyhow::{Context, Result};
 use serde::de::{DeserializeOwned, Deserializer};
@@ -226,8 +232,91 @@ impl Views {
     }
 }
 
+/// The shared file of 0.4 (read-only now).
 pub fn path() -> PathBuf {
     crate::config::data_dir().join("views.json")
+}
+
+/// Where a client keeps what is its own: `$FLEET_STATE_DIR`, else `$FLEET_DATA_DIR` (tests and
+/// scratch setups keep everything in one place), else `$XDG_STATE_HOME/fleet`, else
+/// `~/.local/state/fleet`.
+pub fn state_dir() -> PathBuf {
+    if let Some(p) = std::env::var_os("FLEET_STATE_DIR") {
+        return PathBuf::from(p);
+    }
+    if let Some(p) = std::env::var_os("FLEET_DATA_DIR") {
+        return PathBuf::from(p);
+    }
+    std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| crate::config::home().join(".local/state"))
+        .join("fleet")
+}
+
+/// The TUI's own settings.
+pub fn tui_path() -> PathBuf {
+    state_dir().join("tui.json")
+}
+
+/// What one client remembers of how it shows fleet: its view settings and scopes. Never sent
+/// to the server, never read by another client.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ClientState {
+    /// Per-view settings. `views.projects` is not used (the registry has the project order).
+    #[serde(deserialize_with = "lenient")]
+    pub views: Views,
+    /// Project scope (`None`: all projects).
+    #[serde(deserialize_with = "lenient")]
+    pub project: Option<String>,
+    /// Machine scope, as the client spells it (`None`: all machines).
+    #[serde(deserialize_with = "lenient")]
+    pub machine: Option<String>,
+}
+
+/// A client's state from `p`; when `p` does not exist, seeded from `views.json` (`seed`). A
+/// file that does not parse gives the defaults and a reason; the caller must not save over it
+/// until the user changes something.
+pub fn load_client(p: &Path, seed: &Path) -> (ClientState, Option<String>) {
+    match std::fs::read(p) {
+        Ok(b) => match serde_json::from_slice::<ClientState>(&b) {
+            Ok(s) => (s, None),
+            Err(e) => (
+                ClientState::default(),
+                Some(format!("{} is not valid, using defaults: {e}", p.display())),
+            ),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let (views, why) = load_from(seed);
+            (
+                ClientState {
+                    views,
+                    ..Default::default()
+                },
+                why,
+            )
+        }
+        Err(e) => (
+            ClientState::default(),
+            Some(format!("reading {}: {e}", p.display())),
+        ),
+    }
+}
+
+/// Save a client's state atomically.
+pub fn save_client(p: &Path, s: &ClientState) -> Result<()> {
+    write_atomic(p, &serde_json::to_vec_pretty(s)?)
+}
+
+fn write_atomic(p: &Path, bytes: &[u8]) -> Result<()> {
+    if let Some(dir) = p.parent() {
+        std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+    }
+    let tmp = p.with_extension(format!("json.{}.tmp", std::process::id()));
+    std::fs::write(&tmp, bytes).with_context(|| format!("write {}", tmp.display()))?;
+    std::fs::rename(&tmp, p).with_context(|| format!("rename to {}", p.display()))?;
+    Ok(())
 }
 
 /// The saved views, or the defaults with a reason when the file is missing or unreadable.
@@ -259,52 +348,6 @@ pub fn load_from(p: &std::path::Path) -> (Views, Option<String>) {
             Some(format!("reading {}: {e}", p.display())),
         ),
     }
-}
-
-/// Change the saved views: re-read the file, apply `f`, write it back, return the result. Only
-/// what `f` changes is written, so a frontend never writes back its stale copy of another
-/// frontend's changes (the TUI and the app share the file). A file that exists but is not
-/// valid JSON is left alone and reported: the user's settings are never replaced by defaults.
-pub fn update(f: impl FnOnce(&mut Views)) -> Result<Views> {
-    update_at(&path(), f)
-}
-
-pub fn update_at(p: &Path, f: impl FnOnce(&mut Views)) -> Result<Views> {
-    let mut v: Views = match std::fs::read(p) {
-        Ok(b) => serde_json::from_slice(&b).with_context(|| {
-            format!(
-                "{} is not valid JSON; fix or delete it (not saving over it)",
-                p.display()
-            )
-        })?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Views::default(),
-        Err(e) => return Err(e).with_context(|| format!("reading {}", p.display())),
-    };
-    f(&mut v);
-    save_to(p, &v)?;
-    Ok(v)
-}
-
-/// When the file last changed (`None`: no file), to notice another frontend's writes.
-pub fn modified() -> Option<std::time::SystemTime> {
-    std::fs::metadata(path()).and_then(|m| m.modified()).ok()
-}
-
-/// Write atomically (a temp file, then rename), so two frontends saving at once never leave
-/// a half-written file. Prefer [`update`], which writes only a change.
-pub fn save(v: &Views) -> Result<()> {
-    save_to(&path(), v)
-}
-
-pub fn save_to(p: &std::path::Path, v: &Views) -> Result<()> {
-    if let Some(dir) = p.parent() {
-        std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
-    }
-    let tmp = p.with_extension(format!("json.{}.tmp", std::process::id()));
-    std::fs::write(&tmp, serde_json::to_vec_pretty(v)?)
-        .with_context(|| format!("write {}", tmp.display()))?;
-    std::fs::rename(&tmp, p).with_context(|| format!("rename to {}", p.display()))?;
-    Ok(())
 }
 
 #[cfg(test)]
@@ -355,26 +398,19 @@ mod tests {
     }
 
     #[test]
-    fn save_load_and_defaults() {
+    fn load_and_defaults() {
         let d = tempfile::tempdir().unwrap();
-        let path = || d.path().join("views.json");
-        let load = || load_from(&path());
-        let save = |v: &Views| save_to(&path(), v);
+        let path = d.path().join("views.json");
+        let load = || load_from(&path);
         assert_eq!(load(), (Views::default(), None));
-        let mut v = Views::default();
-        v.worktrees.group = Group::Status;
-        v.worktrees.sort = Sort::Created;
-        v.projects.pinned.push("fleet".into());
-        save(&v).unwrap();
-        assert_eq!(load().0, v);
-        std::fs::write(path(), "{").unwrap();
+        std::fs::write(&path, "{").unwrap();
         let (got, why) = load();
         assert_eq!(got, Views::default());
         assert!(why.unwrap().contains("not valid"));
         // Unknown and missing fields are tolerated (another frontend's newer file), and so is
         // an unknown value: only that field falls back.
         std::fs::write(
-            path(),
+            &path,
             r#"{"agents":{"sort":"name","group":"team","x":1},"y":2,"projects":{"pinned":["p"]}}"#,
         )
         .unwrap();
@@ -385,22 +421,33 @@ mod tests {
     }
 
     #[test]
-    fn update_changes_only_what_it_changes() {
+    fn a_client_keeps_its_own_state_seeded_once_from_views_json() {
         let d = tempfile::tempdir().unwrap();
-        let p = d.path().join("views.json");
-        // The app pins a project...
-        update_at(&p, |v| {
-            v.projects.toggle_pin("monid");
-        })
-        .unwrap();
-        // ...then the TUI, which loaded before the pin, changes its sort.
-        let after = update_at(&p, |v| v.agents.sort = Sort::Created).unwrap();
-        assert_eq!(after.projects.pinned, vec!["monid".to_string()]);
-        assert_eq!(load_from(&p).0, after);
-        // A broken file is reported and left exactly as it was.
-        std::fs::write(&p, "{").unwrap();
-        let e = update_at(&p, |v| v.agents.sort = Sort::Name).unwrap_err();
-        assert!(format!("{e:#}").contains("not valid JSON"));
-        assert_eq!(std::fs::read_to_string(&p).unwrap(), "{");
+        let shared = d.path().join("views.json");
+        let mine = d.path().join("tui.json");
+        std::fs::write(&shared, r#"{"agents":{"group":"machine"}}"#).unwrap();
+        let before = std::fs::read(&shared).unwrap();
+        // No store yet: seeded from views.json.
+        let (mut s, why) = load_client(&mine, &shared);
+        assert!(why.is_none());
+        assert_eq!(s.views.agents.group, Group::Machine);
+        // Its own changes go to its own file only.
+        s.views.agents.status = Some(StatusFilter::Working);
+        s.project = Some("fleet".into());
+        save_client(&mine, &s).unwrap();
+        assert_eq!(
+            std::fs::read(&shared).unwrap(),
+            before,
+            "views.json untouched"
+        );
+        assert_eq!(load_client(&mine, &shared).0, s);
+        // Another client seeded from the same file does not see the filter.
+        let other = d.path().join("other.json");
+        assert_eq!(load_client(&other, &shared).0.views.agents.status, None);
+        // A broken store gives defaults and says why.
+        std::fs::write(&mine, "{").unwrap();
+        let (s, why) = load_client(&mine, &shared);
+        assert_eq!(s, ClientState::default());
+        assert!(why.unwrap().contains("not valid"));
     }
 }

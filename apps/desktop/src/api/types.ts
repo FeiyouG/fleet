@@ -250,6 +250,15 @@ export interface Lists {
   tasks: TaskItem[];
   workspaces: WorkspaceItem[];
   terminals: TerminalItem[];
+  projects: ProjectItem[];
+}
+
+/** `GET /v1/projects`: a project's pin and place in the user's order (fleet state). */
+export interface ProjectItem {
+  key: string;
+  name: string;
+  pinned: boolean;
+  position: number;
 }
 
 export type ListName = keyof Lists;
@@ -264,6 +273,7 @@ export const LIST_NAMES: ListName[] = [
   "tasks",
   "workspaces",
   "terminals",
+  "projects",
 ];
 
 // GET /v1/reviews/{key}
@@ -304,7 +314,8 @@ export interface ReviewDetail {
   truncated: boolean;
 }
 
-// views.json (crates/fleet-core/src/views.rs)
+// The window's own view settings (crates/fleet-core/src/views.rs; spec: views,
+// "Client-owned view settings"). Project order and pins come from the `projects` list.
 export type Group = "project" | "status" | "machine" | "none";
 export type Sort = "status" | "updated" | "created" | "name";
 export type StatusFilter = "needs_you" | "working" | "idle" | "ready" | "failed" | "merged";

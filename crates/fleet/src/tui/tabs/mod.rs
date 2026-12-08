@@ -258,13 +258,13 @@ pub fn sections(
     };
     let names: Vec<String> = app.cfg.projects.iter().map(|p| p.name.clone()).collect();
     let projects: Vec<(String, bool)> = app
-        .views
+        .fleet
         .projects
         .arrange(&names)
         .into_iter()
         .filter(|n| app.cfg.project(n).is_some_and(include))
         .map(|n| {
-            let pinned = app.views.projects.pinned.contains(&n);
+            let pinned = app.fleet.projects.pinned.contains(&n);
             (n, pinned)
         })
         .collect();

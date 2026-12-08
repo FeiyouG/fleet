@@ -108,6 +108,7 @@ export function fixture(): Lists {
     tasks: [task, parked],
     workspaces: [ws("opencode", true, ["term-1"]), ws("claude", true, ["term-1", "term-2"]), ws("me", false, ["term-1"])],
     terminals: [term("opencode", "term-1"), term("claude", "term-1"), term("claude", "term-2"), term("me", "term-1")],
+    projects: [],
   };
 }
 

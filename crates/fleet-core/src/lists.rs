@@ -23,7 +23,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 /// Every list the server serves, in a fixed order (also the order of `changed` events).
-pub const RESOURCES: [&str; 9] = [
+pub const RESOURCES: [&str; 10] = [
     "meta",
     "agents",
     "panes",
@@ -33,6 +33,7 @@ pub const RESOURCES: [&str; 9] = [
     "tasks",
     "workspaces",
     "terminals",
+    "projects",
 ];
 
 /// `GET /v1/meta`: when the snapshot was taken and what went wrong collecting it.
@@ -139,6 +140,16 @@ pub struct TerminalItem {
     pub terminal: TerminalView,
 }
 
+/// `GET /v1/projects`: a project's pin and place in the user's order (spec: views, "Project
+/// order is fleet state"). Every project with a pin or a place is listed, configured or not.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProjectItem {
+    pub key: String,
+    pub name: String,
+    pub pinned: bool,
+    pub position: usize,
+}
+
 /// One list as served: `{"items": [...]}` (an object, so fields can be added later).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Items<T> {
@@ -157,6 +168,7 @@ pub struct Lists {
     pub tasks: Vec<TaskItem>,
     pub workspaces: Vec<WorkspaceItem>,
     pub terminals: Vec<TerminalItem>,
+    pub projects: Vec<ProjectItem>,
 }
 
 fn machine_part(m: &Option<String>) -> &str {
@@ -211,6 +223,7 @@ impl Lists {
             "tasks" => out(&self.tasks),
             "workspaces" => out(&self.workspaces),
             "terminals" => out(&self.terminals),
+            "projects" => out(&self.projects),
             _ => return None,
         };
         v.ok()
@@ -228,6 +241,7 @@ impl Lists {
             "tasks" => self.tasks = serde_json::from_slice::<Items<_>>(body)?.items,
             "workspaces" => self.workspaces = serde_json::from_slice::<Items<_>>(body)?.items,
             "terminals" => self.terminals = serde_json::from_slice::<Items<_>>(body)?.items,
+            "projects" => self.projects = serde_json::from_slice::<Items<_>>(body)?.items,
             _ => {}
         }
         Ok(())
@@ -396,6 +410,18 @@ pub fn split(f: &Fleet) -> Lists {
                 })
             })
             .collect(),
+        projects: f
+            .projects
+            .order
+            .iter()
+            .enumerate()
+            .map(|(i, n)| ProjectItem {
+                key: format!("project:{n}"),
+                name: n.clone(),
+                pinned: f.projects.pinned.contains(n),
+                position: i,
+            })
+            .collect(),
     }
 }
 
@@ -522,6 +548,18 @@ pub fn assemble(l: &Lists) -> Fleet {
             .collect(),
         task_views: task_views(l, &agents),
         tasks: vec![],
+        projects: {
+            let mut ps: Vec<&ProjectItem> = l.projects.iter().collect();
+            ps.sort_by_key(|p| p.position);
+            crate::views::Projects {
+                order: ps.iter().map(|p| p.name.clone()).collect(),
+                pinned: ps
+                    .iter()
+                    .filter(|p| p.pinned)
+                    .map(|p| p.name.clone())
+                    .collect(),
+            }
+        },
         warnings: l.meta.warnings.clone(),
         remote_ws: Default::default(),
     }

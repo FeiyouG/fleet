@@ -535,36 +535,25 @@ pub async fn machine_action(name: String, verb: String) -> Res<String> {
     Ok(format!("{verb}: {name}"))
 }
 
-// ───────────────────────── views.json ─────────────────────────
+// ───────────────────────── views ─────────────────────────
 
-/// The saved views. An unreadable file is an error (shown in the window), not defaults that
-/// a later save would write over the user's settings.
+/// The 0.4 shared `views.json`, read once to seed the window's own settings (spec: views,
+/// "Client-owned view settings"). Never written.
 #[tauri::command]
-pub fn views_load() -> Res<fleet_core::views::Views> {
+pub fn views_seed() -> Res<fleet_core::views::Views> {
     match fleet_core::views::load() {
         (v, None) => Ok(v),
         (_, Some(e)) => Err(e),
     }
 }
 
-/// Replace one view's settings, leaving the rest of the file (the TUI's changes) alone.
+/// Replace the project order and pins: fleet state, in the registry (spec: views, "Project
+/// order is fleet state").
 #[tauri::command]
-pub fn views_set_prefs(
-    view: String,
-    prefs: fleet_core::views::ViewPrefs,
-) -> Res<fleet_core::views::Views> {
-    fleet_core::views::update(|v| {
-        if let Some(p) = v.view_mut(&view) {
-            *p = prefs;
-        }
-    })
-    .map_err(err)
-}
-
-/// Replace the project order and pins, leaving the views' settings alone.
-#[tauri::command]
-pub fn views_set_projects(projects: fleet_core::views::Projects) -> Res<fleet_core::views::Views> {
-    fleet_core::views::update(|v| v.projects = projects).map_err(err)
+pub fn projects_set(projects: fleet_core::views::Projects) -> Res<()> {
+    fleet_core::registry::Registry::open()
+        .and_then(|mut r| r.set_project_order(&projects))
+        .map_err(err)
 }
 
 // ───────────────────────── tasks by address (spec: task-ui) ─────────────────────────

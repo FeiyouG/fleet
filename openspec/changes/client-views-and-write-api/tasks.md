@@ -15,10 +15,10 @@
 
 ## 3. Client-owned views
 
-- [ ] 3.1 Registry `projects` table, import from `views.json`, `projects` list and ETag
-- [ ] 3.2 TUI: per-process view state saved in `<state dir>/tui.json`, seeded from `views.json`; no writes to `views.json`
-- [ ] 3.3 Desktop: view prefs in localStorage, seeded once; pins and order through the projects resource
-- [ ] 3.4 README "Organising views" updated
+- [x] 3.1 Registry `projects` table, import from `views.json`, `projects` list and ETag
+- [x] 3.2 TUI: per-process view state saved in `<state dir>/tui.json`, seeded from `views.json`; no writes to `views.json`
+- [x] 3.3 Desktop: view prefs in localStorage, seeded once; pins and order through the projects resource
+- [x] 3.4 README "Organising views" updated
 
 ## 4. TUI filtering
 

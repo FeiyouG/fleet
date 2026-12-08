@@ -250,6 +250,7 @@ pub fn join(inp: Inputs<'_>) -> Fleet {
         machines: vec![],
         tasks: vec![],
         task_views: vec![],
+        projects: Default::default(),
         warnings: vec![],
         remote_ws: Default::default(),
     }

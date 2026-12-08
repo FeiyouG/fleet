@@ -2,7 +2,7 @@
 // app shell (src-tauri/src/actions.rs); then the server is asked to tick so the window updates.
 import { invoke } from "@tauri-apps/api/core";
 import { shell } from "./shell";
-import type { AddrClosePreview, ClosePreview, ConfigInfo, FileChange, ViewName, ViewPrefs, Views } from "./types";
+import type { AddrClosePreview, ClosePreview, ConfigInfo, FileChange, Views } from "./types";
 
 async function then<T>(p: Promise<T>, machines = false): Promise<T> {
   const v = await p;
@@ -112,11 +112,9 @@ export const actions = {
   taskClosePlan: (address: string, force = false) =>
     invoke<AddrClosePreview>("task_close_plan", { address, force }),
   taskCloseApply: (token: number) => then(invoke<string>("task_close_apply", { token })),
-  viewsLoad: () => invoke<Views>("views_load"),
-  viewsSetPrefs: (view: ViewName, prefs: ViewPrefs) =>
-    invoke<Views>("views_set_prefs", { view, prefs }),
-  viewsSetProjects: (projects: Views["projects"]) =>
-    invoke<Views>("views_set_projects", { projects }),
+  /** The 0.4 shared views.json, to seed the window's own settings once. */
+  viewsSeed: () => invoke<Views>("views_seed"),
+  projectsSet: (projects: Views["projects"]) => then(invoke<void>("projects_set", { projects })),
   ptyOpen: (id: string, spec: TermSpec, cols: number, rows: number) =>
     invoke<void>("pty_open", { id, spec, cols, rows }),
   ptyWrite: (id: string, data: string) => invoke<void>("pty_write", { id, data }),

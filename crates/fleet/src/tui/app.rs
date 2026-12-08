@@ -34,11 +34,10 @@ pub struct App {
     pub popup: Option<Popup>,
     pub status_line: Option<(String, bool)>,
     pub show_detail: bool,
-    /// Group, sort, status filter and folds per view, plus project order and pins. Shared
-    /// with the desktop app through `<data dir>/views.json`.
+    /// Group, sort, status filter and folds per view: this TUI's own (spec: views,
+    /// "Client-owned view settings"), saved in `<state dir>/tui.json`. Project order and pins
+    /// are fleet state and come with the snapshot (`fleet.projects`).
     pub views: fleet_core::views::Views,
-    /// `views.json`'s mtime when last read: another frontend's write shows here within a tick.
-    views_seen: Option<std::time::SystemTime>,
     pub loading: bool,
     pub quit: bool,
     /// mtime of this process's binary at startup; the header warns when a newer one lands.
@@ -130,7 +129,8 @@ pub async fn run(cfg: Config, project: Option<String>, server_opt: ServerOpt) ->
         });
     }
 
-    let (views_loaded, views_error) = fleet_core::views::load();
+    let (client, views_error) =
+        fleet_core::views::load_client(&fleet_core::views::tui_path(), &fleet_core::views::path());
     let startup_popup = if cfg.warnings.is_empty() && keymap.overrides_errors.is_empty() {
         None
     } else {
@@ -147,7 +147,8 @@ pub async fn run(cfg: Config, project: Option<String>, server_opt: ServerOpt) ->
         tab: Tab::Tasks,
         tabs: {
             let mut t = tabs::TabStates {
-                project,
+                // `--project` wins over the remembered scope.
+                project: project.or(client.project.clone()),
                 ..Default::default()
             };
             t.unfold_providers();
@@ -158,8 +159,7 @@ pub async fn run(cfg: Config, project: Option<String>, server_opt: ServerOpt) ->
         popup: None,
         status_line: None,
         show_detail: true,
-        views: views_loaded,
-        views_seen: fleet_core::views::modified(),
+        views: client.views,
         loading: true,
         quit: false,
         started_exe: util::exe_mtime(),
@@ -196,7 +196,7 @@ pub async fn run(cfg: Config, project: Option<String>, server_opt: ServerOpt) ->
             }
             msg = rx.recv() => {
                 match msg {
-                    Some(Msg::Snapshot(f)) => { app.notifier.observe(&f); app.unfold_new_machines(&f); app.fleet = f; app.reload_views(); app.loading = false; }
+                    Some(Msg::Snapshot(f)) => { app.notifier.observe(&f); app.unfold_new_machines(&f); app.fleet = f; app.loading = false; }
                     Some(Msg::Status(s, err)) => app.set_status(s, err),
                     Some(Msg::ClosePlan(p)) => { app.status_line = None; app.popup = Some(Popup::close(p)); }
                     Some(Msg::GcPlan(p)) => { app.status_line = None; app.popup = Some(Popup::gc(p)); }
@@ -418,42 +418,46 @@ impl App {
             .unwrap_or(&self.views.agents)
     }
 
-    /// Change the current tab's settings and save them (shared with the desktop app).
-    /// Change the current tab's settings. Only this change is written (`views::update`
-    /// re-reads the file first), so the desktop app's changes to the same file survive.
+    /// Change the current tab's settings. They are this TUI's own: saved in its state file,
+    /// never sent anywhere, so other clients are unaffected.
     pub fn update_prefs(&mut self, f: impl FnOnce(&mut ViewPrefs)) {
         let name = tabs::view_name(self.tab);
-        self.update_views(|v| {
-            if let Some(p) = v.view_mut(name) {
+        self.keep_selection(|app| {
+            if let Some(p) = app.views.view_mut(name) {
                 f(p);
             }
         });
+        self.save_client_state();
     }
 
-    /// Change the saved views (see [`App::update_prefs`]) and keep the cursor on its row.
-    pub fn update_views(&mut self, f: impl FnOnce(&mut fleet_core::views::Views)) {
-        self.keep_selection(|app| match fleet_core::views::update(f) {
-            Ok(v) => {
-                app.views = v;
-                app.views_seen = fleet_core::views::modified();
+    /// Save what this TUI remembers (views and project scope). Best effort: a failure is
+    /// shown, the screen keeps the change.
+    pub fn save_client_state(&mut self) {
+        let s = fleet_core::views::ClientState {
+            views: fleet_core::views::Views {
+                projects: Default::default(),
+                ..self.views.clone()
+            },
+            project: self.tabs.project.clone(),
+            machine: None,
+        };
+        if let Err(e) = fleet_core::views::save_client(&fleet_core::views::tui_path(), &s) {
+            self.set_status(format!("views: {e:#}"), true);
+        }
+    }
+
+    /// Change the project order or pins: fleet state, written to the registry and seen by
+    /// every client after the next tick. The cursor stays on its row.
+    pub fn update_projects(&mut self, f: impl FnOnce(&mut fleet_core::views::Projects)) {
+        self.keep_selection(|app| {
+            let mut p = app.fleet.projects.clone();
+            f(&mut p);
+            match fleet_core::registry::Registry::open().and_then(|mut r| r.set_project_order(&p)) {
+                Ok(()) => app.fleet.projects = p,
+                Err(e) => app.set_status(format!("project order: {e:#}"), true),
             }
-            Err(e) => app.set_status(format!("views: {e:#}"), true),
         });
-    }
-
-    /// Pick up another frontend's changes to `views.json` (one `stat` per snapshot).
-    fn reload_views(&mut self) {
-        let m = fleet_core::views::modified();
-        if m == self.views_seen {
-            return;
-        }
-        self.views_seen = m;
-        let (v, err) = fleet_core::views::load();
-        match err {
-            // Keep what we had; the file is reported, never overwritten.
-            Some(e) => self.set_status(e, true),
-            None => self.views = v,
-        }
+        self.request_refresh();
     }
 
     /// Run `f`, which may reorder, filter or fold the rows, then put the cursor back on the
@@ -662,7 +666,7 @@ impl App {
             ViewPin => match self.selected_project_name() {
                 Some(p) => {
                     let mut on = false;
-                    self.update_views(|v| on = v.projects.toggle_pin(&p));
+                    self.update_projects(|v| on = v.toggle_pin(&p));
                     let what = if on { "pinned" } else { "unpinned" };
                     self.set_status(format!("{what} {p}"), false);
                 }
@@ -673,7 +677,7 @@ impl App {
                     let names: Vec<String> =
                         self.cfg.projects.iter().map(|p| p.name.clone()).collect();
                     let d = if matches!(a, ViewProjectUp) { -1 } else { 1 };
-                    self.update_views(|v| v.projects.shift(&names, &p, d));
+                    self.update_projects(|v| v.shift(&names, &p, d));
                 }
                 None => self.set_status("no project on this row".into(), true),
             },
@@ -1515,6 +1519,7 @@ impl App {
             self.tabs.state_mut(t).selected = 0;
         }
         self.rebuild_keymap();
+        self.save_client_state();
         self.set_status(
             format!("project: {}", self.tabs.project.as_deref().unwrap_or("all")),
             false,

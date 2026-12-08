@@ -633,6 +633,10 @@ pub struct Fleet {
     /// Every task (fleet's and untracked ones) with its workspaces, agents and terminals.
     #[serde(default)]
     pub task_views: Vec<TaskView>,
+    /// Project pins and the user's project order (registry; spec: views, "Project order is
+    /// fleet state").
+    #[serde(default)]
+    pub projects: crate::views::Projects,
     /// Non-fatal collector problems, shown in the status line.
     pub warnings: Vec<String>,
     /// What sandboxes published per workspace (screen line, terminals, a requested rename),
