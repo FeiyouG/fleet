@@ -2,7 +2,8 @@
 //!
 //! ```text
 //! GET  /v1/health   -> Health
-//! GET  /v1/meta, /v1/agents, /v1/panes, /v1/worktrees, /v1/reviews, /v1/machines, /v1/tasks
+//! GET  /v1/meta, /v1/agents, /v1/panes, /v1/worktrees, /v1/reviews, /v1/machines, /v1/tasks,
+//!      /v1/workspaces, /v1/terminals, /v1/projects
 //!                   -> one list of the last snapshot (see `crate::lists`), with an ETag;
 //!                      304 when `If-None-Match` matches
 //! GET  /v1/reviews/{key} -> ReviewDetail of one MR/PR (`gitlab:group/project!514`), fetched
@@ -12,7 +13,11 @@
 //! POST /v1/persist  -> 204: turn exit-unattached off (what detach does)
 //! POST /v1/refresh  -> 202: body {"reviews": bool, "machines": bool} (both optional): drop
 //!                      those caches and tick now; the result arrives as the next event
+//! GET  /v1/openapi.json -> the OpenAPI document of every route (no token)
 //! ```
+//!
+//! Lists take `project`, `status`, `machine`, `task` and `q` (`crate::filter`). Writes are in
+//! [`super::ops`]. Errors are `application/problem+json`.
 
 use super::{Event, State};
 use axum::extract::rejection::QueryRejection;
@@ -38,7 +43,8 @@ pub fn router(state: Arc<State>) -> Router {
         .route("/v1/events", get(events))
         .route("/v1/persist", post(persist))
         .route("/v1/refresh", post(refresh))
-        .route("/v1/reviews/{*key}", get(review_detail));
+        .route("/v1/reviews/{*key}", get(review_detail))
+        .route("/v1/openapi.json", get(openapi));
     for name in crate::lists::RESOURCES {
         r = r.route(
             &format!("/v1/{name}"),
@@ -58,12 +64,24 @@ pub fn router(state: Arc<State>) -> Router {
         .with_state(state)
 }
 
+/// `GET /v1/openapi.json`: the API's contract (no data, so no token).
+async fn openapi() -> Response {
+    (
+        [(header::CONTENT_TYPE, "application/json")],
+        super::openapi::pretty(),
+    )
+        .into_response()
+}
+
 async fn auth(
     AxState(st): AxState<Arc<State>>,
     headers: HeaderMap,
     req: axum::extract::Request,
     next: Next,
 ) -> Response {
+    if req.uri().path() == "/v1/openapi.json" {
+        return next.run(req).await;
+    }
     let ok = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -245,7 +263,7 @@ async fn persist(AxState(st): AxState<Arc<State>>) -> StatusCode {
 }
 
 /// `POST /v1/refresh`: which caches to drop before the tick it triggers.
-#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct Refresh {
     /// Ask the forge again (the TUI's `R`).

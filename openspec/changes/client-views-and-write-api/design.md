@@ -76,30 +76,33 @@ Writes run on the server, on a fresh in-process snapshot, through the same fleet
 functions as the CLI and TUI, then trigger a tick. Long operations still answer when done
 (the longest, start, is seconds); none holds a lock across awaits.
 
-| Route | Body → response | Today |
+| Route | Body → response | Before |
 |---|---|---|
 | `GET /v1/config` | → `ConfigInfo` | `config_info` |
-| `GET /v1/choices?repo&agent` | → choices | `choices` |
-| `POST /v1/tasks` | `NewTask` → `Created` (201) | `new_task`, `start` |
-| `POST /v1/reviews/{key}/start` | → `{message}` | `review_start` |
+| `GET /v1/choices?project&agent` | → choices | `choices` |
+| `POST /v1/tasks` | `NewTask` → `Created` (201) | `new_task` |
 | `PATCH /v1/tasks/{name}` | `{name?, title?, context?}` → `TaskRef` | `rename_task`, `task_edit` |
-| `POST /v1/tasks/{name}/agents` | `AgentAdd` → `{address}` (201) | `agent_add` |
-| `POST /v1/tasks/{name}/terminals` | `{workspace?}` → `{address}` (201) | `term_add` |
-| `POST /v1/addresses/{addr}/messages` | `{text, mode?, model?}` → 204 | `task_send`, `send_message` |
-| `POST /v1/addresses/{addr}/stop` | → 204 | `task_stop`, `stop` |
+| `POST /v1/tasks/{name}/agents` | `AgentAdd` → `AddressRef` (201) | `agent_add` |
+| `POST /v1/review-agents` | `{review, project?}` → `Message` | `review_start` |
+| `POST /v1/addresses/{addr}/terminals` | `TermAdd` → `AddressRef` (201) | `term_add` |
+| `POST /v1/addresses/{addr}/messages` | `{text, mode?, model?}` → 204 | `task_send` |
+| `POST /v1/addresses/{addr}/stop` | → 204 | `task_stop` |
 | `POST /v1/addresses/{addr}/restart` | `{mode?}` → 204 | `task_restart` |
 | `PUT /v1/addresses/{addr}/model` | `{model}` → 204 | `task_model` |
 | `GET /v1/addresses/{addr}/models` | → `[string]` | `task_models` |
-| `POST /v1/addresses/{addr}/push` | → `{message}` | `task_push`, `push` |
-| `POST /v1/addresses/{addr}/pull` | `{from?}` → 204 | `task_pull`, `pull` |
+| `POST /v1/addresses/{addr}/push` | → `Message` | `task_push` |
+| `POST /v1/addresses/{addr}/pull` | `{from?}` → 204 | `task_pull` |
 | `GET /v1/addresses/{addr}/changes` | → `[FileDiff]` | `task_changes` |
-| `POST /v1/addresses/{addr}/close-plans` | `{…opts}` → `ClosePlan` (with `id`) | `task_close_plan`, `close_plan` |
-| `POST /v1/gc-plans` | → `GcPlan` | `gc_plan` |
-| `POST /v1/plans/{id}/apply` | → `{message}` | `*_apply` |
-| `POST /v1/machines/{name}/{verb}` | → `{message}` | `machine_action` |
-| `PATCH /v1/projects/{name}` | `{pinned?, position?}` → `Project` | `views_set_projects` |
+| `POST /v1/addresses/{addr}/close-plans` | `{force?}` → `AddrClosePlan` | `task_close_plan` |
+| `POST /v1/close-plans` | `{target, force?}` → `ClosePlanView` | `close_plan` |
+| `POST /v1/gc-plans` | → `GcPlanView` | `gc_plan` |
+| `POST /v1/plans/{id}/apply` | → `Message` | `*_apply` |
+| `POST /v1/machines/{name}/{verb}` | → `Message` | `machine_action` |
+| `PUT /v1/projects` | `{order, pinned}` → 204 | `views_set_projects` |
+| `PATCH /v1/projects/{name}` | `{pinned?, position?}` → 204 | — |
 
-`{addr}` is a fleet address (`fix-a`, `fix-a/opencode`), percent-encoded. Plans are kept in
+`{addr}` is a fleet address (`fix-a`, `fix-a/opencode/term-2`); it may contain `/`, so the
+route is a catch-all whose last segment is the action. Plans are kept in
 memory for 10 minutes; applying an expired or unknown id is `404`; a plan is applied at most
 once (`409` the second time).
 
@@ -107,21 +110,27 @@ What stays in the desktop process: the terminal PTY (`terminal.rs`), focusing a 
 opening an editor, and reading screen lines for previews (they act on the user's local
 desktop session, not on fleet state).
 
-Errors: `application/problem+json` `{type, title, status, detail}`; fleet's error chain goes
-in `detail`. `400` bad input, `404` unknown task/address/plan, `409` conflict (name taken,
-plan applied), `422` refused by a guard rail (unpushed work), `500` otherwise.
+Errors: `application/problem+json` `{type, title, status, detail}` (plus `error`, the same
+text, for 0.4 clients); fleet's error chain goes in `detail`. `400` bad input, `404` unknown
+task/address/plan, `409` conflict (name taken, plan applied), `422` refused by a guard rail or
+failed (unpushed work, a git or machine failure), `500` only for a server bug. fleet's errors
+are classified by their message (`ops::classify`); typed errors in `cmd` are a later step.
 
 Idempotency: `POST /v1/tasks`, `/agents` and `/terminals` accept `Idempotency-Key`; the
 server remembers key → response for 10 minutes and answers a repeat with the first response.
 
 ### D6. OpenAPI and generated types
 
-`utoipa` derives schemas from the Rust request and response types and paths from the
-handlers; the document is served at `GET /v1/openapi.json` (no token, it holds no data) and
-committed at `openapi/fleet.json`. The desktop app generates `src/api/generated.ts` from it
-with `openapi-typescript`; `types.ts` re-exports from it. A Rust test fails when the committed
-document differs from the generated one, and a desktop test fails when `generated.ts` differs
-from the committed document.
+`schemars` derives JSON Schemas (2020-12, as OpenAPI 3.1 uses) from the Rust request and
+response types; `server::openapi` holds the route table next to the routers and builds the
+document, served at `GET /v1/openapi.json` (no token, it holds no data) and committed at
+`openapi/fleet.json`. `server::openapi_ts` turns its schemas into the desktop app's
+`src/api/generated.ts` (fleet-core does it, so no Node tool is needed: `openapi-typescript`
+does not run with the TypeScript 7 the app builds with); `types.ts` re-exports from it. Rust
+tests fail when either committed file differs from what the code generates;
+`FLEET_BLESS=1 cargo test -p fleet-core openapi` rewrites both. Request fields that may be
+left out are optional in the schema (`skip_serializing_if`), so clients send only what they
+set.
 
 ### D7. Agent ports
 

@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { actions } from "@/api/actions";
-import type { AddrClosePreview, ClosePreview } from "@/api/types";
+import type { AddrClosePlan, ClosePlanView, GcPlanView } from "@/api/types";
 import { useApp } from "@/state";
 import { Button, Kbd } from "./ui/button";
 import { Dialog, DialogFoot, Field, inputClass } from "./ui/dialog";
@@ -223,8 +223,7 @@ function AddAgentDialog({ task, onClose }: { task: string; onClose: () => void }
   const submit = async () => {
     onClose();
     const addr = await app.run(`add agent to ${task}`, () =>
-      actions.agentAdd({
-        task,
+      actions.agentAdd(task, {
         agent: agent || undefined,
         model: model || undefined,
         machine: machine || undefined,
@@ -282,7 +281,7 @@ function AddAgentDialog({ task, onClose }: { task: string; onClose: () => void }
 function CloseAddrDialog({ address, onClose }: { address: string; onClose: () => void }) {
   const app = useApp();
   const [force, setForce] = useState(false);
-  const [plan, setPlan] = useState<AddrClosePreview | null>(null);
+  const [plan, setPlan] = useState<AddrClosePlan | null>(null);
   const [err, setErr] = useState<string | null>(null);
   useEffect(() => {
     setPlan(null);
@@ -322,7 +321,7 @@ function CloseAddrDialog({ address, onClose }: { address: string; onClose: () =>
           disabled={!plan || plan.blocked}
           onClick={() => {
             onClose();
-            void app.run(`close ${address}`, () => actions.taskCloseApply(plan!.token));
+            void app.run(`close ${address}`, () => actions.applyPlan(plan!.id));
           }}
         >
           Close
@@ -372,7 +371,7 @@ function ModelDialog({ address, current, onClose }: { address: string; current: 
 function CloseDialog({ target, name, onClose }: { target: string; name: string; onClose: () => void }) {
   const app = useApp();
   const [force, setForce] = useState(false);
-  const [plan, setPlan] = useState<ClosePreview | null>(null);
+  const [plan, setPlan] = useState<ClosePlanView | null>(null);
   const [err, setErr] = useState<string | null>(null);
   useEffect(() => {
     setPlan(null);
@@ -422,7 +421,7 @@ function CloseDialog({ target, name, onClose }: { target: string; name: string; 
           disabled={!plan || plan.blocked}
           onClick={() => {
             onClose();
-            void app.run(`close ${name}`, () => actions.closeApply(plan!.token));
+            void app.run(`close ${name}`, () => actions.applyPlan(plan!.id));
           }}
         >
           Close task
@@ -434,7 +433,7 @@ function CloseDialog({ target, name, onClose }: { target: string; name: string; 
 
 function GcDialog({ onClose }: { onClose: () => void }) {
   const app = useApp();
-  const [p, setP] = useState<{ token: number; items: string[]; blocked: [string, string][] } | null>(
+  const [p, setP] = useState<GcPlanView | null>(
     null,
   );
   const [err, setErr] = useState<string | null>(null);
@@ -468,8 +467,7 @@ function GcDialog({ onClose }: { onClose: () => void }) {
           onClick={() => {
             onClose();
             void app.run("gc", async () => {
-              const failed = await actions.gcApply(p!.token);
-              if (failed.length) throw new Error(failed.join("\n"));
+              await actions.applyPlan(p!.id);
               return `cleaned ${p!.items.length}`;
             });
           }}

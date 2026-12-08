@@ -25,7 +25,9 @@ fn lenient<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(d: D) -> Re
 }
 
 /// Sections of a view.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Group {
     #[default]
@@ -52,7 +54,9 @@ impl Group {
 }
 
 /// Row order inside a section.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Sort {
     /// Needs-you first, then the most recently active.
@@ -83,7 +87,7 @@ impl Sort {
 
 /// The status a view can be filtered to. Rows map onto these from their own state (an
 /// agent's activity, a worktree's overall status, a review's status).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum StatusFilter {
     NeedsYou,
@@ -169,7 +173,7 @@ impl StatusFilter {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct ViewPrefs {
     #[serde(deserialize_with = "lenient")]
@@ -183,7 +187,7 @@ pub struct ViewPrefs {
     pub collapsed: Vec<String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct Projects {
     /// Project names in the order you put them; projects not listed follow in config order.
@@ -235,7 +239,7 @@ impl Projects {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct Views {
     /// The Tasks view (0.4). Starts as a copy of `worktrees`, the view it replaces.
@@ -305,7 +309,7 @@ pub fn tui_path() -> PathBuf {
 
 /// What one client remembers of how it shows fleet: its view settings and scopes. Never sent
 /// to the server, never read by another client.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct ClientState {
     /// Per-view settings. `views.projects` is not used (the registry has the project order).

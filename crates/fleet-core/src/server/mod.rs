@@ -16,6 +16,8 @@
 pub mod api;
 pub mod client;
 pub mod discovery;
+pub mod openapi;
+pub mod openapi_ts;
 pub mod ops;
 
 use crate::config::Config;
@@ -53,7 +55,7 @@ pub fn build_id() -> &'static str {
 }
 
 /// Who started the server: a person (`fleet server start`) or a TUI that found none.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum StartedBy {
     Hand,
@@ -82,7 +84,7 @@ pub struct Opts {
 }
 
 /// `GET /v1/health`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Health {
     pub version: String,
     /// [`build_id`] of the server binary. Empty from a server older than this field.

@@ -1,49 +1,44 @@
-// Every change the app makes. Each call runs the same fleet-core function the TUI runs, in the
-// app shell (src-tauri/src/actions.rs); then the server is asked to tick so the window updates.
+// Every change the app makes is a request to the fleet server's write routes (crates/fleet-core
+// src/server/ops.rs; types generated from openapi/fleet.json), the same contract any other
+// client (a browser, a phone) uses. The server ticks after each, so the window updates from
+// the next `changed` event. Only what acts on this computer's own desktop stays in the app
+// shell: terminals, opening an editor, screen previews, plan links of cloud machines.
 import { invoke } from "@tauri-apps/api/core";
 import { shell } from "./shell";
-import type { AddrClosePreview, ClosePreview, ConfigInfo, FileChange, Views } from "./types";
+import type * as G from "./generated";
+import type { Views } from "./types";
 
-async function then<T>(p: Promise<T>, machines = false): Promise<T> {
-  const v = await p;
-  shell.refresh(false, machines).catch(() => {});
-  return v;
+/** A failed request: the server's problem document (RFC 9457). */
+export class ApiError extends Error {
+  constructor(
+    public status: number,
+    public title: string,
+    public detail: string,
+  ) {
+    super(detail || title);
+  }
 }
 
-export interface StartReq {
-  repo: string;
-  prompt: string;
-  name?: string;
-  task?: string;
-  agent?: string;
-  mode?: string;
-  model?: string;
-  machine?: string;
+/** One API call: JSON in, JSON (or nothing) out, a problem document as an `ApiError`. */
+export async function api<T>(method: string, path: string, body?: unknown, idempotencyKey?: string): Promise<T> {
+  const r = await shell.request(method, path, body, idempotencyKey);
+  if (r.status >= 400) {
+    let p: { title?: string; detail?: string; error?: string } = {};
+    try {
+      p = JSON.parse(r.body);
+    } catch {
+      // not JSON: the body is the message
+    }
+    throw new ApiError(r.status, p.title ?? `HTTP ${r.status}`, p.detail ?? p.error ?? r.body);
+  }
+  return (r.body ? JSON.parse(r.body) : undefined) as T;
 }
 
-export interface NewTaskReq {
-  project: string;
-  prompt: string;
-  preset?: string;
-  name?: string;
-  agent?: string;
-  mode?: string;
-  model?: string;
-  machine?: string;
-  context?: string;
-  /** A review preset's MR/PR id or URL. */
-  review?: string;
-}
-
-export interface AgentAddReq {
-  task: string;
-  agent?: string;
-  mode?: string;
-  model?: string;
-  machine?: string;
-  name?: string;
-  prompt?: string;
-}
+/** An address in a path: each segment encoded, the `/` between them kept. */
+export const addrPath = (address: string) => address.split("/").map(encodeURIComponent).join("/");
+const enc = encodeURIComponent;
+const key = () => (globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`);
+const msg = (m: G.Message) => m.message;
 
 export type TermSpec =
   | { kind: "tmux"; target: string }
@@ -54,67 +49,55 @@ export type TermSpec =
   | { kind: "address"; address: string; viewer: string };
 
 export const actions = {
-  configInfo: () => invoke<ConfigInfo>("config_info"),
-  choices: (repo: string, agent: string) =>
-    invoke<{ agents: { name: string }[]; models: string[]; default_model: string | null }>(
-      "choices",
-      { repo, agent },
+  configInfo: () => api<G.ConfigInfo>("GET", "/v1/config"),
+  /** Modes and models `agent` offers in `project` (the Start dialog's pickers). */
+  choices: (project: string, agent: string) =>
+    api<{ agents: { name: string }[]; models: string[]; default_model: string | null }>(
+      "GET",
+      `/v1/choices?project=${enc(project)}&agent=${enc(agent)}`,
     ),
-  start: (req: StartReq) => then(invoke<{ slug: string }>("start", { req })),
-  reviewStart: (idOrUrl: string, repo?: string) =>
-    then(invoke<string>("review_start", { idOrUrl, repo: repo ?? null })),
-  send: (name: string, text: string, mode?: string, model?: string) =>
-    then(invoke<void>("send_message", { name, text, mode: mode ?? null, model: model ?? null })),
-  stop: (name: string) => then(invoke<void>("stop", { name })),
-  rename: (old: string, next: string) => then(invoke<string>("rename_task", { old, new: next })),
-  planUrl: (task: string, url: string) => invoke<string>("plan_url", { task, url }),
-  /** `target`: a worktree path, or a cloud task's slug. */
+  reviewStart: (review: string, project?: string) =>
+    api<G.Message>("POST", "/v1/review-agents", { review, project }).then(msg),
+  rename: (old: string, next: string) =>
+    api<G.TaskRef>("PATCH", `/v1/tasks/${enc(old)}`, { name: next }).then((r) => r.task),
+  /** `target`: a worktree path, or a cloud task's name. */
   closePlan: (target: string, force = false) =>
-    invoke<ClosePreview>("close_plan", { target, force }),
-  /** Applies exactly the plan shown under `token` (see `close_plan`). */
-  closeApply: (token: number) => then(invoke<string>("close_apply", { token })),
-  gcPlan: () =>
-    invoke<{ token: number; items: string[]; blocked: [string, string][] }>("gc_plan"),
-  gcApply: (token: number) => then(invoke<string[]>("gc_apply", { token })),
-  push: (path: string, branch: string) => then(invoke<void>("push", { path, branch })),
-  pull: (path: string) => then(invoke<void>("pull", { path })),
-  focus: (target: string) => invoke<void>("focus", { target }),
+    api<G.ClosePlanView>("POST", "/v1/close-plans", { target, force }),
+  /** Applies exactly the plan shown under `id`, once. */
+  applyPlan: (id: string) => api<G.Message>("POST", `/v1/plans/${enc(id)}/apply`).then(msg),
+  gcPlan: () => api<G.GcPlanView>("POST", "/v1/gc-plans"),
   machine: (name: string, verb: string) =>
-    then(invoke<string>("machine_action", { name, verb }), true),
+    api<G.Message>("POST", `/v1/machines/${enc(name)}/${enc(verb)}`).then(msg),
   // ── tasks by address (spec: task-ui); the same calls as `fleet <verb> <address>` ──
-  newTask: (req: NewTaskReq) =>
-    then(invoke<{ task: string; address: string; machine: string; rereviewed: boolean }>("new_task", { req })),
-  agentAdd: (req: AgentAddReq) => then(invoke<string>("agent_add", { req })),
-  termAdd: (address: string, o: { mine?: boolean; machine?: string; name?: string; command?: string } = {}) =>
-    then(
-      invoke<string>("term_add", {
-        address,
-        mine: !!o.mine,
-        machine: o.machine ?? null,
-        name: o.name ?? null,
-        command: o.command ?? null,
-      }),
-    ),
-  taskStop: (address: string) => then(invoke<void>("task_stop", { address })),
+  newTask: (req: G.NewTask) => api<G.Created>("POST", "/v1/tasks", req, key()),
+  agentAdd: (task: string, req: G.AgentAdd) =>
+    api<G.AddressRef>("POST", `/v1/tasks/${enc(task)}/agents`, req, key()).then((r) => r.address),
+  termAdd: (address: string, o: G.TermAdd = {}) =>
+    api<G.AddressRef>("POST", `/v1/addresses/${addrPath(address)}/terminals`, o, key()).then((r) => r.address),
+  taskStop: (address: string) => api<void>("POST", `/v1/addresses/${addrPath(address)}/stop`),
   taskRestart: (address: string, mode?: string) =>
-    then(invoke<void>("task_restart", { address, mode: mode ?? null })),
-  taskModel: (address: string, model: string) => then(invoke<void>("task_model", { address, model })),
-  taskModels: (address: string) => invoke<string[]>("task_models", { address }),
+    api<void>("POST", `/v1/addresses/${addrPath(address)}/restart`, { mode }),
+  taskModel: (address: string, model: string) =>
+    api<void>("PUT", `/v1/addresses/${addrPath(address)}/model`, { model }),
+  taskModels: (address: string) => api<string[]>("GET", `/v1/addresses/${addrPath(address)}/models`),
   taskSend: (address: string, text: string, mode?: string, model?: string) =>
-    then(invoke<void>("task_send", { address, text, mode: mode ?? null, model: model ?? null })),
+    api<void>("POST", `/v1/addresses/${addrPath(address)}/messages`, { text, mode, model }),
   taskEdit: (task: string, o: { title?: string; context?: string }) =>
-    then(invoke<void>("task_edit", { taskName: task, title: o.title ?? null, context: o.context ?? null })),
-  taskPush: (address: string) => then(invoke<string>("task_push", { address })),
-  taskPull: (address: string, from?: string) => then(invoke<void>("task_pull", { address, from: from ?? null })),
-  taskChanges: (address: string) => invoke<FileChange[]>("task_changes", { address }),
+    api<G.TaskRef>("PATCH", `/v1/tasks/${enc(task)}`, o).then(() => undefined),
+  taskPush: (address: string) => api<G.Message>("POST", `/v1/addresses/${addrPath(address)}/push`).then(msg),
+  taskPull: (address: string, from?: string) =>
+    api<void>("POST", `/v1/addresses/${addrPath(address)}/pull`, { from }),
+  taskChanges: (address: string) => api<G.FileDiff[]>("GET", `/v1/addresses/${addrPath(address)}/changes`),
+  taskClosePlan: (address: string, force = false) =>
+    api<G.AddrClosePlan>("POST", `/v1/addresses/${addrPath(address)}/close-plans`, { force }),
+  projectsSet: (projects: Views["projects"]) => api<void>("PUT", "/v1/projects", projects),
+
+  // ── this computer's desktop (the app shell) ──
+  planUrl: (task: string, url: string) => invoke<string>("plan_url", { task, url }),
   screenLines: (addresses: string[]) => invoke<Record<string, string>>("screen_lines", { addresses }),
   openEditor: (address: string) => invoke<string>("open_editor", { address }),
-  taskClosePlan: (address: string, force = false) =>
-    invoke<AddrClosePreview>("task_close_plan", { address, force }),
-  taskCloseApply: (token: number) => then(invoke<string>("task_close_apply", { token })),
   /** The 0.4 shared views.json, to seed the window's own settings once. */
   viewsSeed: () => invoke<Views>("views_seed"),
-  projectsSet: (projects: Views["projects"]) => then(invoke<void>("projects_set", { projects })),
   ptyOpen: (id: string, spec: TermSpec, cols: number, rows: number) =>
     invoke<void>("pty_open", { id, spec, cols, rows }),
   ptyWrite: (id: string, data: string) => invoke<void>("pty_write", { id, data }),

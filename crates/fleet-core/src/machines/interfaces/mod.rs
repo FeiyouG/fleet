@@ -31,7 +31,7 @@ pub fn is_unsupported(e: &anyhow::Error) -> bool {
 }
 
 /// Who paused a machine.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PausedBy {
     /// The provider's idle rule.
@@ -43,7 +43,7 @@ pub enum PausedBy {
 }
 
 /// A machine's state (spec: machines, "Machine states").
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case", tag = "state")]
 pub enum MachineState {
     /// Up and billing compute.
@@ -80,7 +80,7 @@ impl MachineState {
 }
 
 /// vCPUs and memory.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Size {
     pub vcpus: u32,
     pub mem_mib: u32,
@@ -94,7 +94,7 @@ impl Size {
 }
 
 /// One machine as fleet sees it.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct MachineRow {
     /// `local` | `instabox`.
     pub provider: String,
@@ -129,7 +129,7 @@ impl MachineRow {
 pub const META_PROFILE: &str = "fleet.profile";
 
 /// Everything needed to create a machine from a profile.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct MachineSpec {
     pub name: String,
     /// The machine profile (stored in metadata so fleet can find its machines again).

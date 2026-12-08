@@ -286,6 +286,50 @@ pub async fn fetch_review(link: State<'_, Link>, key: String) -> Result<String, 
     Ok(body)
 }
 
+/// What a server request answered: the status and the body as text.
+#[derive(serde::Serialize)]
+pub struct Answer {
+    pub status: u16,
+    pub body: String,
+}
+
+/// Any request to the server's API (the write routes): the window builds the path and body
+/// from the generated contract; this only adds the token. Errors from the server come back
+/// as an answer (a problem document), not as an `Err`.
+#[tauri::command]
+pub async fn request(
+    link: State<'_, Link>,
+    method: String,
+    path: String,
+    body: Option<serde_json::Value>,
+    idempotency_key: Option<String>,
+) -> Result<Answer, String> {
+    if !path.starts_with("/v1/") {
+        return Err(format!("not an API path: {path}"));
+    }
+    let c = conn(&link).await?;
+    let m = reqwest::Method::from_bytes(method.as_bytes()).map_err(|e| e.to_string())?;
+    let mut req = c
+        .http
+        .request(m, format!("{}{path}", c.url))
+        .bearer_auth(&c.token)
+        // Creating a task checks out a branch and starts an agent: allow it time.
+        .timeout(Duration::from_secs(600));
+    if let Some(b) = &body {
+        req = req.json(b);
+    }
+    if let Some(k) = &idempotency_key {
+        req = req.header("idempotency-key", k);
+    }
+    let r = req
+        .send()
+        .await
+        .map_err(|e| format!("{method} {path}: {e}"))?;
+    let status = r.status().as_u16();
+    let body = r.text().await.map_err(|e| e.to_string())?;
+    Ok(Answer { status, body })
+}
+
 /// `POST /v1/refresh`: the server drops the named caches and ticks now.
 #[tauri::command]
 pub async fn refresh(link: State<'_, Link>, reviews: bool, machines: bool) -> Result<(), String> {

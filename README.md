@@ -144,10 +144,23 @@ pointing at the others by `key` (`task:t_8f3k2m1q`, `ws:w_…`, `agent:a_…`, `
 | route | what |
 |---|---|
 | `GET /v1/meta` | when the snapshot was taken, collector warnings |
-| `GET /v1/tasks`, `/v1/workspaces`, `/v1/terminals`, `/v1/agents`, `/v1/panes`, `/v1/worktrees`, `/v1/reviews`, `/v1/machines`, `/v1/projects` | `{"items": [...]}`, each with an ETag (`If-None-Match` → `304`) |
+| `GET /v1/tasks`, `/v1/workspaces`, `/v1/terminals`, `/v1/agents`, `/v1/panes`, `/v1/worktrees`, `/v1/reviews`, `/v1/machines`, `/v1/projects` | `{"items": [...]}`, each with an ETag (`If-None-Match` → `304`); filter with `?project=`, `status=` (`needs_you`, `working`, `idle`, `ready`, `failed`, `merged`), `machine=` (a name or `provider:<p>`), `task=`, `q=` (text) |
 | `GET /v1/reviews/{key}` | one MR/PR in detail: description, CI jobs, threads with comments (the PR conversation too), changed files with diffs (up to 500 files and threads, each diff cut at 2,000 lines), fetched with your `glab`/`gh` login and kept for `review_ttl_secs` (at most `server.review_detail_cache`, 50) |
 | `GET /v1/events` | Server-Sent Events: `changed` after each snapshot, naming the lists that changed |
 | `GET /v1/health`, `POST /v1/refresh`, `POST /v1/persist` | status, snapshot now, keep running after the last client |
+| `POST /v1/tasks`, `PATCH /v1/tasks/{name}`, `POST /v1/tasks/{name}/agents`, `POST /v1/review-agents` | create a task (`fleet new`), rename it or edit its title and context, add an agent, start a review agent |
+| `POST /v1/addresses/{address}/…` | `messages`, `stop`, `restart`, `push`, `pull`, `terminals`, `close-plans` on an address (it may contain `/`: `fix-a/opencode/term-2`); `PUT …/model`, `GET …/models`, `GET …/changes` |
+| `POST /v1/close-plans`, `POST /v1/gc-plans`, `POST /v1/plans/{id}/apply` | plan a close or gc, then apply exactly that plan, once |
+| `POST /v1/machines/{name}/{verb}`, `PUT /v1/projects`, `PATCH /v1/projects/{name}` | machine verbs; project pins and order |
+| `GET /v1/openapi.json` | the contract: every route and type as OpenAPI 3.1 (no token needed); committed as `openapi/fleet.json` |
+
+The server holds fleet's state and nothing about any client: a filter is a query parameter, not
+a setting, so two clients filtering differently never affect each other. Errors are
+`application/problem+json` (`400` bad input, `404` unknown, `409` conflict or a plan already
+applied, `422` refused, e.g. it would lose unpushed work). A create sent with an
+`Idempotency-Key` header is done once even if retried. The desktop app makes every change this
+way, with TypeScript types generated from the contract
+(`FLEET_BLESS=1 cargo test -p fleet-core openapi` regenerates both files after a type changes).
 
 Responses are gzip-compressed. A client fetches only what a `changed` event names, with the ETag
 of the copy it has; joined back, the lists are exactly what `fleet status --json` prints. The
@@ -157,8 +170,9 @@ Every request carries a bearer token from `~/.local/share/fleet/server.token` (m
 `fleet server token` prints the path). `~/.local/share/fleet/server.json` says where the server
 listens; `server.log` is its log. Without a server (none running and `server.auto_start = false`,
 `server.enabled = false`, or `FLEET_NO_SERVER=1`) every command snapshots by itself exactly as
-before. Writes (`new`, `agent add`, `send`, `stop`, `restart`, `model`, `close`, `task gc`) always run
-in the client process on a fresh snapshot of their own, and show up in the next snapshot.
+before. The CLI's and TUI's writes (`new`, `agent add`, `send`, `stop`, `restart`, `model`,
+`close`, `task gc`) run in their own process, through the same functions as the write routes, on
+a fresh snapshot of their own, and show up in the next snapshot.
 
 **Remote.** The server binds loopback. To read a server on another machine, tunnel to it and
 name it: `ssh -L 7788:127.0.0.1:7788 box`, then `FLEET_SERVER_TOKEN=<that machine's token>
@@ -702,7 +716,9 @@ as lists (`fleet_core::lists`: `split` a snapshot into lists, `assemble` them
 back); the TUI and the CLI fetch the lists and follow `GET /v1/events`
 (Server-Sent Events, one `changed` event per tick naming the lists that moved),
 falling back to an in-process snapshot when no server answers. The desktop app
-reads the same lists. Status rules live in `status.rs` and are unit-tested on
+reads the same lists and makes its changes through the write routes
+(`fleet_core::server::ops`); `fleet_core::filter` filters a list by query, and
+`server::openapi` / `openapi_ts` produce the contract and its TypeScript types. Status rules live in `status.rs` and are unit-tested on
 fixtures captured from a real machine.
 
 See `DESIGN.md` for the approved design (screens, state model, sequence diagrams).

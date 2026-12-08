@@ -873,7 +873,7 @@ export function closeTerminal(app: ReturnType<typeof useApp>, t: TerminalItem) {
     body: "Whatever runs in it ends.",
     run: async () => {
       const p = await actions.taskClosePlan(t.address);
-      return app.run(`close ${t.address}`, () => actions.taskCloseApply(p.token));
+      return app.run(`close ${t.address}`, () => actions.applyPlan(p.id));
     },
   });
 }

@@ -130,7 +130,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [palette, setPalette] = useState(false);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [wanted, setWanted] = useState<{ name: string; tab?: TaskTab; at: number } | null>(null);
-  const { lists } = useFleet();
+  const { lists, link } = useFleet();
   useEffect(() => {
     if (!wanted) return;
     if (Date.now() - wanted.at > 60_000) return setWanted(null);
@@ -154,7 +154,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [own, setOwn] = useState<Views>(() => readStored() ?? defaultViews());
   useEffect(() => {
     if (!inTauri()) return;
-    actions.configInfo().then(setConfig).catch((e) => toast(`config: ${String(e)}`, true));
     if (readStored()) return;
     actions.viewsSeed().then(
       (v) => {
@@ -164,6 +163,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       (e) => toast(`views: ${String(e)}`, true),
     );
   }, [toast]);
+
+  // What the dialogs offer: from the server, once connected (and again after a reconnect, as
+  // the config may have changed).
+  useEffect(() => {
+    if (link !== "attached") return;
+    actions.configInfo().then(setConfig).catch((e) => toast(`config: ${String(e)}`, true));
+  }, [link, toast]);
 
   // Project order from the server, with a change of ours shown until the server has it.
   const [pendingProjects, setPendingProjects] = useState<Views["projects"] | null>(null);

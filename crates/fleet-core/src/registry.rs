@@ -37,7 +37,9 @@ pub fn new_id(prefix: &str) -> String {
 }
 
 /// How a workspace's processes are laid out in its host session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Layout {
     /// One window per process (`agent`, `term-1`, …). Everything made since 0.4.

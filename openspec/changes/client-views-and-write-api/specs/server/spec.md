@@ -23,17 +23,18 @@ whether it is configured, with an ETag and named in `changed` events.
 The server SHALL change fleet state only through write routes, each acting on a fresh
 in-process snapshot through the same functions as the CLI and TUI and running a tick
 afterwards: `POST /v1/tasks`, `PATCH /v1/tasks/{name}` (name, title, context),
-`POST /v1/tasks/{name}/agents`, `POST /v1/tasks/{name}/terminals`,
-`POST /v1/reviews/{key}/start`, `POST /v1/addresses/{addr}/messages`, `…/stop`, `…/restart`,
-`…/push`, `…/pull`, `PUT /v1/addresses/{addr}/model`, `GET /v1/addresses/{addr}/models`,
-`GET /v1/addresses/{addr}/changes`, `POST /v1/addresses/{addr}/close-plans`,
-`POST /v1/gc-plans`, `POST /v1/plans/{id}/apply`, `POST /v1/machines/{name}/{verb}`,
-`PATCH /v1/projects/{name}`, plus `GET /v1/config` and `GET /v1/choices`. Errors MUST be
-`application/problem+json` with `type`, `title`, `status` and `detail`: `400` bad input, `404`
-unknown task, address or plan, `409` conflict, `422` refused by a guard rail, `500` otherwise.
-A plan SHALL be kept 10 minutes and applied at most once. A create carrying an
-`Idempotency-Key` header SHALL be done at most once within 10 minutes, a repeat answering the
-first response. Every write route MUST require the bearer token.
+`POST /v1/tasks/{name}/agents`, `POST /v1/review-agents`, and on an address (which may contain
+`/`, the last path segment being the action) `POST /v1/addresses/{addr}/terminals`,
+`…/messages`, `…/stop`, `…/restart`, `…/push`, `…/pull`, `…/close-plans`,
+`PUT /v1/addresses/{addr}/model`, `GET /v1/addresses/{addr}/models` and `…/changes`; plus
+`POST /v1/close-plans`, `POST /v1/gc-plans`, `POST /v1/plans/{id}/apply`,
+`POST /v1/machines/{name}/{verb}`, `PUT /v1/projects`, `PATCH /v1/projects/{name}`,
+`GET /v1/config` and `GET /v1/choices`. Errors MUST be `application/problem+json` with `type`,
+`title`, `status` and `detail`: `400` bad input, `404` unknown task, address or plan, `409`
+conflict (a name taken, a plan already applied), `422` refused by a guard rail or failed,
+`500` only for a server bug. A plan SHALL be kept 10 minutes and applied at most once. A create
+carrying an `Idempotency-Key` header SHALL be done at most once within 10 minutes, a repeat
+answering the first response. Every write route MUST require the bearer token.
 
 #### Scenario: Close plan applied twice
 - **WHEN** a client applies a close plan and then applies the same plan id again

@@ -1768,7 +1768,7 @@ pub async fn diff(engine: &Engine, addr: &Address) -> Result<String> {
 }
 
 /// One changed file of a workspace (the shape the review screens already render).
-#[derive(Debug, Clone, serde::Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, serde::Serialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct FileDiff {
     pub path: String,
     pub old_path: Option<String>,

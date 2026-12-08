@@ -11,7 +11,7 @@ use std::collections::HashMap;
 
 /// The filters a list route accepts. Each applies where it means something for that list's
 /// rows; an absent one keeps every row.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct ListQuery {
     /// Rows of this project; `-` for rows outside every configured project.

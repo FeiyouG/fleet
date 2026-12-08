@@ -29,8 +29,12 @@
 
 ## 5. Server API
 
-- [ ] 5.1 List filters with per-query ETags and 400 on bad values
-- [ ] 5.2 Write routes, problem+json errors, plans with ids, idempotency keys
-- [ ] 5.3 OpenAPI document (`utoipa`), served and committed, staleness test
-- [ ] 5.4 Desktop: generated types; writes through the server; Tauri write commands removed
-- [ ] 5.5 README API section; server spec archived with this change
+- [x] 5.1 List filters with per-query ETags and 400 on bad values
+- [x] 5.2 Write routes, problem+json errors, plans with ids, idempotency keys
+- [x] 5.3 OpenAPI document (`utoipa`), served and committed, staleness test
+- [x] 5.4 Desktop: generated types; writes through the server; Tauri write commands removed
+- [x] 5.5 README API section
+
+## 6. After merge
+
+- [ ] 6.1 Archive this change into `openspec/specs/` (views, server, desktop; agents and tasks with `task-hierarchy`)

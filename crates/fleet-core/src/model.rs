@@ -9,7 +9,7 @@ use std::path::PathBuf;
 // ───────────────────────── collector rows ─────────────────────────
 
 /// One tmux pane. `pid` is the pane's shell pid (ancestor of whatever runs in it).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct PaneRow {
     /// The machine it is on; `None` = this computer.
     #[serde(default)]
@@ -32,7 +32,19 @@ impl PaneRow {
 }
 
 /// What an agent is doing right now, as far as we can tell.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Serialize,
+    Deserialize,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Activity {
     /// A Plannotator server is up inside the agent process: a plan awaits you.
@@ -86,7 +98,7 @@ impl Activity {
 }
 
 /// One running agent process (opencode today).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct AgentRow {
     /// The machine it runs on; `None` = this computer.
     #[serde(default)]
@@ -130,7 +142,7 @@ pub struct AgentRow {
     pub address: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Ci {
     Passed,
@@ -150,7 +162,7 @@ impl Ci {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ReviewStatus {
     Draft,
@@ -181,7 +193,7 @@ impl ReviewStatus {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct Threads {
     pub total: u32,
     pub resolved: u32,
@@ -189,7 +201,7 @@ pub struct Threads {
 }
 
 /// One review (MR on GitLab, PR on GitHub).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct ReviewRow {
     /// `gitlab:group/project`
     pub source: String,
@@ -211,7 +223,7 @@ pub struct ReviewRow {
     pub updated_at: Option<DateTime<Utc>>,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Sync {
     Synced,
@@ -224,7 +236,7 @@ pub enum Sync {
 }
 
 /// One git worktree (the main clone included).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct WorktreeRow {
     /// The machine it is on; `None` = this computer.
     #[serde(default)]
@@ -280,7 +292,19 @@ impl WorktreeRow {
 
 // ───────────────────────── joined rows ─────────────────────────
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Serialize,
+    Deserialize,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Overall {
     NeedsYou,
@@ -307,7 +331,7 @@ impl Overall {
 }
 
 /// One Overview row: a worktree with everything joined onto it.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct OverviewRow {
     pub overall: Overall,
     /// `None` for the "outside repos" group (an agent in a directory that is no worktree).
@@ -344,7 +368,7 @@ impl OverviewRow {
 }
 
 /// Joined pane: the pane plus what we know runs inside it.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct PaneView {
     pub pane: PaneRow,
     pub worktree: Option<WorktreeRow>,
@@ -352,7 +376,7 @@ pub struct PaneView {
 }
 
 /// Joined review: the review plus local worktrees/agents on its branch.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ReviewView {
     pub review: ReviewRow,
     pub worktrees: Vec<WorktreeRow>,
@@ -360,7 +384,7 @@ pub struct ReviewView {
 }
 
 /// Joined worktree: the worktree plus its agents and review.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct WorktreeView {
     pub worktree: WorktreeRow,
     pub overall: Overall,
@@ -370,7 +394,7 @@ pub struct WorktreeView {
     pub gc: GcVerdict,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case", tag = "verdict", content = "reason")]
 pub enum GcVerdict {
     Yes(String),
@@ -389,7 +413,19 @@ impl GcVerdict {
 // ───────────────────────── tasks (spec: tasks, agents) ─────────────────────────
 
 /// A task's state, rolled up from its agents with the review's verdict on top.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Serialize,
+    Deserialize,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskState {
     NeedsYou,
@@ -441,7 +477,7 @@ impl TaskState {
 }
 
 /// An agent: a conversation on one harness, with its live run if any.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, schemars::JsonSchema)]
 pub struct AgentView {
     /// The record id; empty for an agent fleet did not start.
     pub id: String,
@@ -497,7 +533,7 @@ impl AgentView {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct TerminalView {
     pub id: String,
     pub name: String,
@@ -508,7 +544,7 @@ pub struct TerminalView {
 }
 
 /// One checkout of the task's branch on one machine, with its agent and terminals.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, schemars::JsonSchema)]
 pub struct WorkspaceView {
     pub id: String,
     pub task_id: String,
@@ -539,7 +575,7 @@ pub struct WorkspaceView {
 }
 
 /// A task with everything joined onto it.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, schemars::JsonSchema)]
 pub struct TaskView {
     /// The record id; `<machine>:<path>` for an untracked task.
     pub id: String,
@@ -585,7 +621,7 @@ impl TaskView {
 }
 
 /// A registry task, as the views need it.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct TaskBrief {
     pub slug: String,
     /// The task preset it was started with (`start`, `review`, …).
@@ -606,7 +642,7 @@ pub struct TaskBrief {
 }
 
 /// A machine with the profile that reaches it and the open tasks on it.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct MachineView {
     pub profile: String,
     #[serde(flatten)]
@@ -616,7 +652,7 @@ pub struct MachineView {
 }
 
 /// The whole snapshot.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, schemars::JsonSchema)]
 pub struct Fleet {
     pub taken_at: Option<DateTime<Utc>>,
     pub reviews_fetched_at: Option<DateTime<Utc>>,
@@ -683,7 +719,7 @@ impl Fleet {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, schemars::JsonSchema)]
 pub struct Counts {
     pub agents: usize,
     pub worktrees: usize,
