@@ -126,6 +126,33 @@ pub async fn deliver(adapter: &dyn MachineAdapter, id: &str, items: &Values) -> 
     Ok(Pushed::Written(creds.into_iter().map(|c| c.name).collect()))
 }
 
+/// Take every credential fleet delivered off machine `id`: the values, the symlinks to them
+/// (a file kept as `*.fleet-bak` comes back). The startup line stays; it does nothing
+/// without `env.sh`. Used before a machine is saved as a snapshot.
+pub async fn remove_all(adapter: &dyn MachineAdapter, id: &str) -> Result<()> {
+    adapter
+        .exec(id, &["bash".into(), "-c".into(), remove_script()], None)
+        .await?
+        .ok("removing credentials")
+        .map(|_| ())
+}
+
+fn remove_script() -> String {
+    format!(
+        r#"D={DIR}
+if [ -f "$D/.links" ]; then
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    t="$HOME/$p"
+    if [ -L "$t" ]; then case "$(readlink "$t")" in "$D"/*) rm -f -- "$t" ;; esac; fi
+    [ -e "$t" ] || [ ! -e "$t.fleet-bak" ] || mv -- "$t.fleet-bak" "$t"
+  done < "$D/.links"
+fi
+rm -rf -- "$D"
+"#
+    )
+}
+
 /// A stable digest of names, targets and values (a change in any re-installs).
 pub fn digest(items: &[(Credential, Secret)]) -> String {
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -348,5 +375,30 @@ mod tests {
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
         assert!(!d.join("opencode").exists());
         assert!(std::fs::symlink_metadata(&link).is_err());
+
+        // Removing everything (before a snapshot): values gone, the old file back.
+        std::fs::write(d.join("gitlab.new"), "glpat-3").unwrap();
+        std::fs::write(d.join("opencode.new"), "{}").unwrap();
+        std::fs::write(
+            d.join("env.sh.new"),
+            env_sh(&creds).replace(DIR, &d.to_string_lossy()),
+        )
+        .unwrap();
+        let script = install_script(&creds, "ghi").replace(DIR, &d.to_string_lossy());
+        let o = std::process::Command::new("bash")
+            .args(["-c", &script])
+            .env("HOME", &home)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        assert!(std::fs::read_link(&link).is_ok());
+        let o = std::process::Command::new("bash")
+            .args(["-c", &remove_script().replace(DIR, &d.to_string_lossy())])
+            .env("HOME", &home)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        assert!(!d.exists());
+        assert_eq!(std::fs::read_to_string(&link).unwrap(), "old");
     }
 }

@@ -12,7 +12,7 @@ pub mod delivery;
 pub mod interfaces;
 
 pub use adapters::LocalStore;
-pub use delivery::{deliver, push, read_all, Pushed, Values};
+pub use delivery::{deliver, push, read_all, remove_all, Pushed, Values};
 pub use interfaces::*;
 
 use crate::config::{Config, MachineConfig};

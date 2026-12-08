@@ -364,7 +364,7 @@ credentials = {
 The two keychain items are made once with `security add-generic-password -a "$USER" -s
 fleet-gitlab -w` (paste at the prompt). Use a GitLab personal access token (`api`,
 `write_repository`) for `gitlab`, not glab's OAuth token: that expires in about 2 h and only
-your laptop can refresh it. Sources run on this computer only when fleet pushes (start,
+your laptop can refresh it. Sources run on this computer only when fleet pushes (start, snapshot,
 review, attach, `fleet creds push|ls`); the machine never calls back, so the laptop can sleep.
 
 Fleet pushes them when a task or review starts on a cloud machine (before the clone; a
@@ -415,7 +415,9 @@ waking a paused one (their state is shown frozen, `⏸`). `fleet task rename` ru
 a sandbox is applied by the laptop's server.
 
 `fleet machine snapshot PROFILE` builds the profile's snapshot (tmux, fleet, the repo clone,
-the agent config, `setup` commands); it never contains pushed credentials. It copies
+the agent config, `setup` commands). The build machine gets the profile's credentials for the
+clone and setup, and fleet removes them (values and links) before saving, so the snapshot
+never contains them. It copies
 `~/.config/opencode` (no auth files, no `node_modules`) and `~/.agents/skills` with symlinks
 resolved; plugins given as a path on this computer are left out of the machine's
 `opencode.json` (logged), and the template's own MCP servers stay. A bare template has none of

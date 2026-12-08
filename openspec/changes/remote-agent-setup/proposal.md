@@ -26,9 +26,15 @@ A cloud agent should start like a laptop one or not at all, with a reason that s
   path on the laptop are left out of the machine's `opencode.json` (logged), and MCP servers
   the template defines are kept unless yours names the same server.
 
+- **Snapshots can clone private repos.** The build machine gets the profile's credentials
+  before the clone and loses them (values, symlinks; a kept `*.fleet-bak` comes back) before
+  the snapshot is saved. This edits the open `portable-credentials` change, whose
+  requirement said a snapshot never pushes.
+
 ## Impact
 
 - `crates/fleet-core/src/machines/remote.rs`: `tar_folder`, `unpack_folder`, `ship_skills`,
   `home_relative`, `opencode_models`, `missing_model`, `machine_opencode_config`.
+- `crates/fleet-core/src/credentials/delivery.rs`: `remove_all`.
 - `crates/fleet-core/src/cmd/task.rs` (`launch_line`), `cmd/machine.rs` (`build_snapshot`).
 - README (Machines), spec `machines`.

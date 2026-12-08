@@ -350,6 +350,9 @@ pub async fn build_snapshot(
         .context("defaults.agent is not defined")?;
     let origin = crate::worktrees::git::remote_url(&proj.repo, "origin").await?;
     p.snapshot = None; // always from the template
+                       // The clone of a private repo needs the forge token: read before a machine exists,
+                       // delivered for the build, taken off again before the snapshot is saved.
+    let creds = crate::credentials::read_for_profile(cfg, &p).await?;
     let a = adapter_for(&p)?;
     let build_name = remote::machine_name(profile, "snapshot-build");
     log(&format!("create build machine {build_name}"));
@@ -360,6 +363,7 @@ pub async fn build_snapshot(
             id: m.id.clone(),
         };
         let layout = remote::Layout::new(&p, project);
+        remote::deliver_credentials(&on, &build_name, &creds, log).await?;
         log("prepare (tmux, git, clone)");
         remote::prepare(&on, &layout, &origin).await?;
         remote::configure_fleet(&on, &p, &layout, project, &agent).await?;
@@ -435,6 +439,9 @@ pub async fn build_snapshot(
         // The build task's own state must not ride along into every machine.
         on.bash("rm -f ~/.config/fleet/machine.json; pkill -f 'fleet machine publish' || true")
             .await?;
+        // A snapshot never holds credentials.
+        log("remove credentials");
+        crate::credentials::remove_all(on.adapter, &on.id).await?;
         log(&format!("save snapshot {name}"));
         a.snapshot(&m.id, name).await
     }

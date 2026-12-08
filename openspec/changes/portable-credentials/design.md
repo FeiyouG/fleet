@@ -158,7 +158,8 @@ sequenceDiagram
 
 Why `/dev/shm`: memory only, so values never reach disk or a snapshot; it survives a pause
 (memory is kept) and disappears when the machine stops, after which the next attach or start
-pushes again. `fleet machine snapshot` does not push credentials at all.
+pushes again. `fleet machine snapshot` pushes them for the build (the clone of a private repo) and removes
+them, links included, before the snapshot is saved.
 
 When it pushes: on every cloud start and review (before the clone) and on attach. Push is
 cheap when nothing changed (one `exec`). A failed push on attach is a warning, not an error,

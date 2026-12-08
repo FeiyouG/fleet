@@ -91,7 +91,10 @@ Starting a task or a review on a cloud machine SHALL read the profile's credenti
 machine is acquired and deliver them after it is acquired and before the project is cloned;
 a failure MUST stop the start with the credential's error, and a read failure MUST stop it
 before any machine is created. Attaching to a remote task SHALL push them first; a failure there MUST be
-a warning and the attach MUST continue. `fleet machine snapshot` MUST NOT push credentials.
+a warning and the attach MUST continue. `fleet machine snapshot` SHALL read them before the
+build machine is created and deliver them before the clone (a private repo needs the forge
+token), and SHALL remove every delivered value and symlink before the snapshot is saved, so a
+snapshot never holds credentials.
 
 #### Scenario: Start
 - **WHEN** `fleet agent start fix-a --machine instabox` runs with `credentials = { "gitlab" }`
@@ -100,6 +103,10 @@ a warning and the attach MUST continue. `fleet machine snapshot` MUST NOT push c
 #### Scenario: Broken credential
 - **WHEN** the `cmd` of a listed credential fails
 - **THEN** the start fails with `credentials.<name>: command failed …` and no machine is created
+
+#### Scenario: Snapshot of a private repo
+- **WHEN** `fleet machine snapshot instabox --project monid-services` runs with `credentials = { "gitlab" }`
+- **THEN** the clone succeeds with the pushed token, and `/dev/shm/fleet/creds` and its symlinks are gone before the snapshot is taken
 
 ### Requirement: Credential commands
 `fleet creds ls [--json]` SHALL list every credential with its source kind and description
