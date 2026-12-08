@@ -161,6 +161,8 @@ async fn server_lifecycle() {
     );
 
     // Writes (spec: server, "Write routes"): the project order, then a plan applied once.
+    // Stay attached meanwhile: this server exits 1 s after its last client leaves.
+    let hold = c.events().await.unwrap();
     let send = |m: reqwest::Method, path: &str| {
         raw.request(m, format!("{}{path}", d.url))
             .bearer_auth(token.trim())
@@ -250,6 +252,7 @@ async fn server_lifecycle() {
         .await
         .unwrap();
     assert_eq!(r.status(), 401, "writes need the token");
+    drop(hold);
 
     // Attaching: one `changed` event within refresh_secs + 1, naming lists.
     let mut ev = c.events().await.unwrap();
