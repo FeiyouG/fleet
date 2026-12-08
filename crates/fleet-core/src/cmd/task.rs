@@ -787,7 +787,15 @@ async fn launch_line(
     });
     // The agent and everything it runs know their workspace (a `fleet task rename` in a
     // sandbox is published for the laptop to apply).
-    Ok(format!("export {WS_ENV}={}; {line}", ws.id))
+    // On a cloud machine Plannotator sees SSH_CONNECTION (the machine's exec comes in over
+    // ssh) and serves every plan on one fixed port, 19432: the second agent's plan can't
+    // start. Port 0 gives each its own; the publisher finds a plan's port per process.
+    let env = if place.is_local() {
+        String::new()
+    } else {
+        "export PLANNOTATOR_PORT=0; ".to_string()
+    };
+    Ok(format!("{env}export {WS_ENV}={}; {line}", ws.id))
 }
 
 /// The host variable naming the workspace a group hosts.

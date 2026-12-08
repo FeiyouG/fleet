@@ -42,6 +42,15 @@ A cloud agent should start like a laptop one or not at all, with a reason that s
   `snapshot = "<name>"` resolves to the newest ready snapshot of that name (the create API
   takes ids), and a failed one is named in the error.
 
+- **Each cloud agent gets its own plan port.** A machine's exec comes in over ssh, so
+  Plannotator sees `SSH_CONNECTION`, runs in its remote mode and serves every plan on port
+  19432: the second agent's plan could not start. Cloud agents start with
+  `PLANNOTATOR_PORT=0` (any free port); the publisher already finds a plan's port per process.
+- **The state publisher really starts.** `configure_fleet` checked `pgrep -f` from a script that
+  itself names the command, so it always matched and never started the publisher; it uses a pid
+  file now. `prepare` installs `lsof`, which the publisher needs to see a waiting plan.
+- **A refused model leaves nothing behind.** The check runs before the worktree and host are made.
+
 ## Impact
 
 - `crates/fleet-core/src/machines/remote.rs`: `tar_folder`, `unpack_folder`, `ship_skills`,

@@ -29,3 +29,12 @@ own config defines SHALL be kept unless yours names the same server.
 #### Scenario: Snapshot with a local plugin
 - **WHEN** your `opencode.json` lists `/Users/me/plugin.ts` and `@plannotator/opencode@0.27.17`
 - **THEN** the snapshot's `opencode.json` lists only `@plannotator/opencode@0.27.17` and the build logs the left-out path
+
+### Requirement: One plan port per cloud agent
+An agent started on a cloud machine SHALL get its plan-review server on a free port of its own
+(`PLANNOTATOR_PORT=0`), so agents sharing a machine never wait on one fixed port, and the
+machine's publisher SHALL report each waiting plan with its own port.
+
+#### Scenario: Three reviews on one machine
+- **WHEN** three review agents on instabox-1 each submit a plan
+- **THEN** each plan is served on its own port and each shows as waiting on the laptop, opening through its own private link

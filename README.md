@@ -453,7 +453,7 @@ provider it has a login for (a pushed `GITLAB_TOKEN` is enough for GitLab Duo).
 
 Two checks make a cloud agent start like a laptop one. **Skills:** each start copies the task's
 skill folders (links resolved) into the harness's skill folder on the machine
-(`~/.config/opencode/skills/<name>`), so an edited skill is current. **Model:** before an
+(`~/.config/opencode/skills/<name>`), so an edited skill is current. **Plans:** cloud agents start with `PLANNOTATOR_PORT=0`, so each plan gets its own port (the machine looks like an ssh session to Plannotator, which would put every plan on port 19432). **Model:** before an
 opencode agent starts there, fleet lists `opencode models` on the machine and refuses a model it
 doesn't offer, naming the providers it does.
 `fleet creds sync [--profile P] [--watch]` (InstaBox only) copies the laptop's login files into
