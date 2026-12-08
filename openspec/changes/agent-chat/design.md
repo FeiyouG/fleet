@@ -68,7 +68,7 @@ not served yet (capabilities all off, the Harness view works).
 `<data>/agents/requests/<pid>/<id>.json` and waits for `<id>.answer`. The server writes the
 answer when the chat answers. It stops waiting and prints nothing (Claude then shows its own
 dialog) when `<pid>/release` exists, which the server writes when the user opens the
-Harness view or attaches, or after `defaults.chat_hold_secs` (300 shipped). So a prompt is
+Harness view or attaches, or after 5 minutes. So a prompt is
 answerable in exactly one place at a time.
 
 ### D5. Server

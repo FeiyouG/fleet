@@ -1,14 +1,14 @@
 ## 1. Core
 
-- [ ] 1.1 `agents::chat`: Conversation, ChatItem, ChatUpdate, Capabilities, ChatAdapter, diffing helper
-- [ ] 1.2 opencode adapter: load (messages, permissions, questions, todos), watch (SSE), send, interrupt, answers
-- [ ] 1.3 Claude adapter: session log parser, request files, blocking hook with release/timeout, keys for send/interrupt
+- [x] 1.1 `agents::chat`: Conversation, ChatItem, ChatUpdate, Capabilities, ChatAdapter, diffing helper
+- [x] 1.2 opencode adapter: load (messages, permissions, questions, todos), watch (SSE), send, interrupt, answers
+- [x] 1.3 Claude adapter: session log parser, request files, blocking hook with release/timeout, keys for send/interrupt
 - [ ] 1.4 Codex adapter: app-server launch with TUI `--remote`, load (`thread/read`), watch, turn/start/steer/interrupt, approval and user-input answers
 
 ## 2. Server
 
-- [ ] 2.1 Chat hub per address; routes chat, chat/events, interrupt, permissions, questions, release
-- [ ] 2.2 OpenAPI and generated TypeScript
+- [x] 2.1 Chat hub per address; routes chat, chat/events, interrupt, permissions, questions, release
+- [x] 2.2 OpenAPI and generated TypeScript
 
 ## 3. Desktop
 

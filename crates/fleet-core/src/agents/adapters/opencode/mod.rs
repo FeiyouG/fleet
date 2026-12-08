@@ -1,5 +1,6 @@
 //! The opencode adapter: procs + sqlite + (optional) HTTP + Plannotator probe -> `AgentRow`.
 
+pub mod chat;
 pub mod choices;
 pub mod db;
 pub mod http;

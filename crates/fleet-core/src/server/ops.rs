@@ -987,6 +987,25 @@ pub fn routes() -> Router<Arc<State>> {
         .route("/v1/projects/{name}", axum::routing::patch(h_patch_project))
 }
 
+/// An address route split into the address, the action and its argument:
+/// `fix-a/opencode/chat/events` → (`fix-a/opencode`, `chat/events`, None),
+/// `fix-a/opencode/permissions/per_1` → (`fix-a/opencode`, `permissions`, Some(`per_1`)),
+/// `fix-a/opencode/stop` → (`fix-a/opencode`, `stop`, None).
+pub fn split_action(rest: &str) -> Res<(&str, &str, Option<&str>)> {
+    let rest = rest.trim_matches('/');
+    if let Some(a) = rest.strip_suffix("/chat/events") {
+        return Ok((a, "chat/events", None));
+    }
+    for kind in ["permissions", "questions"] {
+        if let Some((a, id)) = rest.rsplit_once(&format!("/{kind}/")) {
+            if !a.is_empty() && !id.is_empty() && !id.contains('/') {
+                return Ok((a, kind, Some(id)));
+            }
+        }
+    }
+    split_verb(rest).map(|(a, v)| (a, v, None))
+}
+
 /// `fix-a/opencode/stop` → (`fix-a/opencode`, `stop`).
 pub fn split_verb(rest: &str) -> Res<(&str, &str)> {
     let rest = rest.trim_matches('/');
@@ -1086,10 +1105,13 @@ async fn h_addr_post(
     headers: HeaderMap,
     body: bytes::Bytes,
 ) -> Response {
-    let (a, verb) = match split_verb(&rest) {
+    let (a, verb, arg) = match split_action(&rest) {
         Ok(x) => x,
         Err(p) => return p.into_response(),
     };
+    if matches!(verb, "interrupt" | "release" | "permissions" | "questions") {
+        return chat_post(&st, a, verb, arg, &body).await;
+    }
     let e = engine(&st);
     let r = match verb {
         "terminals" => {
@@ -1122,10 +1144,25 @@ async fn h_addr_post(
 }
 
 async fn h_addr_get(AxState(st): AxState<Arc<State>>, AxPath(rest): AxPath<String>) -> Response {
-    let (a, verb) = match split_verb(&rest) {
+    let (a, verb, _) = match split_action(&rest) {
         Ok(x) => x,
         Err(p) => return p.into_response(),
     };
+    match verb {
+        "chat/events" => return super::chat::events(st.clone(), a.to_string()).await,
+        "chat" => {
+            let Some(f) = st.latest.borrow().clone() else {
+                return Problem::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "no snapshot yet",
+                    "the server has not finished its first snapshot",
+                )
+                .into_response();
+            };
+            return reply(super::chat::load(&f, a).await);
+        }
+        _ => {}
+    }
     let e = engine(&st);
     let ad = match addr(a) {
         Ok(x) => x,
@@ -1141,6 +1178,42 @@ async fn h_addr_get(AxState(st): AxState<Arc<State>>, AxPath(rest): AxPath<Strin
         )
         .into_response(),
     }
+}
+
+/// The chat's actions on an agent (`server::chat`).
+async fn chat_post(
+    st: &Arc<State>,
+    a: &str,
+    verb: &str,
+    arg: Option<&str>,
+    body: &[u8],
+) -> Response {
+    let Some(f) = st.latest.borrow().clone() else {
+        return Problem::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "no snapshot yet",
+            "the server has not finished its first snapshot",
+        )
+        .into_response();
+    };
+    fn parse<T: serde::de::DeserializeOwned>(b: &[u8]) -> Res<T> {
+        serde_json::from_slice(b).map_err(|e| Problem::bad(format!("body: {e}")))
+    }
+    let r: Res<()> = async {
+        match (verb, arg) {
+            ("interrupt", _) => super::chat::interrupt(&f, a).await,
+            ("release", _) => super::chat::release(&f, a).await,
+            ("permissions", Some(id)) => {
+                super::chat::answer_permission(&f, a, id, &parse(body)?).await
+            }
+            ("questions", Some(id)) => super::chat::answer_question(&f, a, id, parse(body)?).await,
+            _ => Err(Problem::bad(
+                "expected …/permissions/<id> or …/questions/<id>",
+            )),
+        }
+    }
+    .await;
+    no_content(r)
 }
 
 async fn h_addr_put(
@@ -1251,6 +1324,30 @@ mod tests {
         assert_eq!(
             p.take("plan_nope").err().unwrap().status,
             StatusCode::NOT_FOUND
+        );
+    }
+
+    #[test]
+    fn addresses_split_off_their_action() {
+        assert_eq!(
+            split_action("fix-a/opencode/chat/events").unwrap(),
+            ("fix-a/opencode", "chat/events", None)
+        );
+        assert_eq!(
+            split_action("fix-a/opencode/permissions/per_1").unwrap(),
+            ("fix-a/opencode", "permissions", Some("per_1"))
+        );
+        assert_eq!(
+            split_action("fix-a/questions/que_1").unwrap(),
+            ("fix-a", "questions", Some("que_1"))
+        );
+        assert_eq!(
+            split_action("fix-a/opencode/chat").unwrap(),
+            ("fix-a/opencode", "chat", None)
+        );
+        assert_eq!(
+            split_action("fix-a/interrupt").unwrap(),
+            ("fix-a", "interrupt", None)
         );
     }
 

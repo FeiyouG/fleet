@@ -402,6 +402,77 @@ pub fn document() -> Value {
         r,
         e404,
     );
+    // agent chat (server::chat)
+    let r = d.schema::<crate::agents::chat::Conversation>();
+    d.op(
+        "get",
+        &format!("{addr}/chat"),
+        "chat",
+        "The agent's conversation, whatever its harness",
+        vec![],
+        Body::None,
+        200,
+        r,
+        e404,
+    );
+    let r = d.schema::<crate::agents::chat::ChatUpdate>();
+    d.op(
+        "get",
+        &format!("{addr}/chat/events"),
+        "chat_events",
+        "Server-Sent Events `chat`, each a ChatUpdate (a reset first)",
+        vec![],
+        Body::None,
+        200,
+        r,
+        e404,
+    );
+    d.op(
+        "post",
+        &format!("{addr}/interrupt"),
+        "interrupt",
+        "Stop the agent's current turn",
+        vec![],
+        Body::None,
+        204,
+        Body::None,
+        e404,
+    );
+    let b = d.schema::<super::chat::PermissionAnswer>();
+    d.op(
+        "post",
+        &format!("{addr}/permissions/{{id}}"),
+        "answer_permission",
+        "Answer a permission prompt with one of its options",
+        vec![],
+        b,
+        204,
+        Body::None,
+        e404,
+    );
+    let b = d.schema::<super::chat::QuestionAnswer>();
+    d.op(
+        "post",
+        &format!("{addr}/questions/{{id}}"),
+        "answer_question",
+        "Answer a question: the chosen labels per question",
+        vec![],
+        b,
+        204,
+        Body::None,
+        e404,
+    );
+    d.op(
+        "post",
+        &format!("{addr}/release"),
+        "release",
+        "Hand prompts held for the chat to the harness's own TUI",
+        vec![],
+        Body::None,
+        204,
+        Body::None,
+        e404,
+    );
     let (b, r) = (d.schema::<ops::Force>(), d.schema::<ops::AddrClosePlan>());
     d.op(
         "post",

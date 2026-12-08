@@ -2,6 +2,7 @@
 //! the agent-neutral state file and the hook event model. Implementations live in
 //! `super::adapters`; nothing outside `agents` names a harness directly.
 
+pub mod held;
 pub mod hooks;
 pub mod state_file;
 
@@ -226,6 +227,9 @@ pub enum HookInstall {
         path: PathBuf,
         events: &'static [&'static str],
         command: String,
+        /// `(event, tool matcher)` run synchronously as `<command> --hold` so the chat can
+        /// answer the prompt (`held`). Empty: none.
+        held: &'static [(&'static str, &'static str)],
     },
 }
 

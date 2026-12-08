@@ -38,8 +38,7 @@ harness does not offer MUST answer `422` naming the harness.
 ### Requirement: Claude prompts answerable in one place at a time
 For Claude Code, a permission prompt or a question (`AskUserQuestion`, plan approval) SHALL be
 held by fleet's hook so the chat can answer it, and released to Claude's own dialog when the
-user opens the Harness view or attaches to the agent, or after `defaults.chat_hold_secs`
-(shipped 300). A released prompt MUST show as "answer in the harness" in the chat.
+user opens the Harness view or attaches to the agent, or after 5 minutes. A released prompt MUST show as "answer in the harness" in the chat.
 
 #### Scenario: Open the harness while a prompt waits
 - **WHEN** Claude asks for permission, the chat shows the card, and the user opens the Harness view

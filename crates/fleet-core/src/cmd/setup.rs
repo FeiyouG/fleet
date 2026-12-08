@@ -36,9 +36,11 @@ fn status_of(a: &dyn AgentAdapter) -> Option<HookStatus> {
             path,
             events,
             command,
+            held,
         } => {
             let root = hooks::read_settings(&path).unwrap_or(serde_json::json!({}));
-            let ok = hooks::hooks_installed(&root, events, &command);
+            let ok = hooks::hooks_installed(&root, events, &command)
+                && hooks::held_installed(&root, held, &command);
             Some(HookStatus {
                 agent: a.name().into(),
                 path: path.display().to_string(),
@@ -66,9 +68,11 @@ pub fn install(adapters: &[Box<dyn AgentAdapter>]) -> Result<Vec<HookStatus>> {
                 path,
                 events,
                 command,
+                held,
             }) => {
                 let mut root = hooks::read_settings(&path)?;
                 hooks::merge_hooks(&mut root, events, &command);
+                hooks::merge_held_hooks(&mut root, held, &command);
                 hooks::write_settings(&path, &root)?;
             }
         }

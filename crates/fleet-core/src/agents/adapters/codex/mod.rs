@@ -202,6 +202,7 @@ impl AgentAdapter for Codex {
             path: hooks_path(),
             events: crate::agents::interfaces::hooks::EVENTS,
             command: "fleet agent-hook codex".into(),
+            held: &[],
         })
     }
 }

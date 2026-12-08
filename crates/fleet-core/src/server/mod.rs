@@ -14,6 +14,7 @@
 //! shows (filters, grouping, folds) is the client's own and never reaches the server.
 
 pub mod api;
+pub mod chat;
 pub mod client;
 pub mod discovery;
 pub mod openapi;
@@ -198,6 +199,8 @@ pub struct State {
     pub token: String,
     /// Plans shown to a client, until it applies them (`ops`).
     pub plans: ops::Plans,
+    /// Live agent chats, by address (`chat`).
+    pub chats: chat::Hubs,
     /// Creates by `Idempotency-Key` (`ops`).
     pub idempotency: ops::Idempotency,
     /// Run a tick now (a client attached after idling).
@@ -401,6 +404,7 @@ pub async fn run(cfg: Config, opts: Opts) -> Result<()> {
         url: url.clone(),
         token,
         plans: Default::default(),
+        chats: Default::default(),
         idempotency: Default::default(),
         wake: Notify::new(),
         shutdown: Notify::new(),
@@ -685,6 +689,7 @@ mod tests {
             url: String::new(),
             token: String::new(),
             plans: Default::default(),
+            chats: Default::default(),
             idempotency: Default::default(),
             wake: Notify::new(),
             shutdown: Notify::new(),

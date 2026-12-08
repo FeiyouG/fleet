@@ -130,6 +130,96 @@ export interface AgentView {
   untracked: boolean;
 }
 
+/** What a harness lets the chat do. The app hides what is off. */
+export interface Capabilities {
+  interrupt: boolean;
+  /** Text arrives while the agent writes it (else per finished message). */
+  live_text: boolean;
+  permissions: boolean;
+  questions: boolean;
+  send: boolean;
+}
+
+export type ChatItem = ({
+  at: string | null;
+  id: string;
+} & {
+  kind: "user";
+  text: string;
+}) | ({
+  at: string | null;
+  id: string;
+} & {
+  kind: "assistant";
+  text: string;
+}) | ({
+  at: string | null;
+  id: string;
+} & {
+  kind: "reasoning";
+  text: string;
+}) | ({
+  at: string | null;
+  id: string;
+} & {
+  /** The call's input, as the harness gave it. */
+  input: unknown;
+  kind: "tool";
+  name: string;
+  output: string;
+  status: ToolStatus;
+  /** One line saying what it did (`ls -la`, `src/main.rs`). */
+  title: string;
+}) | ({
+  at: string | null;
+  id: string;
+} & {
+  detail: string;
+  kind: "permission";
+  options: PromptOption[];
+  /** The harness's id for the request. */
+  request: string;
+  state: PromptState;
+  title: string;
+}) | ({
+  at: string | null;
+  id: string;
+} & {
+  kind: "question";
+  questions: Question[];
+  request: string;
+  state: PromptState;
+}) | ({
+  at: string | null;
+  id: string;
+} & {
+  items: TodoItem[];
+  kind: "todo";
+}) | ({
+  at: string | null;
+  id: string;
+} & {
+  kind: "notice";
+  text: string;
+});
+
+export type ChatStatus = ("idle" | "working") | "waiting" | "stopped";
+
+/** A change to a conversation, as the server streams it. */
+export type ChatUpdate = {
+  conversation: Conversation;
+  type: "reset";
+} | {
+  item: ChatItem;
+  type: "upsert";
+} | {
+  id: string;
+  type: "remove";
+} | {
+  status: ChatStatus;
+  type: "status";
+};
+
 export type Ci = "passed" | "failed" | "running" | "none";
 
 /** Closing a worktree or cloud task. */
@@ -169,6 +259,15 @@ export interface ConfigInfo {
   projects: ProjectInfo[];
   tasks: PresetInfo[];
   warnings: string[];
+}
+
+export interface Conversation {
+  address: string;
+  capabilities: Capabilities;
+  harness: string;
+  items: ChatItem[];
+  session_id: string | null;
+  status: ChatStatus;
 }
 
 export interface Created {
@@ -372,6 +471,11 @@ export interface PaneItemList {
 /** Who paused a machine. */
 export type PausedBy = "idle" | "max_run" | "user";
 
+export interface PermissionAnswer {
+  /** One of the permission item's option ids. */
+  option: string;
+}
+
 export interface PresetInfo {
   label: string;
   name: string;
@@ -425,9 +529,35 @@ export interface Projects {
   pinned: string[];
 }
 
+export interface PromptOption {
+  /** What to send back to answer with this option. */
+  id: string;
+  label: string;
+}
+
+/** Where a prompt stands. */
+export type PromptState = "answered" | "open" | "elsewhere";
+
 export interface Pull {
   /** The workspace to take commits from (same machine), else the task branch. */
   from?: string | null;
+}
+
+export interface Question {
+  header: string;
+  multiple: boolean;
+  options: QuestionOption[];
+  question: string;
+}
+
+export interface QuestionAnswer {
+  /** Per question, in order, the chosen labels (a free answer is a label too). */
+  answers: string[][];
+}
+
+export interface QuestionOption {
+  description: string;
+  label: string;
 }
 
 /** `POST /v1/refresh`: which caches to drop before the tick it triggers. */
@@ -631,6 +761,14 @@ export interface Threads {
   total: number;
   unresolved: number;
 }
+
+export interface TodoItem {
+  /** `pending`, `in_progress`, `completed`, `cancelled`. */
+  status: string;
+  text: string;
+}
+
+export type ToolStatus = "pending" | "running" | "done" | "error";
 
 /**
  * `GET /v1/workspaces`: one checkout on one machine, its agent record (with `run_key`

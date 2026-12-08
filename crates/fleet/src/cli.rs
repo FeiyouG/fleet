@@ -159,7 +159,12 @@ enum Cmd {
     },
     /// Hook handler run by Claude Code / Codex (reads the event JSON on stdin). Not for humans.
     #[command(hide = true, name = "agent-hook")]
-    AgentHook { agent: String },
+    AgentHook {
+        agent: String,
+        /// Wait for the chat to answer this prompt (synchronous hook).
+        #[arg(long)]
+        hold: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1372,7 +1377,7 @@ async fn dispatch(cli: Cli, cfg: Config) -> Result<()> {
             }
             Ok(())
         }
-        Cmd::AgentHook { agent } => cmd::agent_hook::run(&agent),
+        Cmd::AgentHook { agent, hold } => cmd::agent_hook::run(&agent, hold),
         Cmd::Keys => {
             let proj = project.as_deref().and_then(|p| cfg.project(p));
             let km = tui::keys::Keymap::from_config(&cfg, proj);

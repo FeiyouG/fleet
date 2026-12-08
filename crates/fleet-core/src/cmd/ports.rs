@@ -251,15 +251,19 @@ mod tests {
             .current_dir(ws.path())
             .spawn()
             .unwrap();
-        let mut h = None;
-        for _ in 0..50 {
-            h = holder(&on, port).await;
-            if h.is_some() {
+        // Wait until the listener is fully visible (its cwd and name can lag under load).
+        let mut ready = false;
+        for _ in 0..100 {
+            if holder(&on, port)
+                .await
+                .is_some_and(|h| owned_by(&h, "opencode", &[ws.path().into()]))
+            {
+                ready = true;
                 break;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        assert!(h.is_some(), "listener up");
+        assert!(ready, "listener up");
         let q = super::super::quiet();
         let mine = plan(&on, Some(port), "opencode", &[ws.path().into()], &q)
             .await

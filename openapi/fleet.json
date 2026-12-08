@@ -557,6 +557,327 @@
         ],
         "type": "object"
       },
+      "Capabilities": {
+        "description": "What a harness lets the chat do. The app hides what is off.",
+        "properties": {
+          "interrupt": {
+            "type": "boolean"
+          },
+          "live_text": {
+            "description": "Text arrives while the agent writes it (else per finished message).",
+            "type": "boolean"
+          },
+          "permissions": {
+            "type": "boolean"
+          },
+          "questions": {
+            "type": "boolean"
+          },
+          "send": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "send",
+          "interrupt",
+          "permissions",
+          "questions",
+          "live_text"
+        ],
+        "type": "object"
+      },
+      "ChatItem": {
+        "oneOf": [
+          {
+            "properties": {
+              "kind": {
+                "const": "user",
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "text"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "assistant",
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "text"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "reasoning",
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "text"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "input": {
+                "description": "The call's input, as the harness gave it."
+              },
+              "kind": {
+                "const": "tool",
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "output": {
+                "default": "",
+                "type": "string"
+              },
+              "status": {
+                "$ref": "#/components/schemas/ToolStatus"
+              },
+              "title": {
+                "description": "One line saying what it did (`ls -la`, `src/main.rs`).",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "name",
+              "title",
+              "status",
+              "input",
+              "output"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "detail": {
+                "default": "",
+                "type": "string"
+              },
+              "kind": {
+                "const": "permission",
+                "type": "string"
+              },
+              "options": {
+                "items": {
+                  "$ref": "#/components/schemas/PromptOption"
+                },
+                "type": "array"
+              },
+              "request": {
+                "description": "The harness's id for the request.",
+                "type": "string"
+              },
+              "state": {
+                "$ref": "#/components/schemas/PromptState"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "request",
+              "title",
+              "detail",
+              "options",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "question",
+                "type": "string"
+              },
+              "questions": {
+                "items": {
+                  "$ref": "#/components/schemas/Question"
+                },
+                "type": "array"
+              },
+              "request": {
+                "type": "string"
+              },
+              "state": {
+                "$ref": "#/components/schemas/PromptState"
+              }
+            },
+            "required": [
+              "kind",
+              "request",
+              "questions",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "items": {
+                "items": {
+                  "$ref": "#/components/schemas/TodoItem"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "const": "todo",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "items"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "notice",
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "text"
+            ],
+            "type": "object"
+          }
+        ],
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "at"
+        ],
+        "type": "object"
+      },
+      "ChatStatus": {
+        "oneOf": [
+          {
+            "enum": [
+              "idle",
+              "working"
+            ],
+            "type": "string"
+          },
+          {
+            "const": "waiting",
+            "description": "A permission prompt or a question waits for you.",
+            "type": "string"
+          },
+          {
+            "const": "stopped",
+            "description": "No run: the agent is stopped (restart it to talk to it).",
+            "type": "string"
+          }
+        ]
+      },
+      "ChatUpdate": {
+        "description": "A change to a conversation, as the server streams it.",
+        "oneOf": [
+          {
+            "properties": {
+              "conversation": {
+                "$ref": "#/components/schemas/Conversation"
+              },
+              "type": {
+                "const": "reset",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "conversation"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "item": {
+                "$ref": "#/components/schemas/ChatItem"
+              },
+              "type": {
+                "const": "upsert",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "item"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "type": {
+                "const": "remove",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "id"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "status": {
+                "$ref": "#/components/schemas/ChatStatus"
+              },
+              "type": {
+                "const": "status",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "status"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "Ci": {
         "enum": [
           "passed",
@@ -722,6 +1043,43 @@
           "tasks",
           "default_preset",
           "warnings"
+        ],
+        "type": "object"
+      },
+      "Conversation": {
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "capabilities": {
+            "$ref": "#/components/schemas/Capabilities"
+          },
+          "harness": {
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ChatItem"
+            },
+            "type": "array"
+          },
+          "session_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/ChatStatus"
+          }
+        },
+        "required": [
+          "address",
+          "harness",
+          "session_id",
+          "status",
+          "capabilities",
+          "items"
         ],
         "type": "object"
       },
@@ -1578,6 +1936,18 @@
           }
         ]
       },
+      "PermissionAnswer": {
+        "properties": {
+          "option": {
+            "description": "One of the permission item's option ids.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "option"
+        ],
+        "type": "object"
+      },
       "PresetInfo": {
         "properties": {
           "label": {
@@ -1735,6 +2105,43 @@
         ],
         "type": "object"
       },
+      "PromptOption": {
+        "properties": {
+          "id": {
+            "description": "What to send back to answer with this option.",
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label"
+        ],
+        "type": "object"
+      },
+      "PromptState": {
+        "description": "Where a prompt stands.",
+        "oneOf": [
+          {
+            "enum": [
+              "answered"
+            ],
+            "type": "string"
+          },
+          {
+            "const": "open",
+            "description": "Waiting for an answer here.",
+            "type": "string"
+          },
+          {
+            "const": "elsewhere",
+            "description": "To be answered in the harness's own TUI (released to it, or this chat cannot).",
+            "type": "string"
+          }
+        ]
+      },
       "Pull": {
         "properties": {
           "from": {
@@ -1745,6 +2152,68 @@
             ]
           }
         },
+        "type": "object"
+      },
+      "Question": {
+        "properties": {
+          "header": {
+            "default": "",
+            "type": "string"
+          },
+          "multiple": {
+            "default": false,
+            "type": "boolean"
+          },
+          "options": {
+            "items": {
+              "$ref": "#/components/schemas/QuestionOption"
+            },
+            "type": "array"
+          },
+          "question": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "header",
+          "question",
+          "options",
+          "multiple"
+        ],
+        "type": "object"
+      },
+      "QuestionAnswer": {
+        "properties": {
+          "answers": {
+            "description": "Per question, in order, the chosen labels (a free answer is a label too).",
+            "items": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "answers"
+        ],
+        "type": "object"
+      },
+      "QuestionOption": {
+        "properties": {
+          "description": {
+            "default": "",
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "description"
+        ],
         "type": "object"
       },
       "Refresh": {
@@ -2524,6 +2993,31 @@
         ],
         "type": "object"
       },
+      "TodoItem": {
+        "properties": {
+          "status": {
+            "description": "`pending`, `in_progress`, `completed`, `cancelled`.",
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "status"
+        ],
+        "type": "object"
+      },
+      "ToolStatus": {
+        "enum": [
+          "pending",
+          "running",
+          "done",
+          "error"
+        ],
+        "type": "string"
+      },
       "WorkspaceItem": {
         "description": "`GET /v1/workspaces`: one checkout on one machine, its agent record (with `run_key`\npointing at its live run) and its terminals.",
         "properties": {
@@ -3086,6 +3580,92 @@
         "summary": "Files the workspace changed"
       }
     },
+    "/v1/addresses/{address}/chat": {
+      "get": {
+        "operationId": "chat",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "address",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Conversation"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "The agent's conversation, whatever its harness"
+      }
+    },
+    "/v1/addresses/{address}/chat/events": {
+      "get": {
+        "operationId": "chat_events",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "address",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatUpdate"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "Server-Sent Events `chat`, each a ChatUpdate (a reset first)"
+      }
+    },
     "/v1/addresses/{address}/close-plans": {
       "post": {
         "operationId": "close_address_plan",
@@ -3137,6 +3717,42 @@
           }
         },
         "summary": "Plan `fleet close <address>`"
+      }
+    },
+    "/v1/addresses/{address}/interrupt": {
+      "post": {
+        "operationId": "interrupt",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "address",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "Stop the agent's current turn"
       }
     },
     "/v1/addresses/{address}/messages": {
@@ -3277,6 +3893,60 @@
         "summary": "Models the agent can switch to"
       }
     },
+    "/v1/addresses/{address}/permissions/{id}": {
+      "post": {
+        "operationId": "answer_permission",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "address",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PermissionAnswer"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "Answer a permission prompt with one of its options"
+      }
+    },
     "/v1/addresses/{address}/pull": {
       "post": {
         "operationId": "pull",
@@ -3364,6 +4034,96 @@
           }
         },
         "summary": "Push the workspace"
+      }
+    },
+    "/v1/addresses/{address}/questions/{id}": {
+      "post": {
+        "operationId": "answer_question",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "address",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QuestionAnswer"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "Answer a question: the chosen labels per question"
+      }
+    },
+    "/v1/addresses/{address}/release": {
+      "post": {
+        "operationId": "release",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "address",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "Hand prompts held for the chat to the harness's own TUI"
       }
     },
     "/v1/addresses/{address}/restart": {
