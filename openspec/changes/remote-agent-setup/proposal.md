@@ -12,6 +12,11 @@ A cloud agent should start like a laptop one or not at all, with a reason that s
 
 ## What Changes
 
+- **Pushed opencode logins work.** `strip_refresh` emptied nothing, it deleted the `refresh`
+  key, and opencode drops an OAuth login without that key. Every Anthropic and OpenAI login
+  fleet pushed was therefore ignored on the machine: the actual cause of the Duo fallback.
+  The key now stays with an empty value (edits the open `portable-credentials` change).
+
 - **Skills reach the machine.** Starting a workspace on a cloud machine copies each of the
   task's skill folders (symlinks resolved, `.git`/`node_modules` left out) into the harness's
   first skill folder under the machine's home (`~/.config/opencode/skills/<name>`), every

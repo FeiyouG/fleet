@@ -372,7 +372,7 @@ credentials = {
 | `path` | target | a file in the machine's home (a `file` source under `~` defaults to the same path) |
 | `git` | target | a host or a list (`"gitlab.example.com"`): git over HTTPS to it uses this token |
 | `git_user` | option | the user name sent with it (default `x-access-token` on GitHub, `x-token-auth` on Bitbucket, `oauth2` elsewhere) |
-| `strip_refresh` | option | removes OAuth refresh tokens, so only this computer renews the login |
+| `strip_refresh` | option | empties OAuth refresh tokens (the key stays: opencode ignores a login without it), so only this computer renews the login |
 
 The two keychain items are made once with `security add-generic-password -a "$USER" -s
 fleet-gitlab -w` (paste at the prompt). Use a GitLab personal access token (`api`,
