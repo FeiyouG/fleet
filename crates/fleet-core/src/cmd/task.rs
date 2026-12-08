@@ -160,14 +160,26 @@ pub async fn place_of(cfg: &Config, ws: &WorkspaceRec, project: &Project) -> Res
     let adapter = adapter_for(&profile)?;
     adapter.resume(&ws.machine_id).await.ok();
     let layout = remote::Layout::new(&profile, &project.name);
-    Ok(Place {
+    let place = Place {
         id: ws.machine_id.clone(),
         name: ws.machine_name.clone(),
         adapter,
         repo: layout.repo.clone(),
         wt_dir: layout.workdir.join("wt"),
         profile,
-    })
+    };
+    // A rename that waited for this machine is applied now that fleet reaches it (spec:
+    // tasks, "Safe rename").
+    let has_pending = Registry::open()
+        .and_then(|r| r.pending())
+        .map(|v| v.iter().any(|p| p.record_id == ws.id && p.kind == "rename"))
+        .unwrap_or(false);
+    if has_pending && place.on().run(&["true"], None).await.is_ok() {
+        super::rename::apply_pending(&place, ws, &super::quiet())
+            .await
+            .ok();
+    }
+    Ok(place)
 }
 
 pub fn host_ref(ws: &WorkspaceRec) -> HostRef {

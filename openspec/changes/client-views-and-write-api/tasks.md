@@ -7,11 +7,11 @@
 
 ## 2. Safe rename
 
-- [ ] 2.1 Check targets before any change; accept and remove only the task's own old symlinks
-- [ ] 2.2 Canonical paths; re-point every old symlink at the new folder
-- [ ] 2.3 Undo done steps when a later one fails
-- [ ] 2.4 Call `apply_pending` when a machine is reached; a second rename replaces a pending target
-- [ ] 2.5 Tests: rename twice, rename back, target is another task's old symlink, failure rollback; e2e rename twice
+- [x] 2.1 Check targets before any change; accept and remove only the task's own old symlinks
+- [x] 2.2 Canonical paths; re-point every old symlink at the new folder
+- [x] 2.3 Undo done steps when a later one fails
+- [x] 2.4 Call `apply_pending` when a machine is reached; a second rename replaces a pending target
+- [x] 2.5 Tests: rename twice, rename back, target is another task's old symlink, failure rollback; e2e rename twice
 
 ## 3. Client-owned views
 

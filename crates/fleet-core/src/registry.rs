@@ -946,7 +946,11 @@ impl Registry {
             .with_context(|| format!("no workspace {ws_id}"))?;
         if let Some(p) = new_path {
             let mut old = w.old_paths.clone();
-            old.push(w.path.clone());
+            // Renamed back to an old name: that path is the folder again, not an alias.
+            old.retain(|o| o != p && o != &w.path);
+            if w.path != p {
+                old.push(w.path.clone());
+            }
             self.conn.execute(
                 "update workspaces set path = ?1, old_paths = ?2 where id = ?3",
                 params![p.to_string_lossy(), paths_str(&old), ws_id],
@@ -1699,6 +1703,12 @@ mod tests {
         assert_eq!(f.old_paths, vec![PathBuf::from("/w/wip-x")]);
         assert_eq!(f.tmux_session, "fix-limit");
         assert_eq!(r.tasks_for_path(Path::new("/w/wip-x")).unwrap().len(), 1);
+        // Renamed back: the old path is the folder again, the other one an alias.
+        r.move_workspace(&w.id, Some(Path::new("/w/wip-x")), None, None)
+            .unwrap();
+        let w = r.workspace(&w.id).unwrap().unwrap();
+        assert_eq!(w.path, PathBuf::from("/w/wip-x"));
+        assert_eq!(w.old_paths, vec![PathBuf::from("/w/fix-limit")]);
         std::fs::remove_dir_all(&dir).ok();
     }
 

@@ -489,7 +489,14 @@ to pick a name and run `fleet task rename wip-xxxx fix-sfs-content-type`, which 
 branch (while it is not pushed), moves the checkouts (leaving a symlink at the old path while
 the agent is alive), renames the host sessions and updates the registry. A machine that is
 offline gets the rename when it is next reachable (`fleet show` lists it as pending). With
-`--name`, everything is named up front.
+`--name`, everything is named up front. Renaming again or back is safe: every old path stays
+a symlink straight to the current folder, a name whose folder is taken (say another task's
+old symlink) is refused before anything changes, and a rename that fails half way is taken
+back.
+
+An opencode agent listens on a port of its own (`--port`). Before every start and restart
+fleet checks it: a leftover run of the same agent still holding it is stopped first, and a
+port taken by another program is swapped for a free one.
 
 A second agent on the same task: `fleet agent add fix-sfs --name tester --agent claude`. It gets
 its own checkout (on this machine, a local branch `fix/sfs+tester`; `--machine instabox` puts it
