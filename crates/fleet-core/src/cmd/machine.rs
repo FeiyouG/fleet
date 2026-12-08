@@ -437,7 +437,7 @@ pub async fn build_snapshot(
             .await?;
         }
         // The build task's own state must not ride along into every machine.
-        on.bash("rm -f ~/.config/fleet/machine.json; pkill -f 'fleet machine publish' || true")
+        on.bash("rm -f ~/.config/fleet/machine.json; pkill -f '[f]leet machine publish' || true")
             .await?;
         // A snapshot never holds credentials.
         log("remove credentials");

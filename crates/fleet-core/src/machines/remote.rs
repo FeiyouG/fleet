@@ -238,7 +238,7 @@ first=$(ls "$d/agents" | head -1 | sed 's/\.lua$//')
 {{ echo "return {{"; echo "  agents = {{"; cat "$d"/agents/*.lua; echo "  }},";
    echo "  defaults = {{ agent = \"$first\" }},"; echo "  projects = {{"; cat "$d"/projects/*.lua; echo "  }},"; echo "}}"; }} > "$d/init.lua"
 if command -v fleet >/dev/null 2>&1 && [ -n "${{{key_env}:-}}" ]; then
-  pgrep -f 'fleet machine publish' >/dev/null 2>&1 || {{ mkdir -p ~/.local/share/fleet; nohup fleet machine publish >~/.local/share/fleet/publish.log 2>&1 </dev/null & }}
+  pgrep -f '[f]leet machine publish' >/dev/null 2>&1 || {{ mkdir -p ~/.local/share/fleet; nohup fleet machine publish >~/.local/share/fleet/publish.log 2>&1 </dev/null & }}
   echo publishing
 fi
 "#,
