@@ -227,28 +227,12 @@ pub enum Section<'a> {
 
 /// The status bucket of a worktree (or an outside-repo group).
 pub fn bucket_overall(o: Overall) -> StatusFilter {
-    match o {
-        Overall::NeedsYou => StatusFilter::NeedsYou,
-        Overall::Failed => StatusFilter::Failed,
-        Overall::Ready => StatusFilter::Ready,
-        Overall::Merged => StatusFilter::Merged,
-        Overall::Working => StatusFilter::Working,
-        Overall::Idle | Overall::Dead => StatusFilter::Idle,
-    }
+    StatusFilter::of_overall(o)
 }
 
 /// An agent's own state first (waiting, working), else its worktree's.
 pub fn bucket_agent(a: Activity, overall: Overall) -> StatusFilter {
-    if a.is_waiting() {
-        StatusFilter::NeedsYou
-    } else if a == Activity::Working {
-        StatusFilter::Working
-    } else {
-        match bucket_overall(overall) {
-            StatusFilter::NeedsYou | StatusFilter::Working => StatusFilter::Idle,
-            b => b,
-        }
-    }
+    StatusFilter::of_agent(a, overall)
 }
 
 /// When fleet created the task living in `path` (sort by created).

@@ -7,6 +7,7 @@ pub mod agents;
 pub mod cmd;
 pub mod config;
 pub mod credentials;
+pub mod filter;
 pub mod hosts;
 pub mod join;
 pub mod lists;

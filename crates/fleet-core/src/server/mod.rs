@@ -9,12 +9,14 @@
 //! `exit-unattached`); `POST /v1/persist` turns that off (what detach does); `fleet server
 //! start` runs a persistent one; `fleet server kill` ends it.
 //!
-//! Only reads go over the wire. Writes (start, send, stop, close) stay in the client process
-//! and show up in the next snapshot.
+//! Reads are lists; writes are the routes of [`ops`] (create, rename, send, stop, restart,
+//! close…), run here through the same `cmd` functions the CLI and the TUI call. What a client
+//! shows (filters, grouping, folds) is the client's own and never reaches the server.
 
 pub mod api;
 pub mod client;
 pub mod discovery;
+pub mod ops;
 
 use crate::config::Config;
 use crate::model::Fleet;
@@ -124,6 +126,8 @@ pub enum Event {
 pub struct Published {
     pub taken_at: Option<DateTime<Utc>>,
     pub lists: Vec<(&'static str, String, bytes::Bytes)>,
+    /// The lists themselves, for filtered requests (`crate::filter`).
+    pub data: Arc<crate::lists::Lists>,
 }
 
 impl Published {
@@ -140,6 +144,7 @@ impl Published {
         Self {
             taken_at: f.taken_at,
             lists,
+            data: Arc::new(l),
         }
     }
 
@@ -189,6 +194,10 @@ pub struct State {
     pub opts: Opts,
     pub url: String,
     pub token: String,
+    /// Plans shown to a client, until it applies them (`ops`).
+    pub plans: ops::Plans,
+    /// Creates by `Idempotency-Key` (`ops`).
+    pub idempotency: ops::Idempotency,
     /// Run a tick now (a client attached after idling).
     pub wake: Notify,
     /// Stop serving and exit.
@@ -387,6 +396,8 @@ pub async fn run(cfg: Config, opts: Opts) -> Result<()> {
         opts: opts.clone(),
         url: url.clone(),
         token,
+        plans: Default::default(),
+        idempotency: Default::default(),
         wake: Notify::new(),
         shutdown: Notify::new(),
     });
@@ -636,6 +647,8 @@ mod tests {
             },
             url: String::new(),
             token: String::new(),
+            plans: Default::default(),
+            idempotency: Default::default(),
             wake: Notify::new(),
             shutdown: Notify::new(),
         }

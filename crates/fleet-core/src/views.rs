@@ -113,6 +113,50 @@ impl StatusFilter {
             }
         }
     }
+    /// The wire name (`needs_you`, …), as in query strings.
+    pub fn parse(s: &str) -> Option<StatusFilter> {
+        serde_json::from_value(serde_json::Value::String(s.to_string())).ok()
+    }
+
+    /// A worktree's or task's overall status.
+    pub fn of_overall(o: crate::model::Overall) -> StatusFilter {
+        use crate::model::Overall;
+        match o {
+            Overall::NeedsYou => StatusFilter::NeedsYou,
+            Overall::Failed => StatusFilter::Failed,
+            Overall::Ready => StatusFilter::Ready,
+            Overall::Merged => StatusFilter::Merged,
+            Overall::Working => StatusFilter::Working,
+            Overall::Idle | Overall::Dead => StatusFilter::Idle,
+        }
+    }
+
+    /// An agent's own state first (waiting, working), else its worktree's.
+    pub fn of_agent(a: crate::model::Activity, overall: crate::model::Overall) -> StatusFilter {
+        if a.is_waiting() {
+            StatusFilter::NeedsYou
+        } else if a == crate::model::Activity::Working {
+            StatusFilter::Working
+        } else {
+            match Self::of_overall(overall) {
+                StatusFilter::NeedsYou | StatusFilter::Working => StatusFilter::Idle,
+                b => b,
+            }
+        }
+    }
+
+    /// A review on its own (no local worktree).
+    pub fn of_review(s: crate::model::ReviewStatus) -> StatusFilter {
+        use crate::model::ReviewStatus;
+        match s {
+            ReviewStatus::Merged => StatusFilter::Merged,
+            ReviewStatus::CiFailed | ReviewStatus::Conflicts => StatusFilter::Failed,
+            ReviewStatus::Approved | ReviewStatus::Mergeable => StatusFilter::Ready,
+            ReviewStatus::Closed => StatusFilter::Idle,
+            ReviewStatus::Open | ReviewStatus::Draft => StatusFilter::Working,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             StatusFilter::NeedsYou => "needs you",

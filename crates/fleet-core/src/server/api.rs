@@ -15,7 +15,8 @@
 //! ```
 
 use super::{Event, State};
-use axum::extract::{Path as AxPath, State as AxState};
+use axum::extract::rejection::QueryRejection;
+use axum::extract::{Path as AxPath, Query, State as AxState};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
@@ -41,10 +42,17 @@ pub fn router(state: Arc<State>) -> Router {
     for name in crate::lists::RESOURCES {
         r = r.route(
             &format!("/v1/{name}"),
-            get(move |st: AxState<Arc<State>>, h: HeaderMap| list(st, h, name)),
+            get(
+                move |st: AxState<Arc<State>>,
+                      h: HeaderMap,
+                      q: Result<Query<crate::filter::ListQuery>, QueryRejection>| {
+                    list(st, h, q, name)
+                },
+            ),
         );
     }
-    r.layer(middleware::from_fn_with_state(state.clone(), auth))
+    r.merge(super::ops::routes())
+        .layer(middleware::from_fn_with_state(state.clone(), auth))
         // Server-Sent Events are never compressed (tower-http skips text/event-stream).
         .layer(tower_http::compression::CompressionLayer::new())
         .with_state(state)
@@ -63,16 +71,14 @@ async fn auth(
         .map(|t| t.trim() == st.token)
         .unwrap_or(false);
     if !ok {
-        return (
+        return problem(
             StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({
-                "error": format!(
-                    "missing or wrong token; the server's token is in {}",
-                    super::discovery::token_path().display()
-                )
-            })),
-        )
-            .into_response();
+            "unauthorized",
+            format!(
+                "missing or wrong token; the server's token is in {}",
+                super::discovery::token_path().display()
+            ),
+        );
     }
     st.served.fetch_add(1, Ordering::Relaxed);
     next.run(req).await
@@ -82,13 +88,36 @@ async fn health(AxState(st): AxState<Arc<State>>) -> Json<super::Health> {
     Json(st.health())
 }
 
-/// One list of the last snapshot. Right after start there is none yet: wait for the first
-/// tick (bounded).
+/// An error as `application/problem+json` (RFC 9457). `error` repeats `detail` for clients of
+/// 0.4, which read that field.
+pub fn problem(status: StatusCode, title: &str, detail: impl Into<String>) -> Response {
+    let detail = detail.into();
+    (
+        status,
+        [(header::CONTENT_TYPE, "application/problem+json")],
+        Json(serde_json::json!({
+            "type": "about:blank",
+            "title": title,
+            "status": status.as_u16(),
+            "detail": detail,
+            "error": detail,
+        })),
+    )
+        .into_response()
+}
+
+/// One list of the last snapshot, filtered by the query (spec: server, "Filtered lists").
+/// Right after start there is none yet: wait for the first tick (bounded).
 async fn list(
     AxState(st): AxState<Arc<State>>,
     headers: HeaderMap,
+    query: Result<Query<crate::filter::ListQuery>, QueryRejection>,
     name: &'static str,
 ) -> Response {
+    let query = match query {
+        Ok(Query(q)) => q,
+        Err(e) => return problem(StatusCode::BAD_REQUEST, "bad query", e.body_text()),
+    };
     let mut rx = st.published.subscribe();
     let waited = tokio::time::timeout(Duration::from_secs(60), rx.wait_for(|v| v.is_some())).await;
     let p = match waited {
@@ -101,28 +130,35 @@ async fn list(
     let Some((_, etag, body)) = p.get(name) else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    let (etag, body) = if query.is_empty() {
+        (etag.clone(), body.clone())
+    } else {
+        let cx = crate::filter::Context::of(&st.engine().config);
+        match crate::filter::body(&p.data, name, &query, &cx) {
+            Ok(b) => (super::etag(&b), Bytes::from(b)),
+            Err(e) => return problem(StatusCode::BAD_REQUEST, "bad filter", e),
+        }
+    };
     let matches = headers
         .get(header::IF_NONE_MATCH)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.split(',').any(|t| t.trim() == etag));
     if matches {
-        return (StatusCode::NOT_MODIFIED, [(header::ETAG, etag.clone())]).into_response();
+        return (StatusCode::NOT_MODIFIED, [(header::ETAG, etag)]).into_response();
     }
     (
         [
             (header::CONTENT_TYPE, "application/json".to_string()),
-            (header::ETAG, etag.clone()),
+            (header::ETAG, etag),
         ],
-        body.clone(),
+        body,
     )
         .into_response()
 }
 
 /// `GET /v1/reviews/{key}`: one MR/PR in detail, from the forge (cached).
 async fn review_detail(AxState(st): AxState<Arc<State>>, AxPath(key): AxPath<String>) -> Response {
-    let err = |code: StatusCode, msg: String| {
-        (code, Json(serde_json::json!({ "error": msg }))).into_response()
-    };
+    let err = |code: StatusCode, msg: String| problem(code, "review", msg);
     let Some((source, id)) = key.rsplit_once('!') else {
         return err(StatusCode::NOT_FOUND, format!("no review {key}"));
     };
@@ -150,11 +186,11 @@ async fn review_detail(AxState(st): AxState<Arc<State>>, AxPath(key): AxPath<Str
 }
 
 fn no_snapshot() -> Response {
-    (
+    problem(
         StatusCode::SERVICE_UNAVAILABLE,
-        Json(serde_json::json!({ "error": "no snapshot yet" })),
+        "no snapshot yet",
+        "the server has not finished its first snapshot",
     )
-        .into_response()
 }
 
 /// The `data` of one `changed` event. A lagged client missed ticks, and with them which lists
