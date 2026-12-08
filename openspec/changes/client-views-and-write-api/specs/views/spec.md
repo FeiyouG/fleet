@@ -52,9 +52,10 @@ In the TUI, `S` SHALL cycle the sort, `]s` and `[s` SHALL cycle the status filte
 back (all, needs you, working, idle, ready, failed, merged), `]t` and `[t` SHALL cycle the task
 scope through the open tasks in the current project scope and back to all, and the leader
 submenu `view` (shipped `Space v`) SHALL offer group (`g`), status filter (`s`), pin (`p`),
-move project up and down (`K`, `J`) and reset (`r`). The leader key `f` outside the Reviews
-tab SHALL open a filter picker listing projects, tasks, machines and statuses, narrowed as the
-user types; choosing an entry sets that scope, and choosing "all" under a kind clears it.
+move project up and down (`K`, `J`), reset (`r`) and a filter picker (`f`) listing projects,
+tasks, machines and statuses, narrowed as the user types; choosing an entry sets that scope,
+and choosing "all" under a kind clears it. A project or machine scope that excludes the scoped
+task SHALL clear the task scope.
 After any of them the cursor SHALL stay on the row it was on, or on the last row when that row
 is filtered out. A cross-tab jump (`g a`, `g w`, `g v`) SHALL show the target's section for the
 session without changing the saved folds. The header SHALL show the group, the sort, and every
@@ -81,5 +82,5 @@ active filter and scope (status, project, task, machine) with the key that chang
 - **THEN** only the first open task of `fleet` and its agents and terminals show, and the header reads `task: <name> ]t`
 
 #### Scenario: Filter picker
-- **WHEN** the user presses `Space f` on the Agents tab, types `lap` and picks machine `laptop`
+- **WHEN** the user presses `Space v f` on the Agents tab, types `lap` and picks machine `laptop`
 - **THEN** only agents on `laptop` show and the header reads `machine: laptop`

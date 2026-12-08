@@ -19,6 +19,8 @@ return {
   ["goto.agents"] = "g a", ["goto.machines"] = "g m", ["goto.task"] = "g t", ["goto.review"] = "g v",
   ["project.prev"] = "[ p", ["project.next"] = "] p",
   ["machine.prev"] = "[ m", ["machine.next"] = "] m", ["filter.machine"] = "M",
+  ["status.prev"] = "[ s", ["status.next"] = "] s",
+  ["task_scope.prev"] = "[ t", ["task_scope.next"] = "] t",
   -- leader
   leader = "Space", tasks = "t", view = "v",
   -- leader menu (key after Space), by row type
@@ -36,8 +38,10 @@ return {
   -- server (leader menu, every row): leave the TUI and keep the fleet server running (tmux: prefix d).
   -- `q` quits; `Space q` quits and keeps the server.
   detach = "q",
-  -- view menu (key after Space v): how the current tab is organised; saved in views.json and
-  -- shared with the desktop app. `S` (sort) cycles status → updated → created → name.
+  -- view menu (key after Space v): how the current tab is organised; this TUI's own (saved in
+  -- <state dir>/tui.json, never shared). Pins and project order are fleet's and every client
+  -- shows them. `S` (sort) cycles status → updated → created → name.
   ["view.group"] = "g", ["view.status_filter"] = "s", ["view.pin"] = "p",
   ["view.project_up"] = "K", ["view.project_down"] = "J", ["view.reset"] = "r",
+  ["view.filter"] = "f",
 }

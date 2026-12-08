@@ -610,10 +610,21 @@ progress (dim cyan), `◆` plan / `?` question / `!` permission = needs you (yel
 branch, pull request) need a [Nerd Font](https://www.nerdfonts.com) in the terminal.
 
 **Machines:** `]m`/`[m` cycle the machine scope `all → each provider → all`; `M` pins the
-selected row's machine. The header shows both scopes: `project: … machine: …`.
+selected row's machine.
 
-**Projects:** `p`/`P` cycle `project1 → project2 → all`; under `all`, Tasks and Reviews get one
-foldable section per project plus "outside projects". `:project [name|all]` and `--project` set it.
+**Projects:** `]p`/`[p` cycle `project1 → project2 → all`; under `all`, Tasks and Reviews get one
+foldable section per project plus "outside projects". `*` scopes to the row's project;
+`:project [name|all]` and `--project` set it.
+
+**Tasks and status:** `]t`/`[t` scope Tasks and Agents to one open task (`task1 → … → all`, within
+the project and machine scope); `]s`/`[s` cycle the status filter of the current tab
+(`all → needs you → working → idle → ready → failed → merged`).
+
+**Filter picker:** `Space v f` lists every project, task, machine (and provider) and status;
+type to narrow (`task fix`, `lap`), `Enter` sets it, the "all …" entry of a kind clears it.
+
+The header always shows every scope and filter with the key that changes it, active ones
+highlighted: `project: all ]p  task: fix-a ]t  machine: all ]m  status: working ]s`.
 
 ### Organising views
 
@@ -626,7 +637,8 @@ take them from the old shared `~/.local/share/fleet/views.json`, which fleet no 
 - **group** by project (default), status (needs you, working, idle, ready, failed, merged),
   machine, or not at all: `Space v g` cycles it;
 - **sort** by status (needs you first, default), updated, created (newest task first) or name: `S`;
-- **status filter**: show only one status, `Space v s` cycles all → needs you → … → merged;
+- **status filter**: show only one status, `]s`/`[s` (or `Space v s`) cycle all → needs you → …
+  → merged;
 - **projects**: `Space v p` pins the row's project (★, always first), `Space v K` / `Space v J`
   move it up or down; folded sections stay folded (`g a`/`g w`/`g v` show the target's section
   without unfolding it for good); `Space v r` resets the tab.

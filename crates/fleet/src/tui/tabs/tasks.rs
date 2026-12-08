@@ -31,7 +31,7 @@ fn in_scope(app: &App, t: &TaskView) -> bool {
         .project
         .as_deref()
         .is_none_or(|p| t.project.as_deref() == Some(p));
-    machine_ok && project_ok
+    machine_ok && project_ok && super::in_task_scope(app, Some(&t.name))
 }
 
 /// Tasks of the scoped project(s) and machines, sorted.

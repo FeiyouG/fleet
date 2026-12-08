@@ -49,8 +49,8 @@
   fails when the committed copy is stale.
 - **The desktop app uses the server for writes** and keeps only the terminal (PTY) and
   windowing in its own process.
-- **TUI filtering.** `]s`/`[s` cycle the status filter, `]t`/`[t` scope to one task, `Space f`
-  (outside Reviews) opens a filter picker for project, task, machine and status, and the
+- **TUI filtering.** `]s`/`[s` cycle the status filter, `]t`/`[t` scope to one task, `Space v f`
+  opens a filter picker for project, task, machine and status, and the
   header always shows every active scope.
 - **Agent ports.** On start and restart fleet checks the agent's port. A stale process of
   that agent on it is stopped; a port held by anything else is replaced by a fresh one, which

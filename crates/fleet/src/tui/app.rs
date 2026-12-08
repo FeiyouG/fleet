@@ -654,15 +654,11 @@ impl App {
                 let g = self.prefs(self.tab).group.label();
                 self.set_status(format!("group: {g}"), false);
             }
-            ViewStatus => {
-                self.update_prefs(|p| p.status = StatusFilter::cycle(p.status));
-                let s = self
-                    .prefs(self.tab)
-                    .status
-                    .map(|s| s.label())
-                    .unwrap_or("all");
-                self.set_status(format!("status: {s}"), false);
-            }
+            ViewStatus | StatusNext => self.cycle_status(1),
+            StatusPrev => self.cycle_status(-1),
+            TaskScopeNext => self.cycle_task(1),
+            TaskScopePrev => self.cycle_task(-1),
+            ViewPicker => self.popup = Some(Popup::scope(self)),
             ViewPin => match self.selected_project_name() {
                 Some(p) => {
                     let mut on = false;
@@ -925,6 +921,7 @@ impl App {
             }
             SetFilter(s) => self.tabs.state_mut(self.tab).filter = s,
             SetProject(p) => self.set_project(p),
+            SetScope(kind, v) => self.set_scope(kind, v),
             StartReview(id) => self.start_review(id),
             RunCommand(line) => {
                 // `:project [name]` is handled in-process (it is TUI state, not a subcommand).
@@ -1481,10 +1478,106 @@ impl App {
 
     pub fn set_machine_scope(&mut self, s: tabs::MachineScope) {
         self.tabs.machine = s;
+        if let Some(t) = &self.tabs.task {
+            if !self.scopable_tasks().contains(t) {
+                self.tabs.task = None;
+            }
+        }
         for t in Tab::ALL {
             self.tabs.state_mut(t).selected = 0;
         }
         self.set_status(format!("machine: {}", self.tabs.machine.label()), false);
+    }
+
+    /// `] s` / `[ s`: all → needs you → … → merged → all, on this tab.
+    fn cycle_status(&mut self, dir: i32) {
+        let mut all: Vec<Option<StatusFilter>> = vec![None];
+        all.extend(StatusFilter::ALL.iter().copied().map(Some));
+        let cur = all
+            .iter()
+            .position(|s| *s == self.prefs(self.tab).status)
+            .unwrap_or(0) as i32;
+        let next = all[(cur + dir).rem_euclid(all.len() as i32) as usize];
+        self.set_status_filter(next);
+    }
+
+    pub fn set_status_filter(&mut self, s: Option<StatusFilter>) {
+        self.update_prefs(|p| p.status = s);
+        let s = s.map(|s| s.label()).unwrap_or("all");
+        self.set_status(format!("status: {s}"), false);
+    }
+
+    /// The open fleet tasks the task scope cycles through: those in the project and machine
+    /// scopes, by name.
+    pub fn scopable_tasks(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .fleet
+            .task_views
+            .iter()
+            .filter(|t| !t.untracked)
+            .filter(|t| {
+                self.tabs
+                    .project
+                    .as_deref()
+                    .is_none_or(|p| t.project.as_deref() == Some(p))
+            })
+            .filter(|t| {
+                t.workspaces.is_empty()
+                    || t.workspaces.iter().any(|w| {
+                        tabs::in_machine_scope(self, w.remote.then_some(w.machine_name.as_str()))
+                    })
+            })
+            .map(|t| t.name.clone())
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    /// Apply a filter-picker choice.
+    pub fn set_scope(&mut self, kind: crate::tui::popups::ScopeKind, v: Option<String>) {
+        use crate::tui::popups::ScopeKind;
+        match kind {
+            ScopeKind::Project => self.set_project(v),
+            ScopeKind::Task => self.set_task_scope(v),
+            ScopeKind::Machine => self.set_machine_scope(match v {
+                None => tabs::MachineScope::All,
+                Some(p) => match p.strip_prefix("provider:") {
+                    Some(p) => tabs::MachineScope::Provider(p.to_string()),
+                    None => tabs::MachineScope::Machine(p),
+                },
+            }),
+            ScopeKind::Status => self.set_status_filter(
+                v.and_then(|s| serde_json::from_value(serde_json::Value::String(s)).ok()),
+            ),
+        }
+    }
+
+    /// `] t` / `[ t`: task1 → task2 → … → all.
+    fn cycle_task(&mut self, dir: i32) {
+        let mut all: Vec<Option<String>> = self.scopable_tasks().into_iter().map(Some).collect();
+        if all.is_empty() {
+            self.set_status("no open task in scope".into(), true);
+            return;
+        }
+        all.push(None);
+        let cur = all
+            .iter()
+            .position(|n| *n == self.tabs.task)
+            .unwrap_or(all.len() - 1) as i32;
+        let next = (cur + dir).rem_euclid(all.len() as i32) as usize;
+        self.set_task_scope(all[next].clone());
+    }
+
+    pub fn set_task_scope(&mut self, t: Option<String>) {
+        self.tabs.task = t;
+        for t in Tab::ALL {
+            self.tabs.state_mut(t).selected = 0;
+        }
+        self.set_status(
+            format!("task: {}", self.tabs.task.as_deref().unwrap_or("all")),
+            false,
+        );
     }
 
     /// `p` / `P`: project1 → project2 → … → all.
@@ -1517,6 +1610,12 @@ impl App {
         self.tabs.project = p;
         for t in Tab::ALL {
             self.tabs.state_mut(t).selected = 0;
+        }
+        // A task scope outside the new project would show nothing: drop it.
+        if let Some(t) = &self.tabs.task {
+            if !self.scopable_tasks().contains(t) {
+                self.tabs.task = None;
+            }
         }
         self.rebuild_keymap();
         self.save_client_state();

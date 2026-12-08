@@ -22,10 +22,10 @@
 
 ## 4. TUI filtering
 
-- [ ] 4.1 `]s`/`[s` status cycle, `]t`/`[t` task scope (tasks, agents, terminals, machines tabs)
-- [ ] 4.2 Filter picker on `Space f` (outside Reviews)
-- [ ] 4.3 Header shows every active filter and scope with its key
-- [ ] 4.4 README key table updated
+- [x] 4.1 `]s`/`[s` status cycle, `]t`/`[t` task scope (tasks, agents, terminals, machines tabs)
+- [x] 4.2 Filter picker on `Space v f`
+- [x] 4.3 Header shows every active filter and scope with its key
+- [x] 4.4 README key table updated
 
 ## 5. Server API
 
