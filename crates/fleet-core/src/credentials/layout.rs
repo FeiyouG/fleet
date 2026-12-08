@@ -9,6 +9,9 @@
 //!   .git-hosts                         hosts fleet added a git credential helper for
 //!   .state                             what the files, links and helpers looked like after install
 //!   .digest                            what was installed (names, targets, values)
+//!   <name>.new-<tag>, env.sh.new-<tag>       a push's uploads before its install moves them
+//!                                            (each push has its own tag, so two at once never
+//!                                            take each other's files)
 //! ~/<path>  -> /dev/shm/fleet/creds/<name>     per path target
 //! ~/.gitconfig: credential.https://<host>.helper reading /dev/shm/fleet/creds/<name>
 //! ~/.profile, ~/.bashrc (and ~/.bash_profile if present): one line sourcing env.sh
@@ -30,6 +33,21 @@ pub const GIT_MARK: &str = "fleet-credential";
 /// File names fleet uses for itself in [`DIR`]; a credential may not take them (dot files are
 /// refused by the name rule already).
 pub const RESERVED: &[&str] = &["env.sh"];
+/// The marker in a pending upload's name (`gitlab.new-k3x9q2ab`).
+pub const PENDING: &str = ".new-";
+
+/// A fresh tag for one push's pending uploads: `new-` and 8 random letters or digits.
+pub fn pending_tag() -> String {
+    use rand::distributions::Alphanumeric;
+    use rand::Rng;
+    let r: String = rand::thread_rng()
+        .sample_iter(&Alphanumeric)
+        .take(8)
+        .map(|c| char::from(c).to_ascii_lowercase())
+        .collect();
+    format!("new-{r}")
+}
+
 /// Bumped when the layout changes, so every machine re-installs once.
 const FORMAT: u8 = 2;
 
@@ -94,7 +112,7 @@ pub fn git_helper(name: &str, user: &str) -> String {
 /// A shell function printing what the installed files, links and helpers look like now.
 /// Portable (`cksum`, `readlink`): it runs on the machine and in tests on macOS.
 const STATE_FN: &str = r#"fleet_state() {
-  for f in *; do [ -f "$f" ] && [ ! -L "$f" ] && printf '%s %s\n' "$f" "$(cksum < "$f")"; done
+  for f in *; do case "$f" in *.new-*) continue ;; esac; [ -f "$f" ] && [ ! -L "$f" ] && printf '%s %s\n' "$f" "$(cksum < "$f")"; done
   if [ -f .links ]; then while IFS= read -r p; do [ -n "$p" ] && printf '%s -> %s\n' "$p" "$(readlink "$HOME/$p" 2>/dev/null)"; done < .links; fi
   if [ -f .git-hosts ]; then while IFS= read -r h; do [ -n "$h" ] && printf 'git %s %s\n' "$h" "$(git config --global --get-all "credential.https://$h.helper" 2>/dev/null | grep -c fleet-credential)"; done < .git-hosts; fi
   return 0
@@ -110,9 +128,10 @@ pub fn check_script() -> String {
     )
 }
 
-/// Move the new files into place, refresh symlinks and git helpers, add the startup line,
-/// record the state and the digest.
-pub fn install_script(creds: &[Credential], digest: &str) -> String {
+/// Move this push's uploads (tagged `tag`, see [`pending_tag`]) into place, refresh symlinks
+/// and git helpers, add the startup line, record the state and the digest. Another push's
+/// pending uploads are left alone; ones older than 10 minutes (a push that died halfway) go.
+pub fn install_script(creds: &[Credential], digest: &str, tag: &str) -> String {
     let q = |s: &str| shell_words::quote(s).into_owned();
     let mut s = format!(
         "set -e\numask 077\nD={DIR}\ncd \"$D\"\nkeep=\" env.sh {names} \"\n{STATE_FN}",
@@ -124,12 +143,15 @@ pub fn install_script(creds: &[Credential], digest: &str) -> String {
     );
     for c in creds {
         let n = q(&c.name);
-        s.push_str(&format!("chmod 600 {n}.new && mv -f {n}.new {n}\n"));
+        let p = q(&format!("{}.{tag}", c.name));
+        s.push_str(&format!("chmod 600 {p} && mv -f {p} {n}\n"));
     }
-    s.push_str("chmod 600 env.sh.new && mv -f env.sh.new env.sh\n");
+    let e = q(&format!("env.sh.{tag}"));
+    s.push_str(&format!("chmod 600 {e} && mv -f {e} env.sh\n"));
     // Credentials dropped from the profile: their values, old symlinks and helpers go.
     s.push_str(
-        r#"for f in *; do [ -e "$f" ] || continue; case "$keep" in *" $f "*) ;; *) rm -f -- "$f" ;; esac; done
+        r#"find . -maxdepth 1 -name '*.new-*' -mmin +10 -exec rm -f {} + 2>/dev/null || true
+for f in *; do [ -e "$f" ] || continue; case "$f" in *.new-*) continue ;; esac; case "$keep" in *" $f "*) ;; *) rm -f -- "$f" ;; esac; done
 if [ -f .links ]; then while IFS= read -r p; do [ -n "$p" ] && [ -L "$HOME/$p" ] && case "$(readlink "$HOME/$p")" in "$D"/*) rm -f -- "$HOME/$p" ;; esac; done < .links; fi
 : > .links
 has_git=0; command -v git >/dev/null 2>&1 && has_git=1
@@ -267,24 +289,68 @@ mod tests {
             assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
             String::from_utf8_lossy(&o.stdout).trim().to_string()
         }
-        /// What `delivery::deliver` does: write `<name>.new` and `env.sh.new`, then install.
-        fn install(&self, items: &[(Credential, &str)], digest: &str) {
+        /// What `delivery::deliver` uploads: `<name>.<tag>` and `env.sh.<tag>`.
+        fn upload(&self, items: &[(Credential, &str)]) -> String {
             std::fs::create_dir_all(&self.d).unwrap();
+            let tag = pending_tag();
             for (c, v) in items {
-                std::fs::write(self.d.join(format!("{}.new", c.name)), v).unwrap();
+                std::fs::write(self.d.join(format!("{}.{tag}", c.name)), v).unwrap();
             }
             let creds: Vec<Credential> = items.iter().map(|(c, _)| c.clone()).collect();
             std::fs::write(
-                self.d.join("env.sh.new"),
+                self.d.join(format!("env.sh.{tag}")),
                 env_sh(&creds).replace(DIR, &self.d.to_string_lossy()),
             )
             .unwrap();
-            let o = self.sh(&install_script(&creds, digest));
+            tag
+        }
+        fn install_tagged(&self, items: &[(Credential, &str)], digest: &str, tag: &str) {
+            let creds: Vec<Credential> = items.iter().map(|(c, _)| c.clone()).collect();
+            let o = self.sh(&install_script(&creds, digest, tag));
             assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        }
+        /// Upload then install, as one push.
+        fn install(&self, items: &[(Credential, &str)], digest: &str) {
+            let tag = self.upload(items);
+            self.install_tagged(items, digest, &tag);
         }
         fn read(&self, p: impl AsRef<Path>) -> String {
             std::fs::read_to_string(p).unwrap()
         }
+    }
+
+    /// Two pushes at once (the server's loop and an attach): both upload, then both install.
+    /// Neither takes the other's files, and the later install is what stays.
+    #[test]
+    fn concurrent_pushes_do_not_clobber() {
+        let b = Scratch::new();
+        let gl = cred("gitlab", Some("GITLAB_TOKEN"), None, &[]);
+        let first = b.upload(&[(gl.clone(), "glpat-1")]);
+        let second = b.upload(&[(gl.clone(), "glpat-2")]);
+        b.install_tagged(&[(gl.clone(), "glpat-1")], "d1", &first);
+        assert!(
+            b.d.join(format!("gitlab.{second}")).exists(),
+            "the first install left the second push's upload alone"
+        );
+        assert_eq!(b.check(), "d1", "a pending upload is not drift");
+        b.install_tagged(&[(gl.clone(), "glpat-2")], "d2", &second);
+        assert_eq!(b.read(b.d.join("gitlab")), "glpat-2");
+        assert_eq!(b.check(), "d2");
+        let left: Vec<_> = std::fs::read_dir(&b.d)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains(PENDING))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+    }
+
+    #[test]
+    fn pending_tags_are_unique_and_shaped() {
+        let (a, b) = (pending_tag(), pending_tag());
+        assert_ne!(a, b);
+        assert!(a.starts_with("new-") && a.len() == 12, "{a}");
+        assert!(format!("gitlab.{a}").contains(PENDING));
     }
 
     #[test]

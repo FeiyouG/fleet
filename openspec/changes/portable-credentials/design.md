@@ -248,7 +248,12 @@ the machine layout or validation) that is cheaper to settle before the first rel
 | Git helpers were hard-coded for gitlab.com and github.com | self-hosted forges and other hosts could not authenticate | a `git = "host"` target installs a helper per host that reads the value file on each call |
 | Pushed OAuth access tokens expired unless you attached | a 10 h run lost its model or git after a few hours | reads return a lease with the login's expiry; the fleet server re-reads every `credentials_secs` and pushes what changed |
 | Pushing the `api_key` credential gave every agent the key to every machine | an agent (or a prompt injection) could create or delete all machines | a warning, and docs for a separate restricted key |
+| Two pushes to one machine at once (the refresh loop and an attach) shared the upload names `<name>.new` | the first install moved or deleted the second's uploads, so the second failed until the next push | each push uploads as `<name>.new-<tag>`; an install leaves other pending uploads alone (removing only ones older than 10 min) |
 | One file for "what to install" and "how to send it" | a later in-machine agent could not reuse the install | `layout` (pure scripts) and `delivery` (exec + write_file) |
+
+The refresh loop does not break "the laptop never runs a command inside a machine during a
+refresh" (task hierarchy): it is not the snapshot refresh, it finds running machines through the
+provider's list, and it runs a command only to deliver a changed value, never on a paused one.
 
 Checked and kept: a store never caches (a value with no expiry would otherwise be pushed stale
 forever); only provider keys are cached. The refresh loop relays what the laptop's own tools

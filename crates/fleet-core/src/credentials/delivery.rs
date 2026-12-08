@@ -88,11 +88,14 @@ pub async fn deliver(adapter: &dyn MachineAdapter, id: &str, items: &Values) -> 
     if have.trim() == want {
         return Ok(Pushed::Unchanged);
     }
+    // This push's own upload names, so a push running at the same time (the server's loop
+    // and an attach) never moves or deletes them.
+    let tag = layout::pending_tag();
     for (c, v) in items {
         adapter
             .write_file(
                 id,
-                &format!("{DIR}/{}.new", c.name),
+                &format!("{DIR}/{}.{tag}", c.name),
                 v.value.expose().to_vec(),
             )
             .await
@@ -102,7 +105,7 @@ pub async fn deliver(adapter: &dyn MachineAdapter, id: &str, items: &Values) -> 
     adapter
         .write_file(
             id,
-            &format!("{DIR}/env.sh.new"),
+            &format!("{DIR}/env.sh.{tag}"),
             layout::env_sh(&creds).into_bytes(),
         )
         .await
@@ -113,7 +116,7 @@ pub async fn deliver(adapter: &dyn MachineAdapter, id: &str, items: &Values) -> 
             &[
                 "bash".into(),
                 "-c".into(),
-                layout::install_script(&creds, &want),
+                layout::install_script(&creds, &want, &tag),
             ],
             None,
         )

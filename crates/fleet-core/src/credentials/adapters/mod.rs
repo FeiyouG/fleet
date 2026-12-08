@@ -126,7 +126,7 @@ pub fn valid_name(s: &str) -> bool {
     matches!(c.next(), Some(ch) if ch.is_ascii_alphanumeric())
         && c.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | '-'))
         && !super::layout::RESERVED.contains(&s)
-        && !s.ends_with(".new")
+        && !s.contains(super::layout::PENDING)
 }
 
 /// A git host: `gitlab.example.com` or `host:8443`, no scheme or path.
@@ -188,7 +188,7 @@ pub fn resolve(name: &str, d: &CredentialDef) -> Result<Resolved> {
     if !valid_name(name) {
         bail!(
             "the name must start with a letter or digit, use only letters, digits, `_`, `.` and `-`, \
-             not end in `.new`, and not be {}",
+             not contain `.new-`, and not be {}",
             super::layout::RESERVED.join(", ")
         );
     }
@@ -347,7 +347,7 @@ mod tests {
         }))
         .contains("relative"));
         assert!(resolve("a/b", &def(|d| d.cmd = Some("a".into()))).is_err());
-        for reserved in ["env.sh", ".digest", ".x", "gitlab.new", "-x"] {
+        for reserved in ["env.sh", ".digest", ".x", "gitlab.new-x1", "-x"] {
             assert!(
                 resolve(reserved, &def(|d| d.cmd = Some("a".into()))).is_err(),
                 "{reserved}"

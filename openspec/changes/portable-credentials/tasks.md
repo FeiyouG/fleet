@@ -53,3 +53,4 @@
 - [x] 9.6 Fleet server refresh loop (`server.credentials_secs`), failures in the snapshot warnings
 - [x] 9.7 TUI `Space P` (`machine.creds`) on a machine row
 - [x] 9.8 README, shipped config docs, spec
+- [x] 9.9 Concurrent pushes use their own upload names; machines spec delta (credentials are the default path); the loop's fit with "never wake a machine"

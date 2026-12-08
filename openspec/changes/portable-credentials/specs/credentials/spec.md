@@ -8,7 +8,7 @@ secret setup.
 
 ### Requirement: Credential definitions
 The config SHALL accept a top-level table `credentials` mapping a name to a definition. A
-name MUST start with a letter or digit, continue with `[A-Za-z0-9_.-]`, not end in `.new` and
+name MUST start with a letter or digit, continue with `[A-Za-z0-9_.-]`, not contain `.new-` and
 not be `env.sh` (it becomes a file name next to fleet's own files). A definition MUST have
 exactly one source: `cmd` (a shell command whose stdout, without its trailing newline, is the
 value; it MUST finish within 30 s), `file` (a path on the computer fleet runs on, `~` expanded)
@@ -129,7 +129,13 @@ there MUST be a warning and the attach MUST continue. While a fleet server runs 
 `server.credentials_secs` (default 300; 0 = never), read the credentials of each running cloud
 machine whose profile lists some (once per profile per pass) and deliver them to the machines
 where they differ from what that server last delivered there; it MUST NOT wake a paused
-machine, and each failure SHALL appear in the snapshot's warnings until the next pass. `fleet
+machine, and each failure SHALL appear in the snapshot's warnings until the next pass. This
+loop is separate from the snapshot refresh: it learns which machines run from the provider's
+machine list only, and runs a command on a machine only to deliver a changed value, so the
+snapshot refresh still never runs a command inside a machine (machines, "Remote agent state
+without waking"). Two pushes to one machine at the same time (the loop and an attach) MUST
+NOT break each other: each uploads under its own names, an install never removes another
+push's pending uploads younger than 10 minutes, and the later install is what stays. `fleet
 machine snapshot` MUST NOT push credentials.
 
 #### Scenario: Start
@@ -139,6 +145,10 @@ machine snapshot` MUST NOT push credentials.
 #### Scenario: Broken credential
 - **WHEN** the `cmd` of a listed credential fails
 - **THEN** the start fails with `credentials.<name>: command failed …` and no machine is created
+
+#### Scenario: Two pushes at once
+- **WHEN** the loop pushes a renewed `opencode` login to a machine while the user attaches to it
+- **THEN** both pushes succeed and the machine holds the later one
 
 #### Scenario: A login renewed on the laptop
 - **WHEN** opencode on the laptop renews `auth.json` while the TUI is open

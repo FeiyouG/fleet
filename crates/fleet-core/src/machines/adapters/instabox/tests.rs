@@ -470,10 +470,10 @@ async fn credentials_are_delivered_through_exec_and_files() {
         .collect();
     assert_eq!(puts.len(), 2, "{puts:?}");
     assert!(
-        puts[0].contains("path=/dev/shm/fleet/creds/gitlab.new"),
+        puts[0].contains("path=/dev/shm/fleet/creds/gitlab.new-"),
         "{puts:?}"
     );
-    assert!(puts[1].contains("env.sh.new"), "{puts:?}");
+    assert!(puts[1].contains("env.sh.new-"), "{puts:?}");
     for e in m.find("POST", "/v1/machines/box_1/exec") {
         assert!(!e.body.to_string().contains("glpat-secret"));
     }
