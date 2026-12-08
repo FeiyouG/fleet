@@ -3879,7 +3879,7 @@
             "$ref": "#/components/responses/Problem"
           }
         },
-        "summary": "pause, resume, keep, idle, stop, start or delete a machine"
+        "summary": "pause, resume, keep, idle, stop, start or delete a machine, or push its credentials"
       }
     },
     "/v1/meta": {

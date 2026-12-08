@@ -871,8 +871,31 @@ pub async fn apply_plan(e: &Engine, plan: Plan) -> Res<Message> {
     Ok(Message { message })
 }
 
-/// A machine verb: `pause`, `resume`, `keep`, `idle`, `stop`, `start`, `delete`.
+/// A machine verb: `pause`, `resume`, `keep`, `idle`, `stop`, `start`, `delete`, `credentials`.
 pub async fn machine_action(e: &Engine, name: &str, verb: &str) -> Res<Message> {
+    // Push the profile's credentials now, as `fleet creds push MACHINE`.
+    if verb == "credentials" {
+        let p = ok_or(cmd::creds::push(&e.config, Some(name)).await)?
+            .into_iter()
+            .next()
+            .ok_or_else(|| {
+                Problem::new(
+                    StatusCode::NOT_FOUND,
+                    "not found",
+                    format!("no machine {name}"),
+                )
+            })?;
+        return match p.result {
+            Ok(r) => Ok(Message {
+                message: format!("credentials on {}: {}", p.machine, r.label()),
+            }),
+            Err(err) => Err(Problem::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "failed",
+                format!("credentials on {}: {err}", p.machine),
+            )),
+        };
+    }
     let (_, ad, r) = ok_or(machine::find(&e.config, name).await)?;
     let res = match verb {
         "pause" => ad.pause(&r.id).await,
@@ -908,7 +931,7 @@ pub async fn machine_action(e: &Engine, name: &str, verb: &str) -> Res<Message> 
             return Err(Problem::new(
                 StatusCode::NOT_FOUND,
                 "not found",
-                format!("no machine action `{v}` (pause, resume, keep, idle, stop, start, delete)"),
+                format!("no machine action `{v}` (pause, resume, keep, idle, stop, start, delete, credentials)"),
             ))
         }
     };

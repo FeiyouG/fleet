@@ -151,7 +151,7 @@ pointing at the others by `key` (`task:t_8f3k2m1q`, `ws:w_…`, `agent:a_…`, `
 | `POST /v1/tasks`, `PATCH /v1/tasks/{name}`, `POST /v1/tasks/{name}/agents`, `POST /v1/review-agents` | create a task (`fleet new`), rename it or edit its title and context, add an agent, start a review agent |
 | `POST /v1/addresses/{address}/…` | `messages`, `stop`, `restart`, `push`, `pull`, `terminals`, `close-plans` on an address (it may contain `/`: `fix-a/opencode/term-2`); `PUT …/model`, `GET …/models`, `GET …/changes` |
 | `POST /v1/close-plans`, `POST /v1/gc-plans`, `POST /v1/plans/{id}/apply` | plan a close or gc, then apply exactly that plan, once |
-| `POST /v1/machines/{name}/{verb}`, `PUT /v1/projects`, `PATCH /v1/projects/{name}` | machine verbs; project pins and order |
+| `POST /v1/machines/{name}/{verb}`, `PUT /v1/projects`, `PATCH /v1/projects/{name}` | machine verbs (`pause`, `resume`, `keep`, `idle`, `stop`, `start`, `delete`, `credentials`); project pins and order |
 | `GET /v1/openapi.json` | the contract: every route and type as OpenAPI 3.1 (no token needed); committed as `openapi/fleet.json` |
 
 The server holds fleet's state and nothing about any client: a filter is a query parameter, not
@@ -186,6 +186,7 @@ server = {
   auto_start = true,              -- `fleet` forks one when none runs
   exit_unattached_secs = 10,      -- a TUI-forked server exits this long after its last client leaves
   unattached_refresh_secs = 30,   -- snapshot interval while nobody is attached
+  credentials_secs = 300,         -- push changed credentials to running cloud machines (0 = off)
   listen = "127.0.0.1:7788",
   review_detail_cache = 50,       -- MR/PR details kept in memory for the desktop app
 }
@@ -363,47 +364,71 @@ InstaBox pauses an idle machine itself (memory kept, so tmux and the agent survi
 or `fleet machine shell` wakes it. Fleet never pauses or stops a machine on its own.
 
 **Credentials (defined once, any provider).** Name each credential once, with where fleet
-reads it on this computer (`cmd`, `file` or `from_env`) and where it goes on a machine (`env`
-and/or a home-relative `path`); a profile lists the ones its machines get:
+reads it on this computer (`cmd`, `file` or `from_env`) and where it goes on a machine: a
+variable (`env`), a home-relative file (`path`) and/or the git hosts it answers for (`git`). A
+profile lists the ones its machines get:
 
 ```lua
 credentials = {
   instabox = { cmd = "security find-generic-password -s fleet-instabox -w" },   -- the provider key (api_key)
-  gitlab   = { cmd = "security find-generic-password -s fleet-gitlab -w", env = "GITLAB_TOKEN" },
-  github   = { cmd = "gh auth token", env = "GITHUB_TOKEN" },
+  gitlab   = { cmd = "security find-generic-password -s fleet-gitlab -w", env = "GITLAB_TOKEN", git = "gitlab.com" },
+  github   = { cmd = "gh auth token", env = "GITHUB_TOKEN", git = "github.com" },
   opencode = { file = "~/.local/share/opencode/auth.json", strip_refresh = true },  -- same path on the machine
   mcp      = { file = "~/.local/share/opencode/mcp-auth.json", strip_refresh = true },
 },
 ```
 
+| Key | Kind | What it does |
+|---|---|---|
+| `cmd` | source | a command run on this computer; its output is the value (30 s limit, so it must not prompt) |
+| `file` | source | a file on this computer (`~` allowed) |
+| `from_env` | source | a variable in fleet's own environment |
+| `env` | target | exported in every shell on the machine |
+| `path` | target | a file in the machine's home (a `file` source under `~` defaults to the same path) |
+| `git` | target | a host or a list (`"gitlab.example.com"`): git over HTTPS to it uses this token |
+| `git_user` | option | the user name sent with it (default `x-access-token` on GitHub, `x-token-auth` on Bitbucket, `oauth2` elsewhere) |
+| `strip_refresh` | option | removes OAuth refresh tokens, so only this computer renews the login |
+
 The two keychain items are made once with `security add-generic-password -a "$USER" -s
 fleet-gitlab -w` (paste at the prompt). Use a GitLab personal access token (`api`,
 `write_repository`) for `gitlab`, not glab's OAuth token: that expires in about 2 h and only
-your laptop can refresh it. Sources run on this computer only when fleet pushes (start,
-review, attach, `fleet creds push|ls`); the machine never calls back, so the laptop can sleep.
+your laptop can refresh it. For a long unattended run, give the agent an API key rather than an
+OAuth login (`anthropic = { cmd = "…", env = "ANTHROPIC_API_KEY" }`). Sources run on this
+computer only; the machine never calls back, so the laptop can sleep.
 
-Fleet pushes them when a task or review starts on a cloud machine (before the clone; a
-credential that fails to read stops the start before a machine is created) and when you attach
-(a failure there is a warning). Values go through the machine interface into memory only:
-`/dev/shm/fleet/creds/` (0700, files 0600; never on disk or in a snapshot, kept across a
-pause), login files are symlinked to their usual path (an existing file is kept as
-`*.fleet-bak`), variables are exported by an `env.sh` every shell sources, and git reads the
-token on each call, so a rotated token reaches running agents. A repeated push with nothing
-changed writes nothing. `strip_refresh = true` removes OAuth refresh tokens so only this
-computer refreshes a login; the short-lived access token on the machine is renewed by the next
-attach or `fleet creds push`. `fleet creds ls` shows each credential, its source, targets, the
-profiles using it and whether it reads now (never the value); `fleet creds push [MACHINE]`
-pushes by hand (default: every running machine whose profile lists credentials). Today the
-values come from this computer; the same names will later come from a shared team store.
+When it pushes:
+
+- a task, review or workspace starts on a cloud machine: before the clone. A credential that fails to read
+  stops the start before a machine is created.
+- you attach (CLI or TUI): a failure is a warning, the attach goes on.
+- the fleet server runs (the TUI starts one): every `server.credentials_secs` (5 min) it re-reads
+  the credentials of running cloud machines and pushes the ones that changed, so a login your
+  laptop renewed reaches the agents without an attach. Paused machines are never woken; their
+  next attach pushes. Failures show in the TUI's status line.
+- by hand: `fleet creds push [MACHINE]` (default: every running machine whose profile lists
+  credentials), or `Space P` on a machine row in the TUI.
+
+Values go through the machine interface into memory only: `/dev/shm/fleet/creds/` (0700, files
+0600; never on disk or in a snapshot, kept across a pause). Login files are symlinked to their
+usual path (an existing file is kept once as `*.fleet-bak`), variables are exported by an `env.sh`
+every shell sources, and each `git` host gets a credential helper that reads the token file on
+every call, so a rotated token reaches running agents. A repeated push with nothing changed
+writes nothing; if something on the machine changed a pushed file, link or helper, the next push
+repairs it. `fleet creds ls` shows each credential, its source, targets, the profiles using it,
+whether it reads now and when a login expires (`⚠` within 30 min), never the value.
 
 `api_key = "<credential>"` makes a profile's provider key a credential too: fleet reads it once
 per process (no `export` needed, and the TUI and server get it wherever they start) and reads it
-again once after a `401`, so a rotated key needs no restart. List the same credential in
-`credentials` (with `env = "INSTABOX_API_KEY"`) to give it to the machine, where fleet publishes
-its agents' state; it controls every machine of that InstaBox workspace, so only do this when you
-want remote agent state. A credential pushed to a machine needs a target (`env` or `path`); one
-used only as `api_key` needs none. A credential and an InstaBox `files` entry for the same file
-are refused.
+again once after a `401`, so a rotated key needs no restart. Don't push that key to machines: it
+controls every machine of the InstaBox workspace, so any agent could create or delete all of
+them (fleet warns). To let machines publish their agents' state, push a separate key made for it
+(InstaBox → API keys → Restricted, `machines:write`), ideally in a workspace used only for
+agents: `instabox_publish = { cmd = "…", env = "INSTABOX_API_KEY" }`.
+
+Refused at load: an undefined name, a pushed credential with no target, two credentials writing
+the same file, variable or git host, a credential and an InstaBox `files` entry for the same
+file, and a credential exporting a variable that is also a proxy secret in `secrets` (the pushed
+value would replace the placeholder, so the agent would see the token).
 
 **InstaBox secrets (optional).** A profile can still name InstaBox secrets you create in
 InstaBox (Settings → Secrets): `secrets = { "GITLAB_TOKEN" }` (proxied, the agent never sees
@@ -687,7 +712,7 @@ presets menu. Every key below comes from the config (`fleet keys`, `fleet keys -
 | `Space` … task or workspace row | `A` add agent · `R` restart · `M` model · `e` edit context · `S` new terminal · `x` close (plan first) · `u`/`U` push / pull · `o` open review |
 | `Space` … review row | `r` review / re-review · `o` open · `y` copy · `w` worktrees · `a` agents · `f` filter preset |
 | `Space` … session row | `x` kill session · `n` rename |
-| `Space` … machine row | `S` shell · `z` pause · `r` resume · `k` keep awake 1h · `i` idle pause 10m → 30m → off · `s` stop/start · `D` delete |
+| `Space` … machine row | `S` shell · `z` pause · `r` resume · `k` keep awake 1h · `i` idle pause 10m → 30m → off · `s` stop/start · `D` delete · `P` push credentials now |
 | `Space` … any row | `g` gc · `c` columns · `q` detach · `t` presets → each preset's `key` (`s` start, `r` review, `e` explain, yours) · `v` view → `g` group · `s` status filter · `p` pin project · `K`/`J` move project · `r` reset |
 
 `?` shows the effective map. A key value that is a chord (`"a s"`) or a modified key (`C-n`) is

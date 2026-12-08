@@ -458,7 +458,7 @@ pub fn document() -> Value {
         "post",
         "/v1/machines/{name}/{verb}",
         "machine_action",
-        "pause, resume, keep, idle, stop, start or delete a machine",
+        "pause, resume, keep, idle, stop, start or delete a machine, or push its credentials",
         vec![],
         Body::None,
         200,

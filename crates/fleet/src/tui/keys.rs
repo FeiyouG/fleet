@@ -91,6 +91,8 @@ pub enum Action {
     MachineIdle,
     MachineStopStart,
     MachineDelete,
+    /// Push the machine's credentials now (`fleet creds push MACHINE`).
+    MachineCreds,
     // task rows (and agents of a task): spec task-ui, "Create and steer from the UI"
     TaskAddAgent,
     TaskRestart,
@@ -235,6 +237,7 @@ impl Action {
         Action::MachineIdle,
         Action::MachineStopStart,
         Action::MachineDelete,
+        Action::MachineCreds,
         Action::TaskAddAgent,
         Action::TaskRestart,
         Action::TaskModel,
@@ -337,6 +340,7 @@ impl Action {
             Action::MachineIdle => ("machine.idle", "idle pause: 10m → 30m → off", Machine),
             Action::MachineStopStart => ("machine.stop", "stop / start", Machine),
             Action::MachineDelete => ("machine.delete", "delete machine (confirm)", Machine),
+            Action::MachineCreds => ("machine.creds", "push credentials now", Machine),
             Action::TaskAddAgent => ("task.add_agent", "add agent", Task),
             Action::TaskRestart => ("task.restart", "restart (same conversation)", Task),
             Action::TaskModel => ("task.model", "change model", Task),

@@ -166,6 +166,12 @@ set.
   client refuse a server of another build; the desktop app keeps that.
 - **Two TUIs saving `tui.json`.** Last writer wins; it is one person's preferences.
 
+## Overlap with portable-credentials
+
+Both changes modify desktop "Actions run like the TUI's". This change's version includes the
+credentials verb from portable-credentials (now a server machine action), so archive it after
+portable-credentials, or merge the two texts when archiving.
+
 ## Migration
 
 - `views.json`: imported into the registry (projects) and the clients' own stores (views) on

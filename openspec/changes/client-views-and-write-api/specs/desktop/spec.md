@@ -4,7 +4,8 @@
 The app SHALL offer the TUI's actions: new task, start or re-run a review agent, send a
 message, stop, rename, close (showing what would be removed and refusing what would lose work
 unless forced), gc, push, pull, bring a pane to the front in the terminal app, and the
-machine verbs (pause, resume, keep awake, idle pause, stop or start, delete). Every action
+machine verbs (pause, resume, keep awake, idle pause, stop or start, delete, and push
+credentials on a running cloud machine). Every action
 that changes fleet state SHALL be a request to the server's write routes, never fleet-core run
 in the app's process; only the terminal, focusing a pane, opening an editor and screen previews
 MAY run in the app. Destructive actions MUST ask for confirmation. Close and gc MUST apply the
@@ -23,3 +24,7 @@ the server's OpenAPI document.
 #### Scenario: Server error
 - **WHEN** the server refuses a rename because the name is taken
 - **THEN** the app shows the problem's title and detail and changes nothing
+
+#### Scenario: Push credentials from the machine screen
+- **WHEN** the user picks "Push credentials" on a running cloud machine whose profile lists credentials
+- **THEN** the app asks the server (`POST /v1/machines/<machine>/credentials`), which pushes them as `fleet creds push <machine>` does, and shows `credentials on <machine>: pushed …` or `unchanged`

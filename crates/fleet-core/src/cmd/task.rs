@@ -94,6 +94,8 @@ pub async fn place_for(
         .workspaces(&task.id, true)?
         .into_iter()
         .find(|w| w.machine == profile.name && w.is_remote());
+    // Read first: a credential that fails to read stops here, before a machine exists.
+    let creds = crate::credentials::read_for_profile(cfg, &profile).await?;
     let m = match reuse {
         Some(w) => {
             adapter.resume(&w.machine_id).await.ok();
@@ -101,7 +103,6 @@ pub async fn place_for(
         }
         None => remote::acquire(&profile, adapter.as_ref(), &task.id, &task.name, log).await?,
     };
-    let creds = crate::credentials::read_for_profile(cfg, &profile).await?;
     let on = remote::On {
         adapter: adapter.as_ref(),
         id: m.id.clone(),
@@ -129,7 +130,7 @@ pub async fn place_for(
         match remote::configure_fleet(&on, &profile, &layout, &project.name, a).await {
             Ok(true) => log("agent state: published by fleet on the machine"),
             Ok(false) => log(
-                "agent state: unknown on the laptop (no fleet on the machine, or no publish_key)",
+                "agent state: unknown on the laptop (no fleet on the machine, or no provider key there: publish_key or a pushed credential)",
             ),
             Err(e) => log(&format!(
                 "agent state: could not configure fleet on the machine: {e:#}"
@@ -1625,6 +1626,8 @@ async fn refresh_credentials(cfg: &Config, ws: &WorkspaceRec) -> Option<String> 
         return None;
     }
     let adapter = adapter_for(&profile).ok()?;
+    // Wake a paused machine first: it is about to be attached anyway.
+    adapter.resume(&ws.machine_id).await.ok();
     let store = crate::credentials::store(cfg);
     crate::credentials::push(
         adapter.as_ref(),
