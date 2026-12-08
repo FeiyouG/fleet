@@ -233,3 +233,61 @@ then re-reads once after a 401 so a rotated key needs no restart. A credential u
 - **A refresh on the machine signs out the laptop.** Prevented by `strip_refresh`.
 - **Secrets in transit.** `write_file` goes over the provider's TLS API; the value is never in
   an `exec` argv, so it does not show up in the machine's process list.
+
+## Q6. Second review round (decided 2026-12-07)
+
+A review of the first version found three problems, and the design work after it added four
+improvements. All of them ship in this change, because each one changes a contract (a trait,
+the machine layout or validation) that is cheaper to settle before the first release.
+
+| Problem or gap | What it did | Now |
+|---|---|---|
+| The `api_key` cache lived in each adapter, and `adapter_for` builds a new one on every machine list (the TUI lists every 10 s) | the key command ran every 10 s, not once per process | `credentials::keys`: one process-wide cache keyed by credential name and source, forgotten on a 401 |
+| A credential `env` equal to a proxy `secrets` name | `env.sh` replaced the proxy's placeholder with the real token in every shell, silently; the shipped example did exactly that | refused at load, the example changed |
+| `unchanged` trusted only `.digest` | a login file a tool rewrote, or a symlink replaced by a regular file, was never restored | the check compares a `.state` (cksum of every value file, link targets, helper count) recorded at install, in the same single `exec` |
+| Git helpers were hard-coded for gitlab.com and github.com | self-hosted forges and other hosts could not authenticate | a `git = "host"` target installs a helper per host that reads the value file on each call |
+| Pushed OAuth access tokens expired unless you attached | a 10 h run lost its model or git after a few hours | reads return a lease with the login's expiry; the fleet server re-reads every `credentials_secs` and pushes what changed |
+| Pushing the `api_key` credential gave every agent the key to every machine | an agent (or a prompt injection) could create or delete all machines | a warning, and docs for a separate restricted key |
+| Two pushes to one machine at once (the refresh loop and an attach) shared the upload names `<name>.new` | the first install moved or deleted the second's uploads, so the second failed until the next push | each push uploads as `<name>.new-<tag>`; an install leaves other pending uploads alone (removing only ones older than 10 min) |
+| One file for "what to install" and "how to send it" | a later in-machine agent could not reuse the install | `layout` (pure scripts) and `delivery` (exec + write_file) |
+
+The refresh loop does not break "the laptop never runs a command inside a machine during a
+refresh" (task hierarchy): it is not the snapshot refresh, it finds running machines through the
+provider's list, and it runs a command only to deliver a changed value, never on a paused one.
+
+Checked and kept: a store never caches (a value with no expiry would otherwise be pushed stale
+forever); only provider keys are cached. The refresh loop relays what the laptop's own tools
+already renewed; it never runs an OAuth refresh itself, because Anthropic rotates refresh tokens
+on use and a second refresher would sign the laptop out. The loop pushes only on a change and
+only to running machines, because any `exec` keeps an InstaBox machine busy
+(https://instabox.sh/docs/machines/auto-pause.md, "What counts as idle"). The state check uses
+`cksum`, which every Linux and macOS has, instead of adding a hashing crate.
+
+## Q7. Later: a cloud broker (not in this change)
+
+How a machine gets a credential, compared:
+
+| | Push from the laptop (this change) | Provider proxy (InstaBox Org Secrets) | Pull from the laptop over a tunnel | Pull from a cloud broker | Broker that also mints short tokens |
+|---|---|---|---|---|---|
+| Laptop asleep for hours | values stay; OAuth access tokens expire | works | fails | works | works |
+| Login files (opencode, Claude, MCP) | yes | no, headers only | yes | yes | yes |
+| Agent sees the value | yes | no | yes | yes | yes, 1 h and one repo |
+| New infra | none | none | a tunnel per machine | a hosted service | the service and an App per forge |
+| Vendor lock | none | InstaBox only | none | none | per forge, behind adapters |
+
+Decided: push now; later a broker that mints, with the same config names and the same machine
+layout; the proxy as an optional per-credential mode. Design of the broker, for its own change:
+
+- The same `fleet server`, deployed with TLS. `fleet login <url>` (OAuth device flow). Setting
+  `credentials_store = { url = … }` makes `credentials::store` return a `ServerStore`; profiles,
+  names and the machine layout do not change.
+- Values uploaded once (`fleet creds set NAME`), per person or per team, encrypted per value with
+  a data key wrapped by a master key (a cloud KMS, or an `age` key when self-hosted).
+- The broker refreshes only what it owns: it mints GitHub App installation tokens (1 h, chosen
+  repos) and GitLab tokens per machine. It never refreshes a copy of a person's subscription
+  login (refresh-token rotation would sign the laptop out); those stay relayed from the laptop,
+  and unattended runs use API keys.
+- At create, the broker writes a grant to `/dev/shm/fleet/grant`, bound to the machine id and
+  its life. `fleet creds agent` on the machine pulls leases, installs them with `layout`, and
+  renews before expiry. Deleting the machine revokes the grant. Every read is audited.
+- A machine without fleet installed is pushed to by the broker itself (this change's path).

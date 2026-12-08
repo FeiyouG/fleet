@@ -498,10 +498,23 @@ pub async fn focus(target: String) -> Res<()> {
     tmux::focus(&target).await.map_err(err)
 }
 
-/// A machine verb: `pause`, `resume`, `keep`, `idle`, `stop`, `start`, `delete`.
+/// A machine verb: `pause`, `resume`, `keep`, `idle`, `stop`, `start`, `delete`,
+/// `credentials` (push the profile's credentials now, as `fleet creds push MACHINE`).
 #[tauri::command]
 pub async fn machine_action(name: String, verb: String) -> Res<String> {
     let cfg = config()?;
+    if verb == "credentials" {
+        let p = cmd::creds::push(&cfg, Some(&name))
+            .await
+            .map_err(err)?
+            .into_iter()
+            .next()
+            .ok_or_else(|| format!("no machine {name}"))?;
+        return p
+            .result
+            .map(|r| format!("credentials on {}: {}", p.machine, r.label()))
+            .map_err(|e| format!("credentials on {}: {e}", p.machine));
+    }
     let (_, ad, r) = machine::find(&cfg, &name).await.map_err(err)?;
     match verb.as_str() {
         "pause" => ad.pause(&r.id).await.map_err(err)?,

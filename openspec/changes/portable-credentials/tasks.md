@@ -40,5 +40,17 @@
 ## 8. Follow-ups (not in this change)
 
 - [x] 8.1 Live check on an InstaBox machine (`/dev/shm` and the files API)
-- [ ] 8.2 A shared team `CredentialStore` (fleet server) and periodic pushes from the server loop
+- [ ] 8.2 A shared team `CredentialStore` (cloud broker, design Q7); periodic pushes from the local server loop are done (9.6)
 - [ ] 8.3 Remove `files` + `fleet creds sync` once nothing uses them
+
+## 9. Second review round (2026-12-07, design Q6)
+
+- [x] 9.1 Process-wide provider key cache (`credentials::keys`); test with several adapters
+- [x] 9.2 Refuse a credential `env` that is also a proxy secret; refuse two credentials on one path, variable or git host; warn when the `api_key` credential is pushed
+- [x] 9.3 `layout` (pure scripts) split from `delivery`; `.state` drift check; `.fleet-bak` kept once
+- [x] 9.4 `git` / `git_user` targets: one helper per host reading the value file; `prepare` leaves those hosts alone
+- [x] 9.5 `Lease` with the login's expiry; `fleet creds ls` shows it; 30 s limit on `cmd`
+- [x] 9.6 Fleet server refresh loop (`server.credentials_secs`), failures in the snapshot warnings
+- [x] 9.7 TUI `Space P` (`machine.creds`) on a machine row
+- [x] 9.8 README, shipped config docs, spec
+- [x] 9.9 Concurrent pushes use their own upload names; machines spec delta (credentials are the default path); the loop's fit with "never wake a machine"
