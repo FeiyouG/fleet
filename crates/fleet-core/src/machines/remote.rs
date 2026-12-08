@@ -138,8 +138,9 @@ pub async fn deliver_credentials(
     Ok(())
 }
 
-/// Shell text that loads fleet-pushed credentials, for git credential helpers (which run
-/// outside login shells): a rotated token reaches running agents on their next git call.
+/// Shell text that loads fleet-pushed credentials, for the variable-based git credential
+/// helpers below (which run outside login shells): a rotated token reaches running agents on
+/// their next git call. A host with a credential's own `git` target keeps that helper.
 const LOAD_CREDS: &str = "[ -r /dev/shm/fleet/creds/env.sh ] && . /dev/shm/fleet/creds/env.sh";
 
 /// One-time, idempotent machine setup for a project: tmux (window base-index 1), lsof (the publisher finds a waiting plan by its port), git
@@ -155,12 +156,14 @@ command -v tmux >/dev/null 2>&1 || missing="$missing tmux"
 command -v lsof >/dev/null 2>&1 || missing="$missing lsof"
 [ -z "$missing" ] || {{ sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $missing >/dev/null; }}
 [ -f ~/.tmux.conf ] || printf "set -g base-index 1\n" > ~/.tmux.conf
-if [ -n "$GITLAB_TOKEN" ]; then git config --global credential.https://gitlab.com.helper '!f() {{ {load}; echo username=oauth2; echo "password=$GITLAB_TOKEN"; }}; f'; fi
-if [ -n "${{GITHUB_TOKEN:-$GH_TOKEN}}" ]; then git config --global credential.https://github.com.helper '!f() {{ {load}; echo username=x-access-token; echo "password=${{GITHUB_TOKEN:-$GH_TOKEN}}"; }}; f'; fi
+fleet_git() {{ git config --global --get-all "credential.https://$1.helper" 2>/dev/null | grep -q {mark}; }}
+if [ -n "$GITLAB_TOKEN" ] && ! fleet_git gitlab.com; then git config --global credential.https://gitlab.com.helper '!f() {{ {load}; echo username=oauth2; echo "password=$GITLAB_TOKEN"; }}; f'; fi
+if [ -n "${{GITHUB_TOKEN:-$GH_TOKEN}}" ] && ! fleet_git github.com; then git config --global credential.https://github.com.helper '!f() {{ {load}; echo username=x-access-token; echo "password=${{GITHUB_TOKEN:-$GH_TOKEN}}"; }}; f'; fi
 mkdir -p {wt}
 [ -d {repo}/.git ] || git clone --quiet {url} {repo}
 "#,
         load = LOAD_CREDS,
+        mark = crate::credentials::layout::GIT_MARK,
         wt = q(&layout.workdir.join("wt")),
         repo = q(&layout.repo),
         url = shell_words::quote(&url),

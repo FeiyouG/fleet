@@ -12,18 +12,18 @@ use rand::distributions::Alphanumeric;
 use rand::Rng;
 use reqwest::Method;
 use serde_json::Value;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::credentials::CredentialSource;
 
-/// Where the API key comes from when the profile names a credential, with the last value read.
+/// Where the API key comes from when the profile names a credential. The value is cached for
+/// the whole process in [`crate::credentials::keys`], not here: adapters are rebuilt often.
 #[derive(Clone)]
 pub struct KeySource {
-    /// `credentials.<name>`, for errors.
+    /// `credentials.<name>`, for errors and the cache.
     pub name: String,
     pub source: Arc<dyn CredentialSource>,
-    cache: Arc<Mutex<Option<String>>>,
 }
 
 impl KeySource {
@@ -31,7 +31,6 @@ impl KeySource {
         Self {
             name: name.to_string(),
             source,
-            cache: Arc::default(),
         }
     }
 }
@@ -107,16 +106,9 @@ impl Api {
             return Ok(k.clone());
         }
         if let Some(ks) = &self.key_source {
-            if let Some(k) = ks.cache.lock().unwrap().clone() {
-                return Ok(k);
-            }
-            let v =
-                ks.source.read().await.with_context(|| {
-                    format!("instabox: reading api_key (credentials.{})", ks.name)
-                })?;
-            let k = String::from_utf8_lossy(v.expose()).trim().to_string();
-            *ks.cache.lock().unwrap() = Some(k.clone());
-            return Ok(k);
+            return crate::credentials::keys::get(&ks.name, ks.source.as_ref())
+                .await
+                .context("instabox api_key");
         }
         match std::env::var(&self.key_env) {
             Ok(k) if !k.is_empty() => Ok(k),
@@ -129,9 +121,9 @@ impl Api {
 
     /// After a 401: forget a cached credential key so the next call reads it again. `true`
     /// when there was one to forget (then the call is worth retrying once).
-    fn forget_key(&self) -> bool {
+    async fn forget_key(&self) -> bool {
         match &self.key_source {
-            Some(ks) => ks.cache.lock().unwrap().take().is_some(),
+            Some(ks) => crate::credentials::keys::forget(&ks.name, ks.source.as_ref()).await,
             None => false,
         }
     }
@@ -160,7 +152,7 @@ impl Api {
             if (200..300).contains(&status) {
                 return Ok(serde_json::from_str(&text).unwrap_or(Value::Null));
             }
-            if status == 401 && !reread && self.forget_key() {
+            if status == 401 && !reread && self.forget_key().await {
                 reread = true;
                 continue;
             }
@@ -217,7 +209,7 @@ impl Api {
                 return serde_json::from_str(&text)
                     .with_context(|| format!("instabox {method} {path}: bad JSON"));
             }
-            if status == 401 && !reread && self.forget_key() {
+            if status == 401 && !reread && self.forget_key().await {
                 // The credential may have been rotated since it was read: read it again, once.
                 reread = true;
                 key = self.key().await?;

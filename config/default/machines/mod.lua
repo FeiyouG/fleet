@@ -13,7 +13,8 @@
 --       per_task = true,                           -- one machine per agent (false: shared)
 --       idle_min = 30, max_run_min = -1,           -- pause after idle; -1 = no run cap
 --       credentials = { "gitlab", "opencode" },    -- pushed by fleet (see credentials/mod.lua)
---       secrets = { "GITLAB_TOKEN" },              -- optional: InstaBox proxy secrets (names)
+--       -- secrets = { "ANTHROPIC_API_KEY" },      -- optional: InstaBox proxy secrets (names); a name
+--                                                  -- a credential also exports is refused
 --       files = { [".local/share/opencode/auth.json"] = "OPENCODE_AUTH" },  -- optional: InstaBox file secrets
 --       workdir = "/data/home/src",                -- where repos and worktrees live
 --     },

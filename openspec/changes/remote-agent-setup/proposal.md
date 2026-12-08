@@ -35,6 +35,6 @@ A cloud agent should start like a laptop one or not at all, with a reason that s
 
 - `crates/fleet-core/src/machines/remote.rs`: `tar_folder`, `unpack_folder`, `ship_skills`,
   `home_relative`, `opencode_models`, `missing_model`, `machine_opencode_config`.
-- `crates/fleet-core/src/credentials/delivery.rs`: `remove_all`.
+- `crates/fleet-core/src/credentials/layout.rs`: `remove_script` (values, links, git helpers); `delivery.rs`: `remove_all`.
 - `crates/fleet-core/src/cmd/task.rs` (`launch_line`), `cmd/machine.rs` (`build_snapshot`).
 - README (Machines), spec `machines`.

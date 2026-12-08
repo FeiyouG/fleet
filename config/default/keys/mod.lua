@@ -32,7 +32,7 @@ return {
   ["task.add_agent"] = "A", ["task.restart"] = "R", ["task.model"] = "M", ["task.edit"] = "e",
   ["tmux.kill"] = "x", ["tmux.rename"] = "n",
   ["machine.shell"] = "S", ["machine.pause"] = "z", ["machine.resume"] = "r", ["machine.keep"] = "k",
-  ["machine.idle"] = "i", ["machine.stop"] = "s", ["machine.delete"] = "D",
+  ["machine.idle"] = "i", ["machine.stop"] = "s", ["machine.delete"] = "D", ["machine.creds"] = "P",
   -- server (leader menu, every row): leave the TUI and keep the fleet server running (tmux: prefix d).
   -- `q` quits; `Space q` quits and keeps the server.
   detach = "q",

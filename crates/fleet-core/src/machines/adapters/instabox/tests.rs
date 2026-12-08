@@ -423,7 +423,8 @@ async fn credentials_are_delivered_through_exec_and_files() {
             ("PUT", "/v1/machines/box_1/files") => (200, json!({})),
             ("POST", "/v1/machines/box_1/exec") => {
                 let script = r.body["argv"][2].as_str().unwrap_or("").to_string();
-                let stdout = if script.contains("cat /dev/shm/fleet/creds/.digest") {
+                // The check prints the digest while the machine is intact (a mock: always).
+                let stdout = if script.contains("then cat .digest") {
                     inst.lock().unwrap().clone()
                 } else {
                     // The install script: remember the digest it records.
@@ -469,10 +470,10 @@ async fn credentials_are_delivered_through_exec_and_files() {
         .collect();
     assert_eq!(puts.len(), 2, "{puts:?}");
     assert!(
-        puts[0].contains("path=/dev/shm/fleet/creds/gitlab.new"),
+        puts[0].contains("path=/dev/shm/fleet/creds/gitlab.new-"),
         "{puts:?}"
     );
-    assert!(puts[1].contains("env.sh.new"), "{puts:?}");
+    assert!(puts[1].contains("env.sh.new-"), "{puts:?}");
     for e in m.find("POST", "/v1/machines/box_1/exec") {
         assert!(!e.body.to_string().contains("glpat-secret"));
     }
@@ -580,5 +581,110 @@ async fn api_key_comes_from_a_credential() {
     assert!(e.contains("401"), "{e}");
     assert_eq!(reads(), 3);
     assert_eq!(m3.requests().len(), 2);
+    std::fs::remove_dir_all(dir).ok();
+}
+
+/// Two adapters built from one profile (what the TUI does on every machine-list refresh)
+/// read the `api_key` credential once between them.
+#[tokio::test]
+async fn api_key_is_read_once_per_process_not_per_adapter() {
+    let dir = tmp("apikey-shared");
+    let counter = dir.join("reads");
+    let m = serve(|_| (200, json!({"machines": [], "nextCursor": null}))).await;
+    let cfg = crate::config::Config::from_lua(
+        &format!(
+            r#"return {{ agents = {{ opencode = {{ harness = "opencode" }} }}, defaults = {{ agent = "opencode" }},
+                 credentials = {{ ibx_shared = {{ cmd = "echo x >> {c}; echo ibk_s" }} }},
+                 machines = {{ instabox = {{ provider = "instabox", api_url = "{u}", api_key = "ibx_shared" }} }} }}"#,
+            c = counter.display(),
+            u = m.url
+        ),
+        "t",
+    )
+    .unwrap();
+    for _ in 0..3 {
+        let ib = InstaBox::from_config(&cfg.machine("instabox").unwrap()).unwrap();
+        ib.list().await.unwrap();
+    }
+    let reads = std::fs::read_to_string(&counter).unwrap().lines().count();
+    assert_eq!(reads, 1, "three adapters, one read");
+    std::fs::remove_dir_all(dir).ok();
+}
+
+/// The server's refresh loop: pushes to running machines whose profile lists credentials,
+/// then nothing while the values stay the same, again when one changes; never to a paused
+/// machine.
+#[tokio::test]
+async fn refresh_pushes_only_changes_to_running_machines() {
+    let installed = Arc::new(std::sync::Mutex::new(String::new()));
+    let inst = installed.clone();
+    let m = serve(move |r| {
+        let path = r.path.split('?').next().unwrap_or("");
+        match (r.method.as_str(), path) {
+            ("GET", "/v1/machines/box_1") => (200, machine("box_1", "ibx-a", "running")),
+            ("PUT", "/v1/machines/box_1/files") => (200, json!({})),
+            ("POST", "/v1/machines/box_1/exec") => {
+                let script = r.body["argv"][2].as_str().unwrap_or("").to_string();
+                let stdout = if script.contains("then cat .digest") {
+                    inst.lock().unwrap().clone()
+                } else {
+                    *inst.lock().unwrap() = script
+                        .lines()
+                        .find_map(|l| l.strip_prefix("printf %s "))
+                        .and_then(|l| l.strip_suffix(" > .digest"))
+                        .unwrap_or("")
+                        .to_string();
+                    String::new()
+                };
+                (200, json!({"exitCode": 0, "stdout": stdout, "stderr": ""}))
+            }
+            _ => (404, json!({})),
+        }
+    })
+    .await;
+    let dir = tmp("refresh");
+    let tok = dir.join("tok");
+    std::fs::write(&tok, "glpat-1").unwrap();
+    let cfg = crate::config::Config::from_lua(
+        &format!(
+            r#"return {{ agents = {{ opencode = {{ harness = "opencode" }} }}, defaults = {{ agent = "opencode" }},
+                 credentials = {{ gitlab = {{ file = "{t}", env = "GITLAB_TOKEN" }},
+                                  ibx_refresh_key = {{ cmd = "echo ibk_test" }} }},
+                 machines = {{ ibx = {{ provider = "instabox", api_url = "{u}", api_key = "ibx_refresh_key",
+                                        credentials = {{ "gitlab" }} }} }} }}"#,
+            t = tok.display(),
+            u = m.url
+        ),
+        "t",
+    )
+    .unwrap();
+    let view = |id: &str, state: &str| crate::model::MachineView {
+        profile: "ibx".into(),
+        row: to_row(&machine(id, &format!("ibx-{id}"), state)),
+        tasks: vec![],
+    };
+    let rows = || vec![view("box_1", "running"), view("box_2", "suspended")];
+    let mut last = crate::cmd::creds::LastPushed::default();
+    let execs = || m.find("POST", "/v1/machines/box_1/exec").len();
+
+    let r = crate::cmd::creds::refresh_rows(&cfg, rows(), &mut last).await;
+    assert_eq!(r.len(), 1, "the paused machine is skipped");
+    assert_eq!(
+        r[0].result,
+        Ok(crate::credentials::Pushed::Written(vec!["gitlab".into()]))
+    );
+    assert_eq!(execs(), 2, "check + install");
+
+    let r = crate::cmd::creds::refresh_rows(&cfg, rows(), &mut last).await;
+    assert!(r.is_empty(), "unchanged values: no request at all");
+    assert_eq!(execs(), 2);
+
+    std::fs::write(&tok, "glpat-2").unwrap();
+    let r = crate::cmd::creds::refresh_rows(&cfg, rows(), &mut last).await;
+    assert_eq!(
+        r[0].result,
+        Ok(crate::credentials::Pushed::Written(vec!["gitlab".into()]))
+    );
+    assert!(m.find("POST", "/v1/machines/box_2/exec").is_empty());
     std::fs::remove_dir_all(dir).ok();
 }
