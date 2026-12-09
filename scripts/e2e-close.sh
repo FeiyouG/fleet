@@ -219,7 +219,9 @@ p2ws=$(q "select w.id||'|'||w.machine_id||'|'||w.path from workspaces w join tas
 IFS='|' read -r p2id p2m p2path <<<"$p2ws"
 mkdir -p "$WT/p2x" && touch "$WT/p2x/blocker"
 q "insert into pending (id, record_id, machine_id, kind, args, attempts, created_at) values ('p_e2e','$p2id','$p2m','rename','{\"from_path\":\"$p2path\",\"to_path\":\"$WT/p2x\",\"from_host\":\"p2+opencode\",\"to_host\":\"p2x+opencode\",\"branch\":null,\"task_branch\":null,\"old_paths\":[]}',0,0)"
-check "rename p2 -> p2y over a failing pending step" f task rename p2 p2y
+# The task was renamed p2 -> p2x while the machine was away: the registry already says p2x.
+q "update tasks set name='p2x' where name='p2' and closed_at is null"
+check "rename p2x -> p2y over a failing pending step" f task rename p2x p2y
 check "  p2y is the folder" is_folder p2y
 check "  the pending step is gone" test "$(q "select count(*) from pending where record_id='$p2id'")" = 0
 rm -rf "$WT/p2x"
