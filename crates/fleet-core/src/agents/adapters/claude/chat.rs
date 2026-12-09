@@ -53,20 +53,87 @@ fn is_machine_text(t: &str) -> bool {
 
 /// The conversation in a session log (one JSON record per line).
 pub fn parse_log(text: &str) -> Vec<ChatItem> {
-    let mut items: Vec<ChatItem> = vec![];
-    let mut tools: HashMap<String, usize> = HashMap::new();
-    for line in text.lines() {
+    let mut p = LogParser::default();
+    p.feed(text);
+    p.items
+}
+
+/// Parsed logs by path: the chat polls every 700 ms, and a long session log is megabytes.
+static LOGS: std::sync::Mutex<Option<HashMap<PathBuf, (std::time::Instant, LogParser)>>> =
+    std::sync::Mutex::new(None);
+
+/// The conversation in the log at `p`, reading only what was added since the last call.
+fn read_log(p: &std::path::Path) -> Vec<ChatItem> {
+    let mut g = LOGS.lock().expect("logs");
+    let m = g.get_or_insert_with(HashMap::new);
+    // Logs nobody asked for in 10 minutes are dropped.
+    m.retain(|_, (t, _)| t.elapsed() < std::time::Duration::from_secs(600));
+    let (t, parser) = m
+        .entry(p.to_path_buf())
+        .or_insert_with(|| (std::time::Instant::now(), LogParser::default()));
+    *t = std::time::Instant::now();
+    if parser.update(p).is_err() {
+        *parser = LogParser::default();
+    }
+    parser.items.clone()
+}
+
+/// A session log read as it grows: each call reads only the bytes added since the last.
+#[derive(Default)]
+pub struct LogParser {
+    pub items: Vec<ChatItem>,
+    /// Tool-call item index by tool-use id (their results come on later lines).
+    tools: HashMap<String, usize>,
+    /// Bytes of the log already read (whole lines only).
+    offset: u64,
+}
+
+impl LogParser {
+    /// Read the lines added to `path` since the last call. A shorter file than what was read
+    /// (a new or rewritten log) is read again from the start.
+    pub fn update(&mut self, path: &std::path::Path) -> std::io::Result<()> {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut f = std::fs::File::open(path)?;
+        let len = f.metadata()?.len();
+        if len < self.offset {
+            *self = Self::default();
+        }
+        if len == self.offset {
+            return Ok(());
+        }
+        f.seek(SeekFrom::Start(self.offset))?;
+        let mut new = vec![];
+        f.take(len - self.offset).read_to_end(&mut new)?;
+        // A line Claude is still writing waits for its newline.
+        let Some(end) = new.iter().rposition(|&b| b == b'\n') else {
+            return Ok(());
+        };
+        self.feed(&String::from_utf8_lossy(&new[..=end]));
+        self.offset += end as u64 + 1;
+        Ok(())
+    }
+
+    /// Parse whole lines.
+    pub fn feed(&mut self, text: &str) {
+        let items = &mut self.items;
+        let tools = &mut self.tools;
+        for line in text.lines() {
+            Self::line(items, tools, line);
+        }
+    }
+
+    fn line(items: &mut Vec<ChatItem>, tools: &mut HashMap<String, usize>, line: &str) {
         let Ok(r) = serde_json::from_str::<Value>(line) else {
-            continue;
+            return;
         };
         if r.get("isSidechain").and_then(Value::as_bool) == Some(true)
             || r.get("isMeta").and_then(Value::as_bool) == Some(true)
         {
-            continue;
+            return;
         }
         let kind = r.get("type").and_then(Value::as_str).unwrap_or("");
         if kind != "user" && kind != "assistant" {
-            continue;
+            return;
         }
         let uuid = r
             .get("uuid")
@@ -84,7 +151,7 @@ pub fn parse_log(text: &str) -> Vec<ChatItem> {
         let blocks: Vec<Value> = match content {
             Value::String(s) => vec![serde_json::json!({"type": "text", "text": s})],
             Value::Array(a) => a,
-            _ => continue,
+            _ => return,
         };
         for (i, b) in blocks.iter().enumerate() {
             let id = format!("{uuid}:{i}");
@@ -165,7 +232,7 @@ pub fn parse_log(text: &str) -> Vec<ChatItem> {
                             at,
                             kind: ChatKind::Todo { items: todos },
                         });
-                        tools = items
+                        *tools = items
                             .iter()
                             .enumerate()
                             .filter(|(_, x)| matches!(x.kind, ChatKind::Tool { .. }))
@@ -190,7 +257,6 @@ pub fn parse_log(text: &str) -> Vec<ChatItem> {
             }
         }
     }
-    items
 }
 
 /// The prompts fleet's hook holds for `pid`, as chat items.
@@ -305,8 +371,9 @@ impl ChatAdapter for ClaudeChat {
             ..Default::default()
         };
         if let Some(p) = log_path(run) {
-            let text = tokio::fs::read_to_string(&p).await.unwrap_or_default();
-            c.items = parse_log(&text);
+            c.items = tokio::task::spawn_blocking(move || read_log(&p))
+                .await
+                .unwrap_or_default();
         }
         c.items.extend(held_items(run.pid));
         c.status_from_run(run);
@@ -367,6 +434,41 @@ impl ChatAdapter for ClaudeChat {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_growing_log_is_read_in_parts() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("s.jsonl");
+        let user = |u: &str, t: &str| {
+            format!(r#"{{"type":"user","uuid":"{u}","message":{{"content":"{t}"}}}}"#)
+        };
+        let tool = r#"{"type":"assistant","uuid":"a1","message":{"content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"ls"}}]}}"#;
+        let result = r#"{"type":"user","uuid":"u3","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"ok"}]}}"#;
+        std::fs::write(&p, format!("{}\n{tool}\n", user("u1", "hi"))).unwrap();
+        let mut lp = LogParser::default();
+        lp.update(&p).unwrap();
+        assert_eq!(lp.items.len(), 2);
+        // A half-written line waits; the tool result on a later line finds its call.
+        let half = &result[..20];
+        std::fs::write(&p, format!("{}\n{tool}\n{half}", user("u1", "hi"))).unwrap();
+        lp.update(&p).unwrap();
+        assert_eq!(lp.items.len(), 2);
+        std::fs::write(&p, format!("{}\n{tool}\n{result}\n", user("u1", "hi"))).unwrap();
+        lp.update(&p).unwrap();
+        assert_eq!(lp.items, parse_log(&std::fs::read_to_string(&p).unwrap()));
+        assert!(matches!(
+            &lp.items[1].kind,
+            ChatKind::Tool {
+                status: ToolStatus::Done,
+                ..
+            }
+        ));
+        // A new, shorter log (rewritten) is read from the start.
+        std::fs::write(&p, format!("{}\n", user("u9", "again"))).unwrap();
+        lp.update(&p).unwrap();
+        assert_eq!(lp.items.len(), 1);
+        assert_eq!(read_log(&p), lp.items);
+    }
 
     #[test]
     fn parses_a_session_log() {
