@@ -132,11 +132,12 @@ a failure MUST stop the start with the credential's error, and a read failure MU
 before any machine is created. Attaching to a workspace on a cloud machine SHALL wake the machine and push them first; a failure
 there MUST be a warning and the attach MUST continue. While a fleet server runs it SHALL, every
 `server.credentials_secs` (default 300; 0 = never), read the credentials of each running cloud
-machine whose profile lists some (once per profile per pass) and deliver them to the machines
-where they differ from what that server last delivered there; it MUST NOT wake a paused
+machine whose profile lists some (once per profile per pass), check each such machine with
+one command, and deliver where the machine does not hold these values intact, including when
+another fleet process (an older build of the app or TUI) overwrote them; it MUST NOT wake a paused
 machine, and each failure SHALL appear in the snapshot's warnings until the next pass. This
 loop is separate from the snapshot refresh: it learns which machines run from the provider's
-machine list only, and runs a command on a machine only to deliver a changed value, so the
+machine list only, and runs commands on a machine only to check and deliver credentials, so the
 snapshot refresh still never runs a command inside a machine (machines, "Remote agent state
 without waking"). Two pushes to one machine at the same time (the loop and an attach) MUST
 NOT break each other: each uploads under its own names, an install never removes another
@@ -153,6 +154,10 @@ credentials.
 #### Scenario: Broken credential
 - **WHEN** the `cmd` of a listed credential fails
 - **THEN** the start fails with `credentials.<name>: command failed …` and no machine is created
+
+#### Scenario: An older build overwrites the login
+- **WHEN** an app built before this rule pushes a login in another form to a running machine
+- **THEN** the server's next pass finds the machine no longer holds its values and pushes them again
 
 #### Scenario: Two pushes at once
 - **WHEN** the loop pushes a renewed `opencode` login to a machine while the user attaches to it

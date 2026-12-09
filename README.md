@@ -403,8 +403,10 @@ When it pushes:
   stops the start before a machine is created.
 - you attach (CLI or TUI): a failure is a warning, the attach goes on.
 - the fleet server runs (the TUI starts one): every `server.credentials_secs` (5 min) it re-reads
-  the credentials of running cloud machines and pushes the ones that changed, so a login your
-  laptop renewed reaches the agents without an attach. Paused machines are never woken; their
+  the credentials of running cloud machines, checks each machine (one command) and pushes where
+  they differ, so a login your laptop renewed reaches the agents without an attach, and values
+  another fleet process overwrote (an app or TUI from an older build) are repaired within one
+  pass. Paused machines are never woken; their
   next attach pushes. Failures show in the TUI's status line.
 - `fleet machine snapshot`: to the build machine before the clone (a private repo needs the
   forge token); they are removed again, links and git helpers too, before the snapshot is saved.
