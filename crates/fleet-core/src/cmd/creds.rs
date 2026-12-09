@@ -139,10 +139,11 @@ pub async fn push(cfg: &Config, target: Option<&str>) -> Result<Vec<MachinePush>
 pub type LastPushed = std::collections::HashMap<String, String>;
 
 /// One pass of the server's refresh loop: read the credentials of every running cloud
-/// machine whose profile lists some, and deliver them where they differ from what this loop
-/// pushed there last. A machine the loop has not seen gets one check (it may have been
-/// pushed by another fleet process). Paused machines are never woken: their next attach or
-/// start pushes. Sources are read once per profile per pass.
+/// machine whose profile lists some, check each machine (one command; nothing is written
+/// when it holds these values intact) and deliver where it differs, including when another
+/// fleet process overwrote them. Only writes, errors and a machine's first check are
+/// returned. Paused machines are never woken: their next attach or start pushes. Sources are
+/// read once per profile per pass.
 pub async fn refresh(cfg: &Config, last: &mut LastPushed) -> Vec<MachinePush> {
     if !cfg
         .machine_profiles()
@@ -197,10 +198,11 @@ pub async fn refresh_rows(
                 continue;
             }
         };
+        // Always ask the machine (one check, nothing written when it matches): another
+        // fleet process, e.g. an older build of the app or TUI, may have overwritten what
+        // this loop pushed, and the next pass must repair that.
         let want = credentials::delivery::digest(items);
-        if last.get(&v.row.id) == Some(&want) {
-            continue;
-        }
+        let seen = last.get(&v.row.id) == Some(&want);
         let result = match adapter_for(&profile) {
             Ok(a) => credentials::deliver(a.as_ref(), &v.row.id, items)
                 .await
@@ -209,6 +211,10 @@ pub async fn refresh_rows(
         };
         if result.is_ok() {
             last.insert(v.row.id.clone(), want);
+        }
+        // Reported: a write, an error, or the first look at a machine; not a quiet check.
+        if seen && result == Ok(credentials::Pushed::Unchanged) {
+            continue;
         }
         out.push(MachinePush {
             machine: v.row.name.clone(),

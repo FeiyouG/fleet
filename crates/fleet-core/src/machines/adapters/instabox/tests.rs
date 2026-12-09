@@ -622,7 +622,7 @@ async fn api_key_is_read_once_per_process_not_per_adapter() {
 /// then nothing while the values stay the same, again when one changes; never to a paused
 /// machine.
 #[tokio::test]
-async fn refresh_pushes_only_changes_to_running_machines() {
+async fn refresh_pushes_changes_and_repairs_drift_on_running_machines() {
     let installed = Arc::new(std::sync::Mutex::new(String::new()));
     let inst = installed.clone();
     let m = serve(move |r| {
@@ -683,8 +683,18 @@ async fn refresh_pushes_only_changes_to_running_machines() {
     assert_eq!(execs(), 2, "check + install");
 
     let r = crate::cmd::creds::refresh_rows(&cfg, rows(), &mut last).await;
-    assert!(r.is_empty(), "unchanged values: no request at all");
-    assert_eq!(execs(), 2);
+    assert!(r.is_empty(), "unchanged values: nothing reported");
+    assert_eq!(execs(), 3, "one check, no install");
+
+    // Another fleet process (an older build) overwrote the machine: the next pass repairs it.
+    *installed.lock().unwrap() = "someone-else".into();
+    let r = crate::cmd::creds::refresh_rows(&cfg, rows(), &mut last).await;
+    assert_eq!(
+        r[0].result,
+        Ok(crate::credentials::Pushed::Written(vec!["gitlab".into()])),
+        "drift on the machine is repaired"
+    );
+    assert_eq!(execs(), 5, "check + install");
 
     std::fs::write(&tok, "glpat-2").unwrap();
     let r = crate::cmd::creds::refresh_rows(&cfg, rows(), &mut last).await;
