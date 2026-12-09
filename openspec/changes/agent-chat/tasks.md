@@ -10,6 +10,7 @@
 ## 2. Server
 
 - [x] 2.1 Chat hub per address; routes chat, chat/events, interrupt, permissions, questions, release
+- [x] 2.4 Chat hub restarts on a new session, backs off a failing watch, resends on lag
 - [x] 2.3 Chat hub marks the agent watched while it has subscribers (Claude's `watching` file)
 - [x] 2.2 OpenAPI and generated TypeScript
 

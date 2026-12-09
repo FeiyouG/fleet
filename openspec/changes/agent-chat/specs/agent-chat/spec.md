@@ -56,7 +56,9 @@ after at most 5 minutes. A released prompt MUST show as "answer in the harness" 
 - **THEN** Claude's own permission dialog appears within about a second
 
 ### Requirement: Codex starts with or without its app-server
-A fleet Codex agent's TUI SHALL connect to its app-server only once the server listens. When
+A fleet Codex agent on this computer SHALL run its TUI on its own app-server; an agent on a
+cloud machine SHALL run the plain TUI (the socket lives in this computer's data dir). The
+TUI SHALL connect to its app-server only once the server listens. When
 the server cannot start (a Codex without `app-server`) or does not listen within 10 seconds,
 the TUI SHALL start on its own, without the chat.
 

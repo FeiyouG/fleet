@@ -86,7 +86,8 @@ questions cannot be answered reliably by keys.
 
 ### D4b. Codex launch
 
-The launch line starts `codex app-server --listen unix://<sock>` in the background, waits
+Only a local agent: the socket is in this computer's data dir, which a cloud machine does
+not have, so a cloud Codex agent gets the plain TUI. The launch line starts `codex app-server --listen unix://<sock>` in the background, waits
 until the socket exists (up to 10 s, stopping early when the server exits), then runs the
 TUI with `--remote` on it; if there is no socket (an older Codex without `app-server`, a
 failure) it runs the plain TUI and the agent simply has no chat.
@@ -96,7 +97,10 @@ failure) it runs the plain TUI and the agent simply has no chat.
 A chat hub per address, started by the first subscriber and stopped 30 s after the last:
 it holds the conversation, runs the adapter's `watch`, and fans out updates as SSE
 (`event: chat`, data = ChatUpdate, a `reset` first). `GET …/chat` answers the current
-conversation without subscribing.
+conversation without subscribing. It starts over when the agent's process or session changes
+(`/new`, `/clear`); when the watch keeps ending at once it backs off (1 s doubling to 30 s)
+and shows why as a notice; a subscriber that lags behind the broadcast gets a `reset` with the
+current conversation.
 
 ### D6. Desktop
 
