@@ -3,7 +3,8 @@
 //! One hub per agent address, started by its first subscriber: it runs the harness adapter's
 //! `watch` (restarting it with the newest run when the run changes or the watch ends), keeps
 //! the current conversation, and fans changes out to every client as Server-Sent Events. It
-//! stops 30 s after its last subscriber leaves.
+//! stops 30 s after its last subscriber leaves. Every 2 s it tells the adapter whether anyone
+//! watches (`ChatAdapter::watching`): Claude holds prompts for the chat only while someone does.
 //!
 //! ```text
 //! GET  /v1/addresses/{addr}/chat                 -> Conversation
@@ -249,6 +250,8 @@ async fn run_hub(st: Arc<State>, address: String, hub: Arc<Hub>) {
             }
         }
         let (utx, mut urx) = mpsc::channel::<ChatUpdate>(256);
+        // Tells the harness whether anyone watches (Claude holds prompts only then).
+        let mark = chat::adapter_for(&t.harness);
         let w = {
             let run = run.clone();
             tokio::spawn(async move { adapter.watch(&run, utx).await })
@@ -273,7 +276,11 @@ async fn run_hub(st: Arc<State>, address: String, hub: Arc<Hub>) {
                     if changed {
                         break;
                     }
-                    if hub.tx.receiver_count() == 0 {
+                    let watched = hub.tx.receiver_count() > 0;
+                    if let Some(m) = &mark {
+                        m.watching(&run, watched);
+                    }
+                    if !watched {
                         let since = *idle_since.get_or_insert_with(tokio::time::Instant::now);
                         if since.elapsed() > Duration::from_secs(30) {
                             break;
@@ -285,6 +292,9 @@ async fn run_hub(st: Arc<State>, address: String, hub: Arc<Hub>) {
             }
         }
         w.abort();
+        if let Some(m) = &mark {
+            m.watching(&run, false);
+        }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
     st.chats.map.lock().expect("hubs").remove(&address);

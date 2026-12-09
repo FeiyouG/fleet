@@ -311,6 +311,11 @@ pub trait ChatAdapter: Send + Sync {
         Ok(())
     }
 
+    /// Someone watches this agent's chat (`true`, repeated every few seconds while it lasts)
+    /// or nobody does any more (`false`). A harness that holds prompts for the chat holds them
+    /// only while it is watched.
+    fn watching(&self, _run: &AgentRow, _on: bool) {}
+
     fn name(&self) -> &'static str;
 }
 

@@ -66,10 +66,30 @@ not served yet (capabilities all off, the Harness view works).
 `fleet agent-hook claude` handles `PermissionRequest` and `PreToolUse`
 (`AskUserQuestion|ExitPlanMode`) synchronously: it records the request in
 `<data>/agents/requests/<pid>/<id>.json` and waits for `<id>.answer`. The server writes the
-answer when the chat answers. It stops waiting and prints nothing (Claude then shows its own
-dialog) when `<pid>/release` exists, which the server writes when the user opens the
-Harness view or attaches, or after 5 minutes. So a prompt is
-answerable in exactly one place at a time.
+answer when the chat answers.
+
+A blocking hook stops Claude's dialog from showing, so the hook must know where the user
+is; a timeout alone only shortens a wait that should not happen. It holds a prompt only
+while (a) a chat is open for the agent: the chat hub touches `<pid>/watching` every 2 s while
+it has subscribers and removes it when they leave (stale after 6 s, so a dead server never
+holds), and (b) no tmux client shows the agent's window: the hook compares
+`display -t $TMUX_PANE '#{window_id}'` with `list-clients -F '#{window_id}'`. Otherwise it
+prints nothing at once and Claude asks in its own dialog; the request is still recorded as
+released so a chat opened later shows "answer in the harness". While holding, it re-checks
+both every second and stops (prints nothing) when either changes, when `<pid>/release`
+exists (the desktop's Harness toggle), or after 5 minutes. So a prompt is answerable in
+exactly one place at a time, and the place is where the user is.
+
+Rejected: answering Claude's own dialog by pressing keys in its pane (no hold at all). The
+dialog's key layout is internal and changes between Claude versions, and multi-choice
+questions cannot be answered reliably by keys.
+
+### D4b. Codex launch
+
+The launch line starts `codex app-server --listen unix://<sock>` in the background, waits
+until the socket exists (up to 10 s, stopping early when the server exits), then runs the
+TUI with `--remote` on it; if there is no socket (an older Codex without `app-server`, a
+failure) it runs the plain TUI and the agent simply has no chat.
 
 ### D5. Server
 

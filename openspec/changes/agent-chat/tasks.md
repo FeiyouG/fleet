@@ -4,10 +4,13 @@
 - [x] 1.2 opencode adapter: load (messages, permissions, questions, todos), watch (SSE), send, interrupt, answers
 - [x] 1.3 Claude adapter: session log parser, request files, blocking hook with release/timeout, keys for send/interrupt
 - [x] 1.4 Codex adapter: app-server launch with TUI `--remote`, load (`thread/read`), watch, turn/start/steer/interrupt, approval and user-input answers
+- [x] 1.5 Claude hook holds only while a chat is open and no terminal shows the agent; re-checks every second
+- [x] 1.6 Codex launch waits for the app-server socket and falls back to the plain TUI
 
 ## 2. Server
 
 - [x] 2.1 Chat hub per address; routes chat, chat/events, interrupt, permissions, questions, release
+- [x] 2.3 Chat hub marks the agent watched while it has subscribers (Claude's `watching` file)
 - [x] 2.2 OpenAPI and generated TypeScript
 
 ## 3. Desktop

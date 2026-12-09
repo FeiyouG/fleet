@@ -37,9 +37,29 @@ harness does not offer MUST answer `422` naming the harness.
 
 ### Requirement: Claude prompts answerable in one place at a time
 For Claude Code, a permission prompt or a question (`AskUserQuestion`, plan approval) SHALL be
-held by fleet's hook so the chat can answer it, and released to Claude's own dialog when the
-user opens the Harness view or attaches to the agent, or after 5 minutes. A released prompt MUST show as "answer in the harness" in the chat.
+held by fleet's hook for the chat only while a chat is open for the agent and no terminal
+shows the agent's tmux window. Otherwise Claude's own dialog SHALL show at once. A held
+prompt SHALL be released to Claude's dialog within about a second of the chat closing or a
+terminal showing the agent (the Harness view, `fleet attach`, switching to its window), and
+after at most 5 minutes. A released prompt MUST show as "answer in the harness" in the chat.
+
+#### Scenario: Working in the terminal
+- **WHEN** no chat is open for a Claude agent and Claude asks for permission
+- **THEN** Claude's own permission dialog shows immediately, with no wait
 
 #### Scenario: Open the harness while a prompt waits
 - **WHEN** Claude asks for permission, the chat shows the card, and the user opens the Harness view
 - **THEN** Claude's own permission dialog appears in the TUI and the chat card reads "answer in the harness"
+
+#### Scenario: Attach in a terminal while a prompt waits
+- **WHEN** the chat shows a Claude permission card and the user runs `fleet attach` for that agent
+- **THEN** Claude's own permission dialog appears within about a second
+
+### Requirement: Codex starts with or without its app-server
+A fleet Codex agent's TUI SHALL connect to its app-server only once the server listens. When
+the server cannot start (a Codex without `app-server`) or does not listen within 10 seconds,
+the TUI SHALL start on its own, without the chat.
+
+#### Scenario: Codex without app-server
+- **WHEN** the installed `codex` has no `app-server` command and the user starts a Codex agent
+- **THEN** Codex's TUI starts as before and the chat says to open its harness

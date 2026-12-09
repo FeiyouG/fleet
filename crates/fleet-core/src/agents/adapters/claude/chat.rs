@@ -354,6 +354,14 @@ impl ChatAdapter for ClaudeChat {
     async fn release(&self, run: &AgentRow) -> Result<()> {
         held::release(run.pid)
     }
+
+    fn watching(&self, run: &AgentRow, on: bool) {
+        if on {
+            held::watch(run.pid).ok();
+        } else {
+            held::unwatch(run.pid);
+        }
+    }
 }
 
 #[cfg(test)]

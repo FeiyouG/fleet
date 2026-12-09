@@ -508,13 +508,14 @@ attach` and the TUI still open it.
 |---|---|---|---|
 | history and live updates | its HTTP API and event stream (word by word) | its session log (per message) | its app-server (word by word) |
 | send, Stop | yes | typed into its TUI | yes (a message during a turn steers it) |
-| permission prompts, questions | answered in the chat | answered in the chat; opening the harness hands them back to Claude's own dialog (also after 5 minutes) | answered in the harness |
+| permission prompts, questions | answered in the chat | answered in the chat while it is open; with no chat open, or once a terminal shows the agent, Claude's own dialog asks at once | answered in the harness |
 | plans | the Plan tab (Plannotator) | the Plan tab | the Plan tab |
 
 What it needs: an opencode agent started by fleet (it listens on its `--port`); `fleet setup` run
 once for Claude (it installs the hooks that hold prompts for the chat); for Codex, a `codex` on
 your `PATH` recent enough for `app-server` and `--remote`: fleet starts each Codex agent's TUI on
-its own app-server, which the chat shares. An agent started before this release (or on a cloud
+its own app-server, which the chat shares (an older `codex` starts its plain TUI, without the
+chat). An agent started before this release (or on a cloud
 machine) shows its harness; restart it through fleet to chat with it.
 
 Any client can do the same over the API: `GET /v1/addresses/{address}/chat` and its event

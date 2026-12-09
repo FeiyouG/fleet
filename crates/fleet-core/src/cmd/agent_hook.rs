@@ -14,8 +14,9 @@ pub fn run(agent: &str, hold: bool) -> Result<()> {
     hooks::run_from_stdin(agent, pid)
 }
 
-/// `fleet agent-hook <agent> --hold`: wait for the chat to answer this prompt
-/// (`agents::held`). Prints the decision, or nothing to let the harness ask in its dialog.
+/// `fleet agent-hook <agent> --hold`: while a chat is open for the agent and no terminal shows
+/// it, wait for the chat to answer this prompt (`agents::held`). Prints the decision, or
+/// nothing to let the harness ask in its dialog (at once when nobody watches the chat).
 /// Never fails the harness: any error means "ask in the dialog".
 fn run_hold(pid: u32) -> Result<()> {
     let mut text = String::new();
@@ -23,7 +24,8 @@ fn run_hold(pid: u32) -> Result<()> {
     let Ok(event) = serde_json::from_str::<serde_json::Value>(&text) else {
         return Ok(());
     };
-    if let Ok(Some(out)) = crate::agents::held::hold(pid, &event, crate::agents::held::HOLD) {
+    use crate::agents::held;
+    if let Ok(Some(out)) = held::hold(pid, &event, held::HOLD, held::terminal_in_view) {
         println!("{out}");
     }
     Ok(())
