@@ -110,9 +110,7 @@ pub fn answer(pid: u32, id: &str, a: &Answer) -> Result<()> {
 /// Hand every waiting prompt of `pid` to the harness's own dialog.
 pub fn release(pid: u32) -> Result<()> {
     let d = dir(pid);
-    if !d.exists() {
-        return Ok(());
-    }
+    std::fs::create_dir_all(&d)?;
     std::fs::write(d.join("release"), b"")?;
     Ok(())
 }
@@ -133,6 +131,15 @@ pub fn unwatch(pid: u32) {
 /// Is a chat open for `pid` right now (a fresh `watching` mark)?
 pub fn watched(pid: u32) -> bool {
     std::fs::metadata(dir(pid).join("watching"))
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|m| SystemTime::now().duration_since(m).ok())
+        .is_some_and(|age| age < WATCH_FRESH)
+}
+
+/// Was `pid` released (the harness opened) within the last `WATCH_FRESH`?
+fn released_recently(pid: u32) -> bool {
+    std::fs::metadata(dir(pid).join("release"))
         .and_then(|m| m.modified())
         .ok()
         .and_then(|m| SystemTime::now().duration_since(m).ok())
@@ -239,7 +246,8 @@ pub fn hold(
     }
     // The user is not at a chat, or is at the harness: its dialog shows now. The prompt is
     // still listed (as "answer in the harness") for a chat opened later.
-    let hold_it = watched(pid) && !terminal();
+    // A release just before the prompt (the desktop switched to the harness) counts too.
+    let hold_it = watched(pid) && !terminal() && !released_recently(pid);
     let name = event
         .get("hook_event_name")
         .and_then(Value::as_str)
@@ -407,6 +415,13 @@ mod tests {
         assert!(answer(pid, &l[0].id, &Answer::Allow).is_err());
         clear(pid, false);
         assert!(list(pid).is_empty());
+        // Just released (the harness is open): the next prompt is not held either.
+        watch(pid).unwrap();
+        let t0 = std::time::Instant::now();
+        assert_eq!(hold(pid, &ev, Duration::from_secs(5), away).unwrap(), None);
+        assert!(t0.elapsed() < Duration::from_millis(500));
+        clear(pid, true);
+        std::fs::remove_file(dir(pid).join("release")).unwrap();
         watch(pid).unwrap();
         // Timed out.
         assert_eq!(
