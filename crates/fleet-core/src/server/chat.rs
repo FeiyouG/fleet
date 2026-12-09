@@ -5,6 +5,9 @@
 //! the current conversation, and fans changes out to every client as Server-Sent Events. It
 //! stops 30 s after its last subscriber leaves. Every 2 s it tells the adapter whether anyone
 //! watches (`ChatAdapter::watching`): Claude holds prompts for the chat only while someone does.
+//! It starts over when the agent's process or session changes (`/new`, `/clear`), backs off
+//! when the watch keeps ending at once (with a notice in the chat), and sends a client that
+//! fell behind the whole conversation again.
 //!
 //! ```text
 //! GET  /v1/addresses/{addr}/chat                 -> Conversation
@@ -204,9 +207,37 @@ fn latest(st: &State) -> Option<Arc<Fleet>> {
     st.latest.borrow().clone()
 }
 
+/// What a hub follows: the agent's process and its session. A new session in the same
+/// process (`/new` in opencode, `/clear` in Claude) is a new conversation.
+type RunKey = Option<(u32, Option<String>)>;
+
+fn run_key(st: &State, address: &str) -> RunKey {
+    latest(st)
+        .and_then(|f| target(&f, address))
+        .and_then(|t| t.run.map(|r| (r.pid, r.session_id)))
+}
+
+fn notice(id: &str, text: String) -> chat::ChatItem {
+    chat::ChatItem {
+        id: id.into(),
+        at: None,
+        kind: chat::ChatKind::Notice { text },
+    }
+}
+
+/// How long to wait before following again after `fails` watches in a row ended quickly.
+fn backoff(fails: u32) -> Duration {
+    Duration::from_millis(500)
+        .saturating_mul(1 << fails.min(6))
+        .min(Duration::from_secs(30))
+}
+
 /// Run a hub until it has had no subscriber for 30 s.
 async fn run_hub(st: Arc<State>, address: String, hub: Arc<Hub>) {
     let mut idle_since: Option<tokio::time::Instant> = None;
+    // Watches in a row that ended within 5 s, and why the last one ended.
+    let mut fails = 0u32;
+    let mut watch_err: Option<String> = None;
     loop {
         if hub.tx.receiver_count() == 0 {
             let since = *idle_since.get_or_insert_with(tokio::time::Instant::now);
@@ -229,23 +260,25 @@ async fn run_hub(st: Arc<State>, address: String, hub: Arc<Hub>) {
             wait_for_change(&st, &address, None).await;
             continue;
         };
+        let key: RunKey = Some((run.pid, run.session_id.clone()));
         match adapter.load(&run).await {
             Ok(mut c) => {
                 c.address = t.address.clone();
+                // Live updates keep failing: say so instead of looking current.
+                if let Some(e) = &watch_err {
+                    c.items.push(notice(
+                        "watch-error",
+                        format!("Live updates stopped ({e}); retrying."),
+                    ));
+                }
                 publish_reset(&hub, c);
             }
             Err(e) => {
                 let mut c = stopped(&t);
                 c.status = ChatStatus::Idle;
-                c.items.push(chat::ChatItem {
-                    id: "error".into(),
-                    at: None,
-                    kind: chat::ChatKind::Notice {
-                        text: format!("{e:#}"),
-                    },
-                });
+                c.items.push(notice("error", format!("{e:#}")));
                 publish_reset(&hub, c);
-                wait_for_change(&st, &address, Some(run.pid)).await;
+                wait_for_change(&st, &address, key).await;
                 continue;
             }
         }
@@ -256,8 +289,10 @@ async fn run_hub(st: Arc<State>, address: String, hub: Arc<Hub>) {
             let run = run.clone();
             tokio::spawn(async move { adapter.watch(&run, utx).await })
         };
-        // Forward updates until the watch ends, the run changes, or nobody listens for 30 s.
-        let pid = run.pid;
+        let began = tokio::time::Instant::now();
+        // Forward updates until the watch ends, the run or its session changes, or nobody
+        // listens for 30 s.
+        let mut ended = false;
         let mut check = tokio::time::interval(Duration::from_secs(2));
         loop {
             tokio::select! {
@@ -266,14 +301,13 @@ async fn run_hub(st: Arc<State>, address: String, hub: Arc<Hub>) {
                         hub.conv.lock().expect("hub").apply(&u);
                         let _ = hub.tx.send(u);
                     }
-                    None => break,
+                    None => {
+                        ended = true;
+                        break;
+                    }
                 },
                 _ = check.tick() => {
-                    let changed = latest(&st)
-                        .and_then(|f| target(&f, &address))
-                        .and_then(|t| t.run.map(|r| r.pid))
-                        != Some(pid);
-                    if changed {
+                    if run_key(&st, &address) != key {
                         break;
                     }
                     let watched = hub.tx.receiver_count() > 0;
@@ -291,11 +325,41 @@ async fn run_hub(st: Arc<State>, address: String, hub: Arc<Hub>) {
                 }
             }
         }
-        w.abort();
         if let Some(m) = &mark {
             m.watching(&run, false);
         }
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        let mut wait = Duration::from_millis(500);
+        if ended {
+            // The watch ended by itself: keep its error, and back off when it keeps ending
+            // at once (opencode before its first session, a harness that went away).
+            let err = match w.await {
+                Ok(Ok(())) => None,
+                Ok(Err(e)) => Some(format!("{e:#}")),
+                Err(e) => Some(e.to_string()),
+            };
+            if began.elapsed() < Duration::from_secs(5) {
+                fails += 1;
+                wait = backoff(fails);
+            } else {
+                fails = 0;
+            }
+            if let Some(e) = &err {
+                tracing::debug!(address, error = %e, "chat watch ended");
+            }
+            watch_err = err;
+        } else {
+            w.abort();
+            fails = 0;
+            watch_err = None;
+        }
+        // Sleep, but wake early when the run or session changes.
+        let until = tokio::time::Instant::now() + wait;
+        while tokio::time::Instant::now() < until {
+            tokio::time::sleep(Duration::from_millis(500).min(wait)).await;
+            if run_key(&st, &address) != key {
+                break;
+            }
+        }
     }
     st.chats.map.lock().expect("hubs").remove(&address);
 }
@@ -305,14 +369,11 @@ fn publish_reset(hub: &Hub, c: Conversation) {
     let _ = hub.tx.send(ChatUpdate::Reset { conversation: c });
 }
 
-/// Wait until the agent's run differs from `pid` (or 60 s).
-async fn wait_for_change(st: &State, address: &str, pid: Option<u32>) {
+/// Wait until the agent's run or session differs from `key` (or 60 s).
+async fn wait_for_change(st: &State, address: &str, key: RunKey) {
     for _ in 0..30 {
         tokio::time::sleep(Duration::from_secs(2)).await;
-        let now = latest(st)
-            .and_then(|f| target(&f, address))
-            .and_then(|t| t.run.map(|r| r.pid));
-        if now != pid {
+        if run_key(st, address) != key {
             return;
         }
     }
@@ -356,7 +417,15 @@ pub async fn events(st: Arc<State>, address: String) -> Response {
         conversation: first,
     }));
     use tokio_stream::StreamExt;
-    let rest = tokio_stream::wrappers::BroadcastStream::new(rx).filter_map(|r| r.ok());
+    // A client too slow for the stream missed updates: it gets the whole conversation again
+    // instead of keeping a wrong copy.
+    let hub2 = hub.clone();
+    let rest = tokio_stream::wrappers::BroadcastStream::new(rx).map(move |r| match r {
+        Ok(u) => u,
+        Err(_lagged) => ChatUpdate::Reset {
+            conversation: hub2.conv.lock().expect("hub").clone(),
+        },
+    });
     let stream = head.chain(rest).map(|u| {
         Ok::<_, std::convert::Infallible>(
             SseEvent::default()
@@ -413,6 +482,14 @@ mod tests {
             task_views: vec![one, two],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn backoff_grows_to_thirty_seconds() {
+        assert_eq!(backoff(1), Duration::from_secs(1));
+        assert_eq!(backoff(3), Duration::from_secs(4));
+        assert_eq!(backoff(6), Duration::from_secs(30));
+        assert_eq!(backoff(40), Duration::from_secs(30));
     }
 
     #[test]
