@@ -19,6 +19,18 @@ export function apply(c: Conversation | null, u: ChatUpdate): Conversation | nul
       return c && { ...c, status: u.status };
     case "remove":
       return c && { ...c, items: c.items.filter((i) => i.id !== u.id) };
+    case "append": {
+      // Streamed text: a message's or reasoning's text, a tool's output.
+      if (!c) return c;
+      const items = c.items.map((x) => {
+        if (x.id !== u.id) return x;
+        if (x.kind === "tool") return { ...x, output: x.output + u.text };
+        if (x.kind === "user" || x.kind === "assistant" || x.kind === "reasoning")
+          return { ...x, text: x.text + u.text };
+        return x;
+      });
+      return { ...c, items };
+    }
     case "upsert": {
       if (!c) return c;
       const i = c.items.findIndex((x) => x.id === u.item.id);

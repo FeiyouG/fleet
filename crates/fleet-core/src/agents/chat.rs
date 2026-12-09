@@ -139,6 +139,21 @@ pub enum ChatKind {
     },
 }
 
+impl ChatKind {
+    /// Add streamed text: to a message's or reasoning's text, or a tool's output. `false`
+    /// for an item that has no such text.
+    pub fn append(&mut self, more: &str) -> bool {
+        match self {
+            ChatKind::User { text }
+            | ChatKind::Assistant { text }
+            | ChatKind::Reasoning { text } => text.push_str(more),
+            ChatKind::Tool { output, .. } => output.push_str(more),
+            _ => return false,
+        }
+        true
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ChatItem {
     pub id: String,
@@ -177,6 +192,11 @@ impl Conversation {
             ChatUpdate::Reset { conversation } => *self = conversation.clone(),
             ChatUpdate::Upsert { item } => {
                 self.upsert(item.clone());
+            }
+            ChatUpdate::Append { id, text } => {
+                if let Some(i) = self.items.iter_mut().find(|i| &i.id == id) {
+                    i.kind.append(text);
+                }
             }
             ChatUpdate::Remove { id } => self.items.retain(|i| &i.id != id),
             ChatUpdate::Status { status } => self.status = *status,
@@ -219,10 +239,24 @@ impl Conversation {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ChatUpdate {
-    Reset { conversation: Conversation },
-    Upsert { item: ChatItem },
-    Remove { id: String },
-    Status { status: ChatStatus },
+    Reset {
+        conversation: Conversation,
+    },
+    Upsert {
+        item: ChatItem,
+    },
+    /// Text added to an item that exists: a message's or reasoning's `text`, a tool's
+    /// `output`. Streaming sends these instead of the whole item for every token.
+    Append {
+        id: String,
+        text: String,
+    },
+    Remove {
+        id: String,
+    },
+    Status {
+        status: ChatStatus,
+    },
 }
 
 /// The updates that turn `old` into `new` (items by id, order of `new`; then the status).
@@ -359,6 +393,33 @@ mod tests {
             at: None,
             kind: ChatKind::Assistant { text: text.into() },
         }
+    }
+
+    #[test]
+    fn append_adds_to_text_and_output() {
+        let mut c = Conversation {
+            items: vec![item("a", "Hel")],
+            ..Default::default()
+        };
+        c.apply(&ChatUpdate::Append {
+            id: "a".into(),
+            text: "lo".into(),
+        });
+        assert_eq!(c.items[0], item("a", "Hello"));
+        c.apply(&ChatUpdate::Append {
+            id: "nope".into(),
+            text: "x".into(),
+        });
+        assert_eq!(c.items.len(), 1);
+        let json = serde_json::to_value(ChatUpdate::Append {
+            id: "a".into(),
+            text: "x".into(),
+        })
+        .unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"type": "append", "id": "a", "text": "x"})
+        );
     }
 
     #[test]

@@ -359,7 +359,10 @@ impl ChatAdapter for CodexChat {
                         Some(i) => {
                             if let ChatKind::Assistant { text } = &mut i.kind {
                                 text.push_str(d);
-                                out.push(ChatUpdate::Upsert { item: i.clone() });
+                                out.push(ChatUpdate::Append {
+                                    id: id.into(),
+                                    text: d.into(),
+                                });
                             }
                         }
                         None => {
@@ -383,7 +386,10 @@ impl ChatAdapter for CodexChat {
                     if let Some(i) = cur.items.iter_mut().find(|i| i.id == id) {
                         if let ChatKind::Tool { output, .. } = &mut i.kind {
                             output.push_str(d);
-                            out.push(ChatUpdate::Upsert { item: i.clone() });
+                            out.push(ChatUpdate::Append {
+                                id: id.into(),
+                                text: d.into(),
+                            });
                         }
                     }
                 }

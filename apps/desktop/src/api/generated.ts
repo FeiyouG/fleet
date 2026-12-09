@@ -214,6 +214,10 @@ export type ChatUpdate = {
   type: "upsert";
 } | {
   id: string;
+  text: string;
+  type: "append";
+} | {
+  id: string;
   type: "remove";
 } | {
   status: ChatStatus;

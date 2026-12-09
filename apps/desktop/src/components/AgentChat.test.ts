@@ -48,6 +48,10 @@ describe("apply", () => {
     expect(c!.items.map((i) => i.id)).toEqual(["a", "t1"]);
     expect((c!.items[0] as { text: string }).text).toBe("Hello");
     expect(c!.status).toBe("working");
+    c = apply(c, { type: "append", id: "a", text: ", world" });
+    expect(c!.items.find((i) => i.id === "a")).toMatchObject({ text: "Hello, world" });
+    c = apply(c, { type: "append", id: "t1", text: "line\n" });
+    expect(c!.items.find((i) => i.id === "t1")).toMatchObject({ output: "line\n" });
     c = apply(c, { type: "remove", id: "a" });
     expect(c!.items.map((i) => i.id)).toEqual(["t1"]);
   });
