@@ -199,17 +199,38 @@ impl Plans {
             format!("plan {id} is unknown or expired; plan again"),
         ))
     }
+
+    /// The apply of `id` failed: it was not applied, so a retry is told to plan again (`404`)
+    /// rather than that it was already applied (`409`). The plan itself is gone: what it
+    /// showed may no longer be true.
+    pub fn failed(&self, id: &str) {
+        self.applied.lock().expect("plans").remove(id);
+    }
 }
 
 /// Responses to creates by `Idempotency-Key`, so a retried create (the first response was
 /// lost) is done once.
 #[derive(Default)]
 pub struct Idempotency {
-    seen: tokio::sync::Mutex<HashMap<String, (Instant, StatusCode, serde_json::Value)>>,
+    /// One slot per key: a create holds only its own key's slot while it runs.
+    slots: Mutex<HashMap<String, (Instant, Arc<Slot>)>>,
 }
 
+type Slot = tokio::sync::Mutex<Option<(StatusCode, serde_json::Value)>>;
+
 impl Idempotency {
-    /// Run `f` once per key (10 minutes); a repeat gets the first response.
+    fn slot(&self, key: &str) -> Arc<Slot> {
+        let mut m = self.slots.lock().expect("idempotency");
+        // Keep a slot while it is fresh or a create still holds it.
+        m.retain(|_, (t, s)| t.elapsed() < KEEP || Arc::strong_count(s) > 1);
+        m.entry(key.to_string())
+            .or_insert_with(|| (Instant::now(), Arc::new(tokio::sync::Mutex::new(None))))
+            .1
+            .clone()
+    }
+
+    /// Run `f` once per key (10 minutes); a repeat gets the first response. A concurrent
+    /// repeat of the same key waits for the first; other keys never wait.
     async fn run<T: Serialize, F>(&self, headers: &HeaderMap, scope: &str, f: F) -> Response
     where
         F: std::future::Future<Output = Res<T>>,
@@ -221,16 +242,15 @@ impl Idempotency {
         let Some(key) = key else {
             return created(f.await);
         };
-        // Held across the call: a concurrent repeat waits and then gets the answer.
-        let mut seen = self.seen.lock().await;
-        seen.retain(|_, (t, _, _)| t.elapsed() < KEEP);
-        if let Some((_, s, v)) = seen.get(&key) {
+        let slot = self.slot(&key);
+        let mut done = slot.lock().await;
+        if let Some((s, v)) = done.as_ref() {
             return (*s, Json(v.clone())).into_response();
         }
         match f.await {
             Ok(v) => {
                 let v = serde_json::to_value(&v).unwrap_or_default();
-                seen.insert(key, (Instant::now(), StatusCode::CREATED, v.clone()));
+                *done = Some((StatusCode::CREATED, v.clone()));
                 (StatusCode::CREATED, Json(v)).into_response()
             }
             Err(p) => p.into_response(),
@@ -1271,6 +1291,9 @@ async fn h_apply(AxState(st): AxState<Arc<State>>, AxPath(id): AxPath<String>) -
         Err(p) => return p.into_response(),
     };
     let r = apply_plan(&engine(&st), plan).await;
+    if r.is_err() {
+        st.plans.failed(&id);
+    }
     changed(&st, false);
     reply(r)
 }
@@ -1315,12 +1338,50 @@ async fn h_patch_project(
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn keyed_creates_wait_only_for_their_own_key() {
+        let idem = Idempotency::default();
+        let runs = std::sync::atomic::AtomicU32::new(0);
+        let h = |k: &str| {
+            let mut m = HeaderMap::new();
+            m.insert("idempotency-key", k.parse().unwrap());
+            m
+        };
+        let slow = || async {
+            runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            Ok::<_, Problem>(serde_json::json!({"ok": true}))
+        };
+        let (ha, hb) = (h("a"), h("b"));
+        let t0 = Instant::now();
+        let (a, b, a2) = tokio::join!(
+            idem.run(&ha, "tasks", slow()),
+            idem.run(&hb, "tasks", slow()),
+            idem.run(&ha, "tasks", slow()),
+        );
+        // a and b ran side by side; the repeat of a waited for a and got its answer.
+        assert!(
+            t0.elapsed() < Duration::from_millis(550),
+            "{:?}",
+            t0.elapsed()
+        );
+        assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 2);
+        for r in [a, b, a2] {
+            assert_eq!(r.status(), StatusCode::CREATED);
+        }
+    }
+
     #[test]
     fn a_plan_is_applied_once_then_conflicts() {
         let p = Plans::default();
         let id = p.put(Plan::Gc(gc::GcPlan::default()));
         assert!(p.take(&id).is_ok());
         assert_eq!(p.take(&id).err().unwrap().status, StatusCode::CONFLICT);
+        // A failed apply is not "already applied": the retry is told to plan again.
+        let id = p.put(Plan::Gc(gc::GcPlan::default()));
+        assert!(p.take(&id).is_ok());
+        p.failed(&id);
+        assert_eq!(p.take(&id).err().unwrap().status, StatusCode::NOT_FOUND);
         assert_eq!(
             p.take("plan_nope").err().unwrap().status,
             StatusCode::NOT_FOUND
