@@ -10,7 +10,7 @@ use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::Mutex;
 
 #[derive(Default)]
@@ -212,12 +212,18 @@ async fn follow(app: AppHandle) {
     }
 }
 
+/// The server to talk to. Its address and token are read again each time (a small local
+/// file): after `fleet server restart` the next request goes to the new server.
 async fn conn(link: &Link) -> Result<Conn, String> {
-    link.conn
-        .lock()
-        .await
-        .clone()
-        .ok_or_else(|| "not connected to a fleet server".to_string())
+    let mut g = link.conn.lock().await;
+    let c = g
+        .as_mut()
+        .ok_or_else(|| "not connected to a fleet server".to_string())?;
+    if let (Some((url, _)), Some(token)) = (client::resolve_url(None), discovery::client_token()) {
+        c.url = url;
+        c.token = token;
+    }
+    Ok(c.clone())
 }
 
 /// `GET /v1/<name>` with the ETag of the copy the window has.
@@ -300,7 +306,7 @@ pub async fn chat_subscribe(
     address: String,
     id: String,
 ) -> Result<(), String> {
-    let c = conn(&link).await?;
+    conn(&link).await?;
     let path: String = address
         .split('/')
         .map(|s| {
@@ -310,17 +316,24 @@ pub async fn chat_subscribe(
         })
         .collect::<Vec<_>>()
         .join("/");
-    let url = format!("{}/v1/addresses/{path}/chat/events", c.url);
     let wid = id.clone();
+    let app2 = app.clone();
     let h = tauri::async_runtime::spawn(async move {
         loop {
+            // Resolved on every (re)connect: a restarted server has a new port and token.
+            let Ok(c) = conn(&app2.state::<Link>()).await else {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                continue;
+            };
+            let url = format!("{}/v1/addresses/{path}/chat/events", c.url);
             let r = c.http.get(&url).bearer_auth(&c.token).send().await;
             match r {
                 Ok(r) if r.status().is_success() => {
                     let mut body = r.bytes_stream();
                     let mut buf = String::new();
+                    let mut rest = vec![];
                     while let Some(Ok(b)) = body.next().await {
-                        buf.push_str(&String::from_utf8_lossy(&b));
+                        fleet_core::agents::opencode::chat::push_utf8(&mut rest, &mut buf, &b);
                         for data in fleet_core::agents::opencode::chat::sse_take(&mut buf) {
                             if let Ok(update) = serde_json::from_str::<serde_json::Value>(&data) {
                                 let _ = app.emit(
