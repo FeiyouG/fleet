@@ -309,6 +309,11 @@ pub async fn rename(cfg: &Config, old: &str, new: &str, log: &super::Progress) -
                 Some(&step.to_host),
                 step.branch.as_ref().map(|(_, b)| b.as_str()),
             )?;
+            // This rename was built on the pending one (it starts where that one started), so
+            // the pending step is done: replaying it later would move the renamed folder back.
+            if let Some(id) = pending_id {
+                reg.pending_done(id)?;
+            }
         } else {
             log(&format!(
                 "{} is unreachable: {}/{} is renamed there when it is next reached",

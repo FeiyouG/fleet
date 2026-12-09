@@ -210,6 +210,22 @@ check "close r2b" f close r2b --yes
 check "  all gone" gone_all r2b feat/r2b
 nocheck "  old symlinks gone" test -L "$WT/r2c"
 check "close y2" f close y2 --yes
+# A pending rename step that fails when applied (its target is taken) and a later rename on the
+# same, reachable machine: the later rename replaces the step, which is never replayed.
+start p2
+f agent stop p2 || die "stop p2"
+q() { sqlite3 "$FLEET_DATA_DIR/fleet.db" "$1"; }
+p2ws=$(q "select w.id||'|'||w.machine_id||'|'||w.path from workspaces w join tasks t on t.id=w.task_id where t.name='p2' and w.closed_at is null")
+IFS='|' read -r p2id p2m p2path <<<"$p2ws"
+mkdir -p "$WT/p2x" && touch "$WT/p2x/blocker"
+q "insert into pending (id, record_id, machine_id, kind, args, attempts, created_at) values ('p_e2e','$p2id','$p2m','rename','{\"from_path\":\"$p2path\",\"to_path\":\"$WT/p2x\",\"from_host\":\"p2+opencode\",\"to_host\":\"p2x+opencode\",\"branch\":null,\"task_branch\":null,\"old_paths\":[]}',0,0)"
+check "rename p2 -> p2y over a failing pending step" f task rename p2 p2y
+check "  p2y is the folder" is_folder p2y
+check "  the pending step is gone" test "$(q "select count(*) from pending where record_id='$p2id'")" = 0
+rm -rf "$WT/p2x"
+check "close p2y" f close p2y --yes
+check "  all gone, nothing replayed" gone_all p2y feat/p2y
+nocheck "  nothing at the old pending target" test -e "$WT/p2x"
 
 echo "3. dirty: refused listing the file (an idle agent is not a blocker); --force closes"
 start t3
