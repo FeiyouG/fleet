@@ -437,7 +437,7 @@ mod tests {
         let s = LocalStore::from_config(&cfg);
         assert_eq!(s.list().len(), 1);
         let v = s.read("oc").await.unwrap();
-        assert_eq!(v.value.expose(), br#"{"a":{"access":"x"}}"#);
+        assert_eq!(v.value.expose(), br#"{"a":{"access":"x","refresh":""}}"#);
         assert!(s.read("nope").await.is_err());
     }
 }

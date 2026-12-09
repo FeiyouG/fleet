@@ -18,7 +18,7 @@ pub mod keys;
 pub mod layout;
 
 pub use adapters::LocalStore;
-pub use delivery::{deliver, push, read_all, Pushed, Values};
+pub use delivery::{deliver, push, read_all, remove_all, Pushed, Values};
 pub use interfaces::*;
 
 use crate::config::{Config, MachineConfig};
@@ -52,13 +52,22 @@ pub async fn push_for_profile(
 }
 
 /// Logins with every refresh token removed, so only the computer that owns them refreshes.
+/// A string token becomes `""` rather than disappearing: opencode drops an OAuth login whose
+/// `refresh` field is missing (its schema requires the string), so a login without the key
+/// is not used at all and opencode quietly picks another provider.
 pub fn strip_refresh(v: &mut serde_json::Value) {
     match v {
         serde_json::Value::Object(m) => {
-            m.retain(|k, _| {
+            let is_refresh = |k: &str| {
                 let k = k.to_ascii_lowercase().replace(['_', '-'], "");
-                k != "refresh" && k != "refreshtoken"
-            });
+                k == "refresh" || k == "refreshtoken"
+            };
+            m.retain(|k, x| !is_refresh(k) || x.is_string());
+            for (k, x) in m.iter_mut() {
+                if is_refresh(k) {
+                    *x = serde_json::Value::String(String::new());
+                }
+            }
             for x in m.values_mut() {
                 strip_refresh(x);
             }
@@ -149,6 +158,15 @@ mod tests {
             assert!(!s.contains(gone), "{s}");
         }
         assert!(s.contains("\"access\":\"a\"") && s.contains("\"accessToken\":\"x\""));
+        // The key stays, empty: opencode ignores an OAuth login without `refresh`.
+        assert_eq!(v["anthropic"]["refresh"], "");
+        assert_eq!(v["mcp"]["grafana"]["tokens"]["refreshToken"], "");
+        let mut o = serde_json::json!({"a": {"refresh": {"token": "t"}}});
+        strip_refresh(&mut o);
+        assert!(
+            o["a"].get("refresh").is_none(),
+            "a non-string token goes entirely"
+        );
     }
 
     #[test]

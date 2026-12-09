@@ -176,7 +176,9 @@ export const FleetPlugin: Plugin = async ({ client, serverUrl, directory }) => {
         }
         case "permission.replied": {
           const s = session(p.sessionID)
-          s.pending = s.pending.filter((x) => x.id !== p.permissionID)
+          // the answered prompt's id: permissionID in older builds, requestID in 1.18+
+          const answered = p.requestID ?? p.permissionID ?? p.id
+          s.pending = s.pending.filter((x) => x.id !== answered)
           break
         }
         case "session.created":
