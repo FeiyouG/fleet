@@ -354,7 +354,7 @@ machines = {
 presets = { review = { machine = "instabox" } },
 ```
 
-On a cloud machine, a new workspace creates (or reuses) the machine, installs tmux if missing,
+On a cloud machine, a new workspace creates (or reuses) the machine, installs tmux and lsof if missing,
 sets git credentials to read `GITLAB_TOKEN` / `GITHUB_TOKEN`, clones the project over HTTPS into
 `workdir` (default `/data/home/src`), then makes the same checkout, host session and agent as on
 the laptop. With `per_task`, a task gets one sandbox, tagged with the task's id and found by it:
@@ -388,7 +388,7 @@ credentials = {
 | `path` | target | a file in the machine's home (a `file` source under `~` defaults to the same path) |
 | `git` | target | a host or a list (`"gitlab.example.com"`): git over HTTPS to it uses this token |
 | `git_user` | option | the user name sent with it (default `x-access-token` on GitHub, `x-token-auth` on Bitbucket, `oauth2` elsewhere) |
-| `strip_refresh` | option | removes OAuth refresh tokens, so only this computer renews the login |
+| `strip_refresh` | option | empties OAuth refresh tokens (the key stays: opencode ignores a login without it), so only this computer renews the login |
 
 The two keychain items are made once with `security add-generic-password -a "$USER" -s
 fleet-gitlab -w` (paste at the prompt). Use a GitLab personal access token (`api`,
@@ -406,6 +406,8 @@ When it pushes:
   the credentials of running cloud machines and pushes the ones that changed, so a login your
   laptop renewed reaches the agents without an attach. Paused machines are never woken; their
   next attach pushes. Failures show in the TUI's status line.
+- `fleet machine snapshot`: to the build machine before the clone (a private repo needs the
+  forge token); they are removed again, links and git helpers too, before the snapshot is saved.
 - by hand: `fleet creds push [MACHINE]` (default: every running machine whose profile lists
   credentials), or `Space P` on a machine row in the TUI.
 
@@ -456,7 +458,20 @@ waking a paused one (their state is shown frozen, `⏸`). `fleet task rename` ru
 a sandbox is applied by the laptop's server.
 
 `fleet machine snapshot PROFILE` builds the profile's snapshot (tmux, fleet, the repo clone,
-the agent config, `setup` commands); it never contains pushed credentials.
+the agent config, `setup` commands). The build machine gets the profile's credentials for the
+clone and setup, and fleet removes them (values and links) before saving, so the snapshot
+never contains them. It copies
+`~/.config/opencode` (no auth files, no `node_modules`) and `~/.agents/skills` with symlinks
+resolved; plugins given as a path on this computer are left out of the machine's
+`opencode.json` (logged), and the template's own MCP servers stay. A bare template has none of
+your plugins: without the one that provides your model's login, opencode quietly picks another
+provider it has a login for (a pushed `GITLAB_TOKEN` is enough for GitLab Duo).
+
+Two checks make a cloud agent start like a laptop one. **Skills:** each start copies the task's
+skill folders (links resolved) into the harness's skill folder on the machine
+(`~/.config/opencode/skills/<name>`), so an edited skill is current. **Plans:** cloud agents start with `PLANNOTATOR_PORT=0`, so each plan gets its own port (the machine looks like an ssh session to Plannotator, which would put every plan on port 19432). **Model:** before an
+opencode agent starts there, fleet lists `opencode models` on the machine and refuses a model it
+doesn't offer, naming the providers it does.
 `fleet creds sync [--profile P] [--watch]` (InstaBox only) copies the laptop's login files into
 InstaBox secrets with refresh tokens stripped.
 

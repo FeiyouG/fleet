@@ -373,6 +373,10 @@ pub async fn spawn_workspace(
     log: &Progress,
 ) -> Result<Spawned> {
     let cfg = &engine.config;
+    // Before anything is made on the machine: a refused model leaves nothing behind.
+    if let Some(p) = &agent {
+        check_model_on(place, &p.preset, log).await?;
+    }
     let mut reg = Registry::open()?;
     let siblings: Vec<WorkspaceRec> = reg
         .workspaces(&task.id, true)?
@@ -709,6 +713,31 @@ async fn settle_port(
     Ok(p.port)
 }
 
+/// On a cloud machine opencode does not refuse a model it can't use: it quietly falls back to
+/// another provider it has a login for. Check the machine's own list (laptop: a no-op; the
+/// local check is the harness's `choices`).
+async fn check_model_on(place: &Place, preset: &ResolvedTask, log: &Progress) -> Result<()> {
+    if place.is_local() || preset.agent.harness != "opencode" {
+        return Ok(());
+    }
+    let Some(model) = preset.model.as_deref() else {
+        return Ok(());
+    };
+    match remote::opencode_models(&place.on(), &preset.agent.bin, &place.repo).await {
+        Ok(models) => match remote::missing_model(model, &models, &place.name) {
+            Some(why) => bail!(why),
+            None => Ok(()),
+        },
+        Err(e) => {
+            log(&format!(
+                "could not list models on {} ({e:#}); not checking",
+                place.name
+            ));
+            Ok(())
+        }
+    }
+}
+
 /// The shell line that starts (or, with `resume`, continues) an agent in its workspace.
 #[allow(clippy::too_many_arguments)]
 async fn launch_line(
@@ -739,6 +768,9 @@ async fn launch_line(
             )),
         }
     }
+    if resume.is_none() {
+        check_model_on(place, &plan.preset, log).await?;
+    }
     let skills: Vec<String> = if place.is_local() {
         let mut v = vec![];
         for sk in &plan.preset.skills {
@@ -748,12 +780,28 @@ async fn launch_line(
             }
         }
         v
+    } else if plan.preset.skills.is_empty() {
+        vec![]
     } else {
-        plan.preset
-            .skills
-            .iter()
-            .map(|s| crate::config::validate::skill_name(s))
-            .collect()
+        // The skills live on this computer: copy them into the harness's skill folder there.
+        match adapter
+            .skill_dirs()
+            .first()
+            .and_then(|d| remote::home_relative(d))
+        {
+            Some(rel) => {
+                log(&format!(
+                    "skills on {}: copying {}",
+                    place.name,
+                    plan.preset.skills.len()
+                ));
+                remote::ship_skills(&place.on(), &plan.preset.skills, &rel, log).await
+            }
+            None => {
+                log("skills: the harness's skill folder is outside your home; not copied");
+                vec![]
+            }
+        }
     };
     let mut facts = facts_for(&reg, project, task, ws, &a.profile, plan.review.as_ref());
     // Only the first agent of a `wip-` task renames it.
@@ -799,7 +847,15 @@ async fn launch_line(
     });
     // The agent and everything it runs know their workspace (a `fleet task rename` in a
     // sandbox is published for the laptop to apply).
-    Ok(format!("export {WS_ENV}={}; {line}", ws.id))
+    // On a cloud machine Plannotator sees SSH_CONNECTION (the machine's exec comes in over
+    // ssh) and serves every plan on one fixed port, 19432: the second agent's plan can't
+    // start. Port 0 gives each its own; the publisher finds a plan's port per process.
+    let env = if place.is_local() {
+        String::new()
+    } else {
+        "export PLANNOTATOR_PORT=0; ".to_string()
+    };
+    Ok(format!("{env}export {WS_ENV}={}; {line}", ws.id))
 }
 
 /// The host variable naming the workspace a group hosts.

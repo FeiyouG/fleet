@@ -91,6 +91,10 @@ async fn create_sends_profile_and_waits_for_the_operation() {
             json!({"id": "op_1", "machineId": "box_1", "type": "create", "state": "succeeded"}),
         ),
         ("GET", "/v1/machines/box_1") => (200, machine("box_1", "ibx-fix-a", "running")),
+        ("GET", "/v1/snapshots") => (
+            200,
+            json!({"snapshots": [{"id": "sn_42", "name": "fleet-monid-services", "status": "ready"}]}),
+        ),
         _ => (
             404,
             json!({"error": {"code": "not_found", "message": "no"}}),
@@ -125,7 +129,10 @@ async fn create_sends_profile_and_waits_for_the_operation() {
     assert!(!post.headers["idempotency-key"].is_empty());
     let b = &post.body;
     assert_eq!(b["name"], "ibx-fix-a");
-    assert_eq!(b["snapshotId"], "fleet-monid-services");
+    assert_eq!(
+        b["snapshotId"], "sn_42",
+        "the snapshot's name resolves to its id"
+    );
     assert!(b.get("templateId").is_none(), "snapshot wins over template");
     assert_eq!(b["vcpus"], 4);
     assert_eq!(b["memMiB"], 8192);
@@ -687,4 +694,37 @@ async fn refresh_pushes_only_changes_to_running_machines() {
     );
     assert!(m.find("POST", "/v1/machines/box_2/exec").is_empty());
     std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn snapshot_status_reads_status_and_waits_without_one() {
+    assert_eq!(snapshot_status(&json!({"status": "ready"})), "ready");
+    assert_eq!(snapshot_status(&json!({"status": "pending"})), "pending");
+    // The bug: a missing field counted as ready, and the source machine was deleted while
+    // its disks were still being saved.
+    assert_eq!(snapshot_status(&json!({"id": "sn_1"})), "pending");
+    assert_eq!(
+        snapshot_error(&json!({"status": "failed", "error": "deleting before saved"})),
+        "deleting before saved"
+    );
+}
+
+#[test]
+fn a_snapshot_name_resolves_to_its_newest_ready_id() {
+    let list = json!({"snapshots": [
+        {"id": "sn_old", "name": "fleet-x", "status": "ready", "createdAt": "2026-12-01T00:00:00Z"},
+        {"id": "sn_new", "name": "fleet-x", "status": "ready", "createdAt": "2026-12-08T00:00:00Z"},
+        {"id": "sn_bad", "name": "fleet-x", "status": "failed", "createdAt": "2026-12-09T00:00:00Z"},
+        {"id": "sn_other", "name": "other", "status": "ready", "createdAt": "2026-12-09T00:00:00Z"},
+    ]});
+    assert_eq!(snapshot_by_name(&list, "fleet-x").unwrap(), "sn_new");
+    let failed = json!({"snapshots": [
+        {"id": "sn_bad", "name": "fleet-y", "status": "failed", "error": "the machine was deleting"}
+    ]});
+    let e = snapshot_by_name(&failed, "fleet-y")
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("is failed (the machine was deleting)"), "{e}");
+    let e = snapshot_by_name(&failed, "nope").unwrap_err().to_string();
+    assert!(e.contains("no instabox snapshot named `nope`"), "{e}");
 }

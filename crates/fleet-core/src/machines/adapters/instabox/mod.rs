@@ -72,6 +72,15 @@ impl InstaBox {
         self.api.wait_op(&op).await
     }
 
+    /// A snapshot id from an id (`sn_…`) or a name (the create API takes ids).
+    async fn snapshot_id(&self, id_or_name: &str) -> Result<String> {
+        if id_or_name.starts_with("sn_") || id_or_name.starts_with("im_") {
+            return Ok(id_or_name.to_string());
+        }
+        let list = self.api.get("/v1/snapshots").await?;
+        snapshot_by_name(&list, id_or_name)
+    }
+
     /// The machine's id from an id or a name (the API paths take ids).
     async fn resolve(&self, id_or_name: &str) -> Result<MachineRow> {
         match self.api.get(&format!("/v1/machines/{id_or_name}")).await {
@@ -156,6 +165,11 @@ impl MachineAdapter for InstaBox {
     }
 
     async fn create(&self, spec: &MachineSpec) -> Result<MachineRow> {
+        let mut spec = spec.clone();
+        if let Some(s) = spec.snapshot.take() {
+            spec.snapshot = Some(self.snapshot_id(&s).await?);
+        }
+        let spec = &spec;
         let body = create_body(spec);
         let op = self
             .api
@@ -355,14 +369,9 @@ impl MachineAdapter for InstaBox {
         let started = std::time::Instant::now();
         let mut cur = snap;
         loop {
-            match cur["state"].as_str().unwrap_or("ready") {
+            match snapshot_status(&cur) {
                 "ready" => return Ok(sid),
-                "failed" => bail!(
-                    "instabox snapshot {sid} failed: {}",
-                    cur["error"]["message"]
-                        .as_str()
-                        .unwrap_or("no reason given")
-                ),
+                "failed" => bail!("instabox snapshot {sid} failed: {}", snapshot_error(&cur)),
                 _ => {}
             }
             if started.elapsed() > Duration::from_secs(1800) {
@@ -415,6 +424,58 @@ impl InstaBox {
             )
             .await
             .map(|_| ())
+    }
+}
+
+/// A snapshot's `status` (`pending` | `ready` | `failed`). An answer without one is still
+/// pending: only `ready` may be used, and the source machine must live until then.
+fn snapshot_status(v: &Value) -> &str {
+    v["status"]
+        .as_str()
+        .or_else(|| v["state"].as_str())
+        .unwrap_or("pending")
+}
+
+/// Why a `failed` snapshot failed (`error` is a string; older answers nest a message).
+fn snapshot_error(v: &Value) -> String {
+    v["error"]
+        .as_str()
+        .or_else(|| v["error"]["message"].as_str())
+        .unwrap_or("no reason given")
+        .to_string()
+}
+
+/// The id of the newest `ready` snapshot in `list` named `name`.
+fn snapshot_by_name(list: &Value, name: &str) -> Result<String> {
+    let all = list["snapshots"].as_array().cloned().unwrap_or_default();
+    let named: Vec<&Value> = all.iter().filter(|s| s["name"] == name).collect();
+    let mut ready: Vec<&Value> = named
+        .iter()
+        .copied()
+        .filter(|s| snapshot_status(s) == "ready")
+        .collect();
+    ready.sort_by(|a, b| {
+        a["createdAt"]
+            .as_str()
+            .unwrap_or("")
+            .cmp(b["createdAt"].as_str().unwrap_or(""))
+    });
+    if let Some(id) = ready.last().and_then(|s| s["id"].as_str()) {
+        return Ok(id.to_string());
+    }
+    match named.first() {
+        Some(s) => bail!(
+            "instabox snapshot `{name}` is {}{}; build it again with `fleet machine snapshot`",
+            snapshot_status(s),
+            if snapshot_status(s) == "failed" {
+                format!(" ({})", snapshot_error(s))
+            } else {
+                String::new()
+            }
+        ),
+        None => {
+            bail!("no instabox snapshot named `{name}`; build it with `fleet machine snapshot`")
+        }
     }
 }
 

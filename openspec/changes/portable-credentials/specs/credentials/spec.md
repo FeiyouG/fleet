@@ -16,10 +16,15 @@ or `from_env` (a variable in fleet's environment). A definition MAY have targets
 valid shell variable name), `path` (a path relative to the machine's home) and `git` (a host
 or a list of hosts, without scheme or path), and the option `git_user` (only with `git`). A
 `file` source under the home directory and without any target SHALL default `path` to the same
-home-relative path. `strip_refresh = true` SHALL remove every object key named `refresh`,
-`refresh_token`, `refreshToken` or `refresh-token` (case-insensitive) from a JSON value; a
-value that is not JSON is delivered unchanged. Violations MUST be fatal config errors naming
+home-relative path. `strip_refresh = true` SHALL empty every string value under an object key named `refresh`,
+`refresh_token`, `refreshToken` or `refresh-token` (case-insensitive) in a JSON value, keeping
+the key (opencode ignores an OAuth login without `refresh`), and SHALL remove such a key whose
+value is not a string; a value that is not JSON is delivered unchanged. Violations MUST be fatal config errors naming
 the credential.
+
+#### Scenario: An opencode login on a machine
+- **WHEN** `credentials.opencode = { file = "~/.local/share/opencode/auth.json", strip_refresh = true }` holds `{"anthropic":{"type":"oauth","access":"a","refresh":"r","expires":1}}`
+- **THEN** the machine gets `{"anthropic":{"type":"oauth","access":"a","refresh":"","expires":1}}` and opencode there offers the `anthropic` models
 
 #### Scenario: Two sources
 - **WHEN** `credentials.gitlab = { cmd = "x", from_env = "Y", env = "T" }`
@@ -136,7 +141,10 @@ snapshot refresh still never runs a command inside a machine (machines, "Remote 
 without waking"). Two pushes to one machine at the same time (the loop and an attach) MUST
 NOT break each other: each uploads under its own names, an install never removes another
 push's pending uploads younger than 10 minutes, and the later install is what stays. `fleet
-machine snapshot` MUST NOT push credentials.
+machine snapshot` SHALL read them before the build machine is created and deliver them
+before the clone (a private repo needs the forge token), and SHALL remove every delivered
+value, symlink and git helper before the snapshot is saved, so a snapshot never holds
+credentials.
 
 #### Scenario: Start
 - **WHEN** `fleet new "fix a" --name fix-a --machine instabox` runs with `credentials = { "gitlab" }`
@@ -153,6 +161,10 @@ machine snapshot` MUST NOT push credentials.
 #### Scenario: A login renewed on the laptop
 - **WHEN** opencode on the laptop renews `auth.json` while the TUI is open
 - **THEN** within `server.credentials_secs` the running machines listing `opencode` get the new file, and a paused one gets it on its next attach
+
+#### Scenario: Snapshot of a private repo
+- **WHEN** `fleet machine snapshot instabox --project monid-services` runs with `credentials = { "gitlab" }`
+- **THEN** the clone succeeds with the pushed token, and `/dev/shm/fleet/creds` and its symlinks and git helpers are gone before the snapshot is taken
 
 ### Requirement: Credential commands
 `fleet creds ls [--json]` SHALL list every credential with its source kind and description

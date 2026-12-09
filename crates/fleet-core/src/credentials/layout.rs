@@ -199,6 +199,31 @@ printf %s {digest} > .digest
     s
 }
 
+/// Take everything an install put on the machine off again: the values, the links to them (a
+/// file kept as `*.fleet-bak` comes back) and the git helpers. The startup line stays; it
+/// does nothing without `env.sh`. Run before a machine is saved as a snapshot.
+pub fn remove_script() -> String {
+    format!(
+        r#"D={DIR}
+[ -d "$D" ] || exit 0
+cd "$D"
+if [ -f .links ]; then
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    t="$HOME/$p"
+    if [ -L "$t" ]; then case "$(readlink "$t")" in "$D"/*) rm -f -- "$t" ;; esac; fi
+    [ -e "$t" ] || [ ! -e "$t.fleet-bak" ] || mv -- "$t.fleet-bak" "$t"
+  done < .links
+fi
+if [ -f .git-hosts ] && command -v git >/dev/null 2>&1; then
+  while IFS= read -r h; do [ -n "$h" ] && git config --global --unset-all "credential.https://$h.helper" {GIT_MARK} || true; done < .git-hosts
+fi
+cd /
+rm -rf -- "$D"
+"#
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -439,5 +464,37 @@ mod tests {
             b.sh("git config --global --get-all credential.https://gitlab.example.com.helper");
         assert_eq!(String::from_utf8_lossy(&helpers.stdout).trim(), "");
         assert_eq!(b.check(), "ghi");
+    }
+
+    /// Before a snapshot: values, links and helpers go; a file fleet set aside comes back.
+    #[test]
+    fn remove_takes_everything_off() {
+        let b = Scratch::new();
+        let oc = b.home.join(".local/share/opencode/auth.json");
+        std::fs::create_dir_all(oc.parent().unwrap()).unwrap();
+        std::fs::write(&oc, "old").unwrap();
+        let gl = cred(
+            "gitlab",
+            Some("GITLAB_TOKEN"),
+            None,
+            &["gitlab.example.com"],
+        );
+        let opencode = cred(
+            "opencode",
+            None,
+            Some(".local/share/opencode/auth.json"),
+            &[],
+        );
+        b.install(&[(gl, "glpat-1"), (opencode, "{}")], "abc");
+        assert!(std::fs::read_link(&oc).is_ok());
+        let o = b.sh(&remove_script());
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        assert!(!b.d.exists());
+        assert_eq!(b.read(&oc), "old");
+        let helpers =
+            b.sh("git config --global --get-all credential.https://gitlab.example.com.helper");
+        assert_eq!(String::from_utf8_lossy(&helpers.stdout).trim(), "");
+        // Nothing installed: a no-op.
+        assert!(b.sh(&remove_script()).status.success());
     }
 }

@@ -130,3 +130,17 @@ pub async fn deliver(adapter: &dyn MachineAdapter, id: &str, items: &Values) -> 
     }
     Ok(Pushed::Written(creds.into_iter().map(|c| c.name).collect()))
 }
+
+/// Take every credential fleet delivered off machine `id` ([`layout::remove_script`]).
+/// Used before a machine is saved as a snapshot.
+pub async fn remove_all(adapter: &dyn MachineAdapter, id: &str) -> Result<()> {
+    adapter
+        .exec(
+            id,
+            &["bash".into(), "-c".into(), layout::remove_script()],
+            None,
+        )
+        .await?
+        .ok("removing credentials")
+        .map(|_| ())
+}
