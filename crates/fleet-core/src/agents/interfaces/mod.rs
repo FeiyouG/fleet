@@ -74,7 +74,8 @@ pub struct LaunchSpec {
     /// the first new message only when not empty.
     pub resume: Option<String>,
     /// fleet's id for the agent (`a_…`): names what the chat connects to (Codex's app-server
-    /// socket). `None` outside fleet's records.
+    /// socket, a path in this computer's data dir). `None` outside fleet's records and on a
+    /// cloud machine, where that path does not exist and the chat is not served.
     pub agent_id: Option<String>,
 }
 

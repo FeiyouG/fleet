@@ -843,7 +843,8 @@ async fn launch_line(
         prompt,
         port,
         resume,
-        agent_id: Some(a.id.clone()),
+        // The chat's socket lives in this computer's data dir: only a local agent has one.
+        agent_id: place.is_local().then(|| a.id.clone()),
     });
     // The agent and everything it runs know their workspace (a `fleet task rename` in a
     // sandbox is published for the laptop to apply).
