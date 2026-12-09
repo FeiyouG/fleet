@@ -373,6 +373,37 @@ pub fn hint(ev: &Value, sid: &str, roles: &mut HashMap<String, String>) -> Hint 
     }
 }
 
+/// Append a network chunk to `buf`. A character split across chunks (CJK, emoji) waits in
+/// `rest` for its other bytes instead of becoming U+FFFD.
+pub fn push_utf8(rest: &mut Vec<u8>, buf: &mut String, chunk: &[u8]) {
+    rest.extend_from_slice(chunk);
+    loop {
+        match std::str::from_utf8(rest) {
+            Ok(s) => {
+                buf.push_str(s);
+                rest.clear();
+                return;
+            }
+            Err(e) => {
+                let good = e.valid_up_to();
+                buf.push_str(std::str::from_utf8(&rest[..good]).expect("valid prefix"));
+                match e.error_len() {
+                    // Incomplete at the end: keep it for the next chunk.
+                    None => {
+                        rest.drain(..good);
+                        return;
+                    }
+                    // Really invalid bytes: replace them, as a lossy decode would.
+                    Some(n) => {
+                        buf.push('\u{fffd}');
+                        rest.drain(..good + n);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Parse a text/event-stream chunk buffer: whole `data:` payloads out, the rest kept.
 pub fn sse_take(buf: &mut String) -> Vec<String> {
     let mut out = vec![];
@@ -473,6 +504,7 @@ impl ChatAdapter for OpenCodeChat {
             .context("opencode event stream")?;
         let mut body = r.bytes_stream();
         let mut buf = String::new();
+        let mut rest = vec![];
         let mut reload_due: Option<tokio::time::Instant> = None;
         loop {
             let timeout = reload_due
@@ -480,7 +512,7 @@ impl ChatAdapter for OpenCodeChat {
                 .unwrap_or(Duration::from_secs(30));
             let chunk = tokio::time::timeout(timeout, body.next()).await;
             match chunk {
-                Ok(Some(Ok(b))) => buf.push_str(&String::from_utf8_lossy(&b)),
+                Ok(Some(Ok(b))) => push_utf8(&mut rest, &mut buf, &b),
                 Ok(Some(Err(e))) => return Err(e.into()),
                 Ok(None) => return Ok(()),
                 Err(_) => {}
@@ -594,6 +626,22 @@ impl ChatAdapter for OpenCodeChat {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn utf8_split_across_chunks_survives() {
+        let text = "data: 你好 👋\n\n".as_bytes();
+        // Every split point, including inside the 3- and 4-byte characters.
+        for i in 0..text.len() {
+            let (mut rest, mut buf) = (vec![], String::new());
+            push_utf8(&mut rest, &mut buf, &text[..i]);
+            push_utf8(&mut rest, &mut buf, &text[i..]);
+            assert_eq!(sse_take(&mut buf), vec!["你好 👋"], "split at {i}");
+            assert!(rest.is_empty());
+        }
+        let (mut rest, mut buf) = (vec![], String::new());
+        push_utf8(&mut rest, &mut buf, b"a\xffb");
+        assert_eq!(buf, "a\u{fffd}b");
+    }
 
     fn run() -> AgentRow {
         serde_json::from_value(json!({
