@@ -2,6 +2,7 @@
 //! the agent-neutral state file and the hook event model. Implementations live in
 //! `super::adapters`; nothing outside `agents` names a harness directly.
 
+pub mod held;
 pub mod hooks;
 pub mod state_file;
 
@@ -72,6 +73,10 @@ pub struct LaunchSpec {
     /// `--session`, claude `--resume`, codex `resume`. `system` and `prompt` are then sent as
     /// the first new message only when not empty.
     pub resume: Option<String>,
+    /// fleet's id for the agent (`a_…`): names what the chat connects to (Codex's app-server
+    /// socket, a path in this computer's data dir). `None` outside fleet's records and on a
+    /// cloud machine, where that path does not exist and the chat is not served.
+    pub agent_id: Option<String>,
 }
 
 impl LaunchSpec {
@@ -226,6 +231,9 @@ pub enum HookInstall {
         path: PathBuf,
         events: &'static [&'static str],
         command: String,
+        /// `(event, tool matcher)` run synchronously as `<command> --hold` so the chat can
+        /// answer the prompt (`held`). Empty: none.
+        held: &'static [(&'static str, &'static str)],
     },
 }
 
@@ -266,6 +274,12 @@ pub trait AgentAdapter: Send + Sync {
     /// `skill_dirs()`, link that folder into the first one (idempotent).
     fn prepare_skill(&self, skill: &Path) -> Result<String> {
         prepare_skill_in(&self.skill_dirs(), skill)
+    }
+
+    /// Does the harness listen on `LaunchSpec::port`? Then fleet checks the port is free
+    /// before every launch (spec: agents, "Agent port").
+    fn serves_port(&self) -> bool {
+        false
     }
 
     /// Does this process name belong to the adapter?

@@ -1,5 +1,6 @@
 //! The opencode adapter: procs + sqlite + (optional) HTTP + Plannotator probe -> `AgentRow`.
 
+pub mod chat;
 pub mod choices;
 pub mod db;
 pub mod http;
@@ -124,6 +125,10 @@ pub fn row_from_facts(
 impl AgentAdapter for OpenCode {
     fn name(&self) -> &'static str {
         "opencode"
+    }
+
+    fn serves_port(&self) -> bool {
+        true
     }
 
     fn process_names(&self) -> &'static [&'static str] {
@@ -394,6 +399,7 @@ mod tests {
             prompt: "Fix the \"thing\"\n\nwith newlines".into(),
             port: 4096,
             resume: None,
+            agent_id: None,
         };
         let s = oc.launch(&spec);
         assert!(s.starts_with("opencode --port 4096 --agent plan --prompt "));

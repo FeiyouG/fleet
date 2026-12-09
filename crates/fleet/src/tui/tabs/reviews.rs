@@ -196,13 +196,7 @@ fn bucket(app: &App, v: &ReviewView) -> StatusFilter {
     }) {
         return bucket_overall(w.overall);
     }
-    match v.review.status {
-        ReviewStatus::Merged => StatusFilter::Merged,
-        ReviewStatus::CiFailed | ReviewStatus::Conflicts => StatusFilter::Failed,
-        ReviewStatus::Approved | ReviewStatus::Mergeable => StatusFilter::Ready,
-        ReviewStatus::Closed => StatusFilter::Idle,
-        ReviewStatus::Open | ReviewStatus::Draft => StatusFilter::Working,
-    }
+    StatusFilter::of_review(v.review.status)
 }
 
 pub fn build(app: &App) -> Vec<TreeNode> {

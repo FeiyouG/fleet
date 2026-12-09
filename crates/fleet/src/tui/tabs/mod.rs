@@ -76,6 +76,8 @@ pub struct TabStates {
     pub project: Option<String>,
     /// Machine scope.
     pub machine: MachineScope,
+    /// Task scope (`None` = all): a task name; its agents and terminals only.
+    pub task: Option<String>,
 }
 
 /// Which machines the tabs show (spec: tui-machines, "Machine scope"). Cycled with
@@ -123,6 +125,23 @@ pub fn machine_of(app: &App, machine: Option<&str>) -> (String, String) {
             n.to_string(),
         ),
     }
+}
+
+/// Is a row of task `name` (`None`: not of a fleet task) inside the task scope?
+pub fn in_task_scope(app: &App, name: Option<&str>) -> bool {
+    match &app.tabs.task {
+        None => true,
+        Some(t) => name == Some(t.as_str()),
+    }
+}
+
+/// The task an agent row belongs to: from its address, else its pane's host session.
+pub fn agent_task(app: &App, a: &fleet_core::model::AgentRow) -> Option<String> {
+    a.address
+        .as_deref()
+        .and_then(|ad| ad.split('/').next())
+        .map(str::to_string)
+        .or_else(|| task_of(app, a))
 }
 
 /// Is a row on `machine` inside the machine scope?
@@ -208,28 +227,12 @@ pub enum Section<'a> {
 
 /// The status bucket of a worktree (or an outside-repo group).
 pub fn bucket_overall(o: Overall) -> StatusFilter {
-    match o {
-        Overall::NeedsYou => StatusFilter::NeedsYou,
-        Overall::Failed => StatusFilter::Failed,
-        Overall::Ready => StatusFilter::Ready,
-        Overall::Merged => StatusFilter::Merged,
-        Overall::Working => StatusFilter::Working,
-        Overall::Idle | Overall::Dead => StatusFilter::Idle,
-    }
+    StatusFilter::of_overall(o)
 }
 
 /// An agent's own state first (waiting, working), else its worktree's.
 pub fn bucket_agent(a: Activity, overall: Overall) -> StatusFilter {
-    if a.is_waiting() {
-        StatusFilter::NeedsYou
-    } else if a == Activity::Working {
-        StatusFilter::Working
-    } else {
-        match bucket_overall(overall) {
-            StatusFilter::NeedsYou | StatusFilter::Working => StatusFilter::Idle,
-            b => b,
-        }
-    }
+    StatusFilter::of_agent(a, overall)
 }
 
 /// When fleet created the task living in `path` (sort by created).
@@ -258,13 +261,13 @@ pub fn sections(
     };
     let names: Vec<String> = app.cfg.projects.iter().map(|p| p.name.clone()).collect();
     let projects: Vec<(String, bool)> = app
-        .views
+        .fleet
         .projects
         .arrange(&names)
         .into_iter()
         .filter(|n| app.cfg.project(n).is_some_and(include))
         .map(|n| {
-            let pinned = app.views.projects.pinned.contains(&n);
+            let pinned = app.fleet.projects.pinned.contains(&n);
             (n, pinned)
         })
         .collect();
@@ -1086,27 +1089,52 @@ fn draw_header(f: &mut Frame, area: Rect, app: &App) {
             spans.push(Span::styled(format!(" {label} "), dim()));
         }
     }
-    let view = if app.tab == Tab::Machines {
-        String::new()
-    } else {
-        let p = app.prefs(app.tab);
-        format!(
-            "  group: {}  sort: {}{}",
-            p.group.label(),
-            p.sort.label(),
-            p.status
-                .map(|s| format!("  status: {}", s.label()))
-                .unwrap_or_default()
-        )
+    // Every scope and filter with the key that changes it; active ones stand out (spec: views,
+    // "TUI keys").
+    let hint = |a: crate::tui::keys::Action| {
+        app.keymap
+            .chord_for(&a)
+            .map(|c| format!(" {}", c.replace(' ', "")))
+            .unwrap_or_default()
     };
-    spans.push(Span::styled(
-        format!(
-            "  project: {}  machine: {}{view} ▸ ",
-            app.tabs.project.as_deref().unwrap_or("all"),
-            app.tabs.machine.label()
-        ),
-        Style::default().fg(Color::Cyan),
-    ));
+    use crate::tui::keys::Action as A;
+    let mut scope = |name: &str, value: Option<String>, key: String| {
+        let on = value.is_some();
+        spans.push(Span::styled(format!("  {name}: "), dim()));
+        spans.push(Span::styled(
+            value.unwrap_or_else(|| "all".into()),
+            if on {
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(Color::Cyan)
+            },
+        ));
+        spans.push(Span::styled(key, dim()));
+    };
+    scope("project", app.tabs.project.clone(), hint(A::ProjectNext));
+    if matches!(app.tab, Tab::Tasks | Tab::Agents) {
+        scope("task", app.tabs.task.clone(), hint(A::TaskScopeNext));
+    }
+    scope(
+        "machine",
+        (app.tabs.machine != MachineScope::All).then(|| app.tabs.machine.label()),
+        hint(A::MachineNext),
+    );
+    if app.tab != Tab::Machines {
+        let p = app.prefs(app.tab).clone();
+        scope(
+            "status",
+            p.status.map(|s| s.label().to_string()),
+            hint(A::StatusNext),
+        );
+        spans.push(Span::styled(
+            format!("  group: {}  sort: {}", p.group.label(), p.sort.label()),
+            Style::default().fg(Color::Cyan),
+        ));
+    }
+    spans.push(Span::styled(" ▸ ", Style::default().fg(Color::Cyan)));
     let summary = match app.tab {
         Tab::Agents => {
             let ns: Vec<TreeNode> = agents::items(app).into_iter().map(|i| i.node).collect();
@@ -1226,8 +1254,8 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
             Tab::Agents => &[
                 ("Enter", "attach"),
                 ("o", "open plan/review"),
-                ("c", "copy"),
-                ("a m", "message"),
+                ("] s / ] t", "status / task"),
+                ("Space v f", "filter"),
             ],
             Tab::Machines => &[
                 ("Enter", "attach / shell"),
@@ -1239,6 +1267,7 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
                 ("Enter", "unfold / attach"),
                 ("Space", "attach · send · stop · close · add agent · …"),
                 ("Space t", "new task"),
+                ("Space v f", "filter"),
             ],
             Tab::Reviews => &[
                 ("Enter", "unfold (local) / review (none)"),

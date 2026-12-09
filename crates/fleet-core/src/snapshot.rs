@@ -301,6 +301,10 @@ impl Engine {
                     reg.set_conversation(&agent, &conv).ok();
                 }
                 fleet.tasks = briefs(&fleet.task_views);
+                match reg.project_order() {
+                    Ok(p) => fleet.projects = p,
+                    Err(e) => warnings.push(format!("project order: {e:#}")),
+                }
             }
             Err(e) => warnings.push(format!("registry: {e:#}")),
         }

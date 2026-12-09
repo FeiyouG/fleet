@@ -182,6 +182,53 @@ check "close t2" f close t2 --yes
 check "worktree, branch, session, task gone" gone_all t2 feat/t2
 nocheck "symlink gone" test -L "$WT/r1"
 
+echo "2b. rename twice, rename back, and a name another task left as a symlink"
+# `$1` is a symlink straight to the real folder `$2` (no chain).
+links_to() { [ -L "$WT/$1" ] && [ ! -L "$(readlink "$WT/$1")" ] && [ "$(cd -P "$WT/$1" && pwd)" = "$(cd -P "$WT/$2" && pwd)" ]; }
+is_folder() { [ -d "$WT/$1" ] && [ ! -L "$WT/$1" ]; }
+start r2
+f agent stop r2 || die "stop r2"
+check "rename r2 -> r2b" f task rename r2 r2b
+check "rename r2b -> r2c" f task rename r2b r2c
+check "  r2c is the folder" is_folder r2c
+check "  r2 links straight to r2c" links_to r2 r2c
+check "  r2b links straight to r2c" links_to r2b r2c
+check "rename back r2c -> r2b" f task rename r2c r2b
+check "  r2b is the folder again" is_folder r2b
+check "  git has the worktree at r2b" has_wt r2b
+check "  r2c links to r2b" links_to r2c r2b
+check "  r2 links to r2b" links_to r2 r2b
+start y2
+f agent stop y2 || die "stop y2"
+nocheck "renaming y2 onto r2's old name r2c is refused" f task rename y2 r2c
+check "  names the folder" out_has "r2c"
+check "  y2 keeps its folder" is_folder y2
+check "  y2 keeps its branch" has_branch feat/y2
+check "  y2 keeps its name" task_open y2
+nocheck "  nothing moved into r2b" test -e "$WT/r2b/y2"
+check "close r2b" f close r2b --yes
+check "  all gone" gone_all r2b feat/r2b
+nocheck "  old symlinks gone" test -L "$WT/r2c"
+check "close y2" f close y2 --yes
+# A pending rename step that fails when applied (its target is taken) and a later rename on the
+# same, reachable machine: the later rename replaces the step, which is never replayed.
+start p2
+f agent stop p2 || die "stop p2"
+q() { sqlite3 "$FLEET_DATA_DIR/fleet.db" "$1"; }
+p2ws=$(q "select w.id||'|'||w.machine_id||'|'||w.path from workspaces w join tasks t on t.id=w.task_id where t.name='p2' and w.closed_at is null")
+IFS='|' read -r p2id p2m p2path <<<"$p2ws"
+mkdir -p "$WT/p2x" && touch "$WT/p2x/blocker"
+q "insert into pending (id, record_id, machine_id, kind, args, attempts, created_at) values ('p_e2e','$p2id','$p2m','rename','{\"from_path\":\"$p2path\",\"to_path\":\"$WT/p2x\",\"from_host\":\"p2+opencode\",\"to_host\":\"p2x+opencode\",\"branch\":null,\"task_branch\":null,\"old_paths\":[]}',0,0)"
+# The task was renamed p2 -> p2x while the machine was away: the registry already says p2x.
+q "update tasks set name='p2x' where name='p2' and closed_at is null"
+check "rename p2x -> p2y over a failing pending step" f task rename p2x p2y
+check "  p2y is the folder" is_folder p2y
+check "  the pending step is gone" test "$(q "select count(*) from pending where record_id='$p2id'")" = 0
+rm -rf "$WT/p2x"
+check "close p2y" f close p2y --yes
+check "  all gone, nothing replayed" gone_all p2y feat/p2y
+nocheck "  nothing at the old pending target" test -e "$WT/p2x"
+
 echo "3. dirty: refused listing the file (an idle agent is not a blocker); --force closes"
 start t3
 pid=$(agent_pid t3)

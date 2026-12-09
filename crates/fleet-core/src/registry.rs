@@ -37,7 +37,9 @@ pub fn new_id(prefix: &str) -> String {
 }
 
 /// How a workspace's processes are laid out in its host session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Layout {
     /// One window per process (`agent`, `term-1`, …). Everything made since 0.4.
@@ -361,6 +363,15 @@ create table if not exists pending (
     attempts integer not null default 0,
     last_error text,
     created_at integer not null
+);
+create table if not exists project_order (
+    name text primary key,
+    pinned integer not null default 0,
+    position integer
+);
+create table if not exists settings (
+    key text primary key,
+    value text not null
 );
 create index if not exists workspaces_task on workspaces(task_id);
 create index if not exists agents_ws on agents(workspace_id);
@@ -946,7 +957,11 @@ impl Registry {
             .with_context(|| format!("no workspace {ws_id}"))?;
         if let Some(p) = new_path {
             let mut old = w.old_paths.clone();
-            old.push(w.path.clone());
+            // Renamed back to an old name: that path is the folder again, not an alias.
+            old.retain(|o| o != p && o != &w.path);
+            if w.path != p {
+                old.push(w.path.clone());
+            }
             self.conn.execute(
                 "update workspaces set path = ?1, old_paths = ?2 where id = ?3",
                 params![p.to_string_lossy(), paths_str(&old), ws_id],
@@ -964,6 +979,89 @@ impl Registry {
                 params![b, ws_id],
             )?;
         }
+        Ok(())
+    }
+
+    // ───────────────────────── project order ─────────────────────────
+
+    /// Project pins and order (spec: views, "Project order is fleet state"). The first read
+    /// imports the `projects` block of `views.json`, where they lived before.
+    pub fn project_order(&self) -> Result<crate::views::Projects> {
+        self.import_project_order(&crate::views::path())?;
+        let mut st = self
+            .conn
+            .prepare("select name, pinned from project_order order by position, name")?;
+        let mut p = crate::views::Projects::default();
+        for r in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))? {
+            let (name, pinned) = r?;
+            if pinned != 0 {
+                p.pinned.push(name.clone());
+            }
+            p.order.push(name);
+        }
+        Ok(p)
+    }
+
+    /// Replace the project pins and order.
+    pub fn set_project_order(&mut self, p: &crate::views::Projects) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute("delete from project_order", [])?;
+        let mut names: Vec<&String> = p.order.iter().collect();
+        for n in &p.pinned {
+            if !names.contains(&n) {
+                names.push(n);
+            }
+        }
+        for (i, n) in names.iter().enumerate() {
+            tx.execute(
+                "insert into project_order (name, pinned, position) values (?1, ?2, ?3)",
+                params![n, p.pinned.contains(n) as i64, i as i64],
+            )?;
+        }
+        tx.execute(
+            "insert or replace into settings (key, value) values ('projects_imported', '1')",
+            [],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Once: take the order from an old `views.json`.
+    fn import_project_order(&self, views: &Path) -> Result<()> {
+        let done: Option<String> = self
+            .conn
+            .query_row(
+                "select value from settings where key = 'projects_imported'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if done.is_some() {
+            return Ok(());
+        }
+        let (v, err) = crate::views::load_from(views);
+        if let Some(e) = err {
+            // Unreadable now (half written, a bad edit): try again next time rather than
+            // marking it imported and losing the pins and order for good.
+            tracing::warn!("project order not imported yet: {e}");
+            return Ok(());
+        }
+        let mut names: Vec<&String> = v.projects.order.iter().collect();
+        for n in &v.projects.pinned {
+            if !names.contains(&n) {
+                names.push(n);
+            }
+        }
+        for (i, n) in names.iter().enumerate() {
+            self.conn.execute(
+                "insert or ignore into project_order (name, pinned, position) values (?1, ?2, ?3)",
+                params![n, v.projects.pinned.contains(n) as i64, i as i64],
+            )?;
+        }
+        self.conn.execute(
+            "insert or replace into settings (key, value) values ('projects_imported', '1')",
+            [],
+        )?;
         Ok(())
     }
 
@@ -1674,6 +1772,57 @@ mod tests {
     }
 
     #[test]
+    fn project_order_imports_views_json_once() {
+        let dir = tmp("proj");
+        let mut r = Registry::open_at(&dir.join("t.db")).unwrap();
+        let views = dir.join("views.json");
+        std::fs::write(
+            &views,
+            r#"{"projects":{"order":["b","a"],"pinned":["monid"]}}"#,
+        )
+        .unwrap();
+        r.import_project_order(&views).unwrap();
+        let p = r.project_order().unwrap();
+        assert_eq!(p.order, vec!["b", "a", "monid"]);
+        assert_eq!(p.pinned, vec!["monid"]);
+        // Later edits win; the file is never read again.
+        r.set_project_order(&crate::views::Projects {
+            order: vec!["a".into()],
+            pinned: vec![],
+        })
+        .unwrap();
+        r.import_project_order(&views).unwrap();
+        assert_eq!(r.project_order().unwrap().order, vec!["a"]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn project_order_waits_for_a_readable_views_json() {
+        let dir = tmp("proj-bad");
+        let r = Registry::open_at(&dir.join("t.db")).unwrap();
+        let views = dir.join("views.json");
+        std::fs::write(&views, r#"{"projects":{"order":["b""#).unwrap();
+        // (`project_order()` would import the real views.json: read the table itself.)
+        let rows = |r: &Registry| -> Vec<(String, i64)> {
+            let mut st = r
+                .conn
+                .prepare("select name, pinned from project_order")
+                .unwrap();
+            st.query_map([], |x| Ok((x.get(0)?, x.get(1)?)))
+                .unwrap()
+                .map(|x| x.unwrap())
+                .collect()
+        };
+        r.import_project_order(&views).unwrap();
+        assert!(rows(&r).is_empty());
+        // Fixed later: imported then.
+        std::fs::write(&views, r#"{"projects":{"order":["b"],"pinned":["b"]}}"#).unwrap();
+        r.import_project_order(&views).unwrap();
+        assert_eq!(rows(&r), vec![("b".to_string(), 1)]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn rename_keeps_id_and_old_name() {
         let dir = tmp("ren");
         let mut r = Registry::open_at(&dir.join("t.db")).unwrap();
@@ -1699,6 +1848,12 @@ mod tests {
         assert_eq!(f.old_paths, vec![PathBuf::from("/w/wip-x")]);
         assert_eq!(f.tmux_session, "fix-limit");
         assert_eq!(r.tasks_for_path(Path::new("/w/wip-x")).unwrap().len(), 1);
+        // Renamed back: the old path is the folder again, the other one an alias.
+        r.move_workspace(&w.id, Some(Path::new("/w/wip-x")), None, None)
+            .unwrap();
+        let w = r.workspace(&w.id).unwrap().unwrap();
+        assert_eq!(w.path, PathBuf::from("/w/wip-x"));
+        assert_eq!(w.old_paths, vec![PathBuf::from("/w/fix-limit")]);
         std::fs::remove_dir_all(&dir).ok();
     }
 

@@ -23,7 +23,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 /// Every list the server serves, in a fixed order (also the order of `changed` events).
-pub const RESOURCES: [&str; 9] = [
+pub const RESOURCES: [&str; 10] = [
     "meta",
     "agents",
     "panes",
@@ -33,17 +33,18 @@ pub const RESOURCES: [&str; 9] = [
     "tasks",
     "workspaces",
     "terminals",
+    "projects",
 ];
 
 /// `GET /v1/meta`: when the snapshot was taken and what went wrong collecting it.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, schemars::JsonSchema)]
 pub struct Meta {
     pub taken_at: Option<DateTime<Utc>>,
     pub reviews_fetched_at: Option<DateTime<Utc>>,
     pub warnings: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct AgentItem {
     pub key: String,
     /// The worktree it works in; `None` = outside every configured repo.
@@ -54,7 +55,7 @@ pub struct AgentItem {
     pub agent: AgentRow,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct PaneItem {
     pub key: String,
     pub worktree_key: Option<String>,
@@ -63,7 +64,7 @@ pub struct PaneItem {
     pub pane: PaneRow,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct WorktreeItem {
     pub key: String,
     pub overall: Overall,
@@ -85,7 +86,7 @@ pub struct WorktreeItem {
     pub worktree: WorktreeRow,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ReviewItem {
     pub key: String,
     pub worktree_keys: Vec<String>,
@@ -94,7 +95,7 @@ pub struct ReviewItem {
     pub review: ReviewRow,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct MachineItem {
     pub key: String,
     pub profile: String,
@@ -104,7 +105,7 @@ pub struct MachineItem {
 }
 
 /// `GET /v1/tasks`: a task with its rolled-up state; its workspaces are in `/v1/workspaces`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct TaskItem {
     pub key: String,
     pub address: String,
@@ -118,7 +119,7 @@ pub struct TaskItem {
 
 /// `GET /v1/workspaces`: one checkout on one machine, its agent record (with `run_key`
 /// pointing at its live run) and its terminals.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct WorkspaceItem {
     pub key: String,
     pub task_key: String,
@@ -131,7 +132,7 @@ pub struct WorkspaceItem {
 }
 
 /// `GET /v1/terminals`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct TerminalItem {
     pub key: String,
     pub workspace_key: String,
@@ -139,8 +140,19 @@ pub struct TerminalItem {
     pub terminal: TerminalView,
 }
 
+/// `GET /v1/projects`: a project's pin and place in the user's order (spec: views, "Project
+/// order is fleet state"). Every project with a pin or a place is listed, configured or not.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
+pub struct ProjectItem {
+    pub key: String,
+    pub name: String,
+    pub pinned: bool,
+    pub position: usize,
+}
+
 /// One list as served: `{"items": [...]}` (an object, so fields can be added later).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[schemars(rename = "{T}List")]
 pub struct Items<T> {
     pub items: Vec<T>,
 }
@@ -157,6 +169,7 @@ pub struct Lists {
     pub tasks: Vec<TaskItem>,
     pub workspaces: Vec<WorkspaceItem>,
     pub terminals: Vec<TerminalItem>,
+    pub projects: Vec<ProjectItem>,
 }
 
 fn machine_part(m: &Option<String>) -> &str {
@@ -194,7 +207,7 @@ pub fn machine_key(m: &MachineView) -> String {
 impl Lists {
     /// The JSON body of one list (`meta` is the object itself, the others `{"items": …}`).
     pub fn body(&self, name: &str) -> Option<Vec<u8>> {
-        #[derive(Serialize)]
+        #[derive(Serialize, schemars::JsonSchema)]
         struct Out<'a, T> {
             items: &'a [T],
         }
@@ -211,6 +224,7 @@ impl Lists {
             "tasks" => out(&self.tasks),
             "workspaces" => out(&self.workspaces),
             "terminals" => out(&self.terminals),
+            "projects" => out(&self.projects),
             _ => return None,
         };
         v.ok()
@@ -228,6 +242,7 @@ impl Lists {
             "tasks" => self.tasks = serde_json::from_slice::<Items<_>>(body)?.items,
             "workspaces" => self.workspaces = serde_json::from_slice::<Items<_>>(body)?.items,
             "terminals" => self.terminals = serde_json::from_slice::<Items<_>>(body)?.items,
+            "projects" => self.projects = serde_json::from_slice::<Items<_>>(body)?.items,
             _ => {}
         }
         Ok(())
@@ -396,6 +411,18 @@ pub fn split(f: &Fleet) -> Lists {
                 })
             })
             .collect(),
+        projects: f
+            .projects
+            .order
+            .iter()
+            .enumerate()
+            .map(|(i, n)| ProjectItem {
+                key: format!("project:{n}"),
+                name: n.clone(),
+                pinned: f.projects.pinned.contains(n),
+                position: i,
+            })
+            .collect(),
     }
 }
 
@@ -522,6 +549,18 @@ pub fn assemble(l: &Lists) -> Fleet {
             .collect(),
         task_views: task_views(l, &agents),
         tasks: vec![],
+        projects: {
+            let mut ps: Vec<&ProjectItem> = l.projects.iter().collect();
+            ps.sort_by_key(|p| p.position);
+            crate::views::Projects {
+                order: ps.iter().map(|p| p.name.clone()).collect(),
+                pinned: ps
+                    .iter()
+                    .filter(|p| p.pinned)
+                    .map(|p| p.name.clone())
+                    .collect(),
+            }
+        },
         warnings: l.meta.warnings.clone(),
         remote_ws: Default::default(),
     }

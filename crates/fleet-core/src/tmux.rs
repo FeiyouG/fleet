@@ -156,6 +156,11 @@ pub async fn send_keys(target: &str, text: &str) -> Result<()> {
     run(&["send-keys", "-t", target, "Enter"]).await.map(|_| ())
 }
 
+/// Press one named key (`Escape`, `Enter`, `C-c`) in a pane.
+pub async fn press(target: &str, key: &str) -> Result<()> {
+    run(&["send-keys", "-t", target, key]).await.map(|_| ())
+}
+
 pub async fn rename_session(old: &str, new: &str) -> Result<()> {
     run(&["rename-session", "-t", &session_target(old), new])
         .await

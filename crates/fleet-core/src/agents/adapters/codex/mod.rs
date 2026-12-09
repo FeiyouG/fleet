@@ -15,6 +15,8 @@ use chrono::{DateTime, Utc};
 use std::path::{Path, PathBuf};
 use tokio::process::Command;
 
+pub mod chat;
+
 pub struct Codex {
     pub cfg: AgentConfig,
 }
@@ -150,7 +152,10 @@ impl AgentAdapter for Codex {
             Mode::Yolo => ("danger-full-access", "never"),
             Mode::Plan | Mode::Custom(_) => ("read-only", "on-request"),
         };
-        let mut parts = vec![self.bin()];
+        // A fleet agent's TUI runs on its own app-server, which the chat also talks to
+        // (spec: agent-chat): same live thread in both.
+        let sock = spec.agent_id.as_deref().map(chat::socket);
+        let mut parts = vec![];
         if let Some(id) = &spec.resume {
             parts.extend(["resume".to_string(), id.clone()]);
         }
@@ -170,7 +175,38 @@ impl AgentAdapter for Codex {
         if spec.resume.is_none() || !text.trim().is_empty() {
             parts.push(text);
         }
-        shell_line(parts)
+        let plain = shell_line([vec![self.bin()], parts.clone()].concat());
+        match sock {
+            // The server lives as long as the TUI: started first, stopped when the TUI exits.
+            // The TUI connects only once the socket exists. When the server cannot start (a
+            // Codex without `app-server`, a bad flag) or is not up within 10 s, the TUI runs
+            // on its own: the agent works, only without the chat.
+            Some(s) => {
+                let url = format!("unix://{}", s.display());
+                let remote = shell_line(
+                    [
+                        vec![self.bin(), "--remote".into(), url.clone()],
+                        parts.clone(),
+                    ]
+                    .concat(),
+                );
+                let server = shell_line(vec![
+                    self.bin(),
+                    "app-server".into(),
+                    "--listen".into(),
+                    url,
+                ]);
+                let path = shell_line(vec![s.display().to_string()]);
+                format!(
+                    "rm -f {path}; {server} >/dev/null 2>&1 & fleet_codex_srv=$!; fleet_i=0; \
+                     while [ ! -S {path} ] && [ $fleet_i -lt 100 ] && kill -0 $fleet_codex_srv 2>/dev/null; \
+                     do sleep 0.1; fleet_i=$((fleet_i+1)); done; \
+                     if [ -S {path} ]; then {remote}; else {plain}; fi; \
+                     kill $fleet_codex_srv 2>/dev/null"
+                )
+            }
+            None => plain,
+        }
     }
 
     fn skill_dirs(&self) -> Vec<PathBuf> {
@@ -202,6 +238,7 @@ impl AgentAdapter for Codex {
             path: hooks_path(),
             events: crate::agents::interfaces::hooks::EVENTS,
             command: "fleet agent-hook codex".into(),
+            held: &[],
         })
     }
 }
@@ -221,6 +258,7 @@ mod tests {
             prompt: "hi".into(),
             port: 0,
             resume: None,
+            agent_id: None,
         });
         assert_eq!(
             s,
@@ -234,8 +272,40 @@ mod tests {
             prompt: "hi".into(),
             port: 0,
             resume: None,
+            agent_id: None,
         });
         assert!(s.contains("--sandbox read-only --model gpt-5.4 hi"), "{s}");
+        // A fleet agent runs its TUI on its own app-server, which the chat shares.
+        let s = c.launch(&LaunchSpec {
+            cwd: "/w".into(),
+            mode: Mode::Build,
+            model: None,
+            system: String::new(),
+            prompt: "hi".into(),
+            port: 0,
+            resume: Some("th_1".into()),
+            agent_id: Some("a_1".into()),
+        });
+        let sock = chat::socket("a_1").display().to_string();
+        assert!(
+            s.contains(&format!(
+                "codex app-server --listen unix://{sock} >/dev/null 2>&1 & fleet_codex_srv=$!;"
+            )),
+            "{s}"
+        );
+        // The TUI connects only once the socket exists, else runs on its own.
+        assert!(
+            s.contains(&format!("while [ ! -S {sock} ] && [ $fleet_i -lt 100 ]")),
+            "{s}"
+        );
+        assert!(
+            s.contains(&format!(
+                "if [ -S {sock} ]; then codex --remote unix://{sock} resume th_1 --cd /w"
+            )),
+            "{s}"
+        );
+        assert!(s.contains("; else codex resume th_1 --cd /w"), "{s}");
+        assert!(s.ends_with("; kill $fleet_codex_srv 2>/dev/null"), "{s}");
         // yolo = full access, never ask; build = workspace-write, ask on request
         let c = Codex::new(AgentConfig::default());
         let yolo = c.launch(&LaunchSpec {
@@ -246,6 +316,7 @@ mod tests {
             prompt: "x".into(),
             port: 0,
             resume: None,
+            agent_id: None,
         });
         assert!(
             yolo.contains("--ask-for-approval never --sandbox danger-full-access"),
@@ -259,6 +330,7 @@ mod tests {
             prompt: "x".into(),
             port: 0,
             resume: None,
+            agent_id: None,
         });
         assert!(
             build.contains("--ask-for-approval on-request --sandbox workspace-write"),

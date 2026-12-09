@@ -144,10 +144,23 @@ pointing at the others by `key` (`task:t_8f3k2m1q`, `ws:w_…`, `agent:a_…`, `
 | route | what |
 |---|---|
 | `GET /v1/meta` | when the snapshot was taken, collector warnings |
-| `GET /v1/tasks`, `/v1/workspaces`, `/v1/terminals`, `/v1/agents`, `/v1/panes`, `/v1/worktrees`, `/v1/reviews`, `/v1/machines` | `{"items": [...]}`, each with an ETag (`If-None-Match` → `304`) |
+| `GET /v1/tasks`, `/v1/workspaces`, `/v1/terminals`, `/v1/agents`, `/v1/panes`, `/v1/worktrees`, `/v1/reviews`, `/v1/machines`, `/v1/projects` | `{"items": [...]}`, each with an ETag (`If-None-Match` → `304`); filter with `?project=`, `status=` (`needs_you`, `working`, `idle`, `ready`, `failed`, `merged`), `machine=` (a name or `provider:<p>`), `task=`, `q=` (text) |
 | `GET /v1/reviews/{key}` | one MR/PR in detail: description, CI jobs, threads with comments (the PR conversation too), changed files with diffs (up to 500 files and threads, each diff cut at 2,000 lines), fetched with your `glab`/`gh` login and kept for `review_ttl_secs` (at most `server.review_detail_cache`, 50) |
 | `GET /v1/events` | Server-Sent Events: `changed` after each snapshot, naming the lists that changed |
 | `GET /v1/health`, `POST /v1/refresh`, `POST /v1/persist` | status, snapshot now, keep running after the last client |
+| `POST /v1/tasks`, `PATCH /v1/tasks/{name}`, `POST /v1/tasks/{name}/agents`, `POST /v1/review-agents` | create a task (`fleet new`), rename it or edit its title and context, add an agent, start a review agent |
+| `POST /v1/addresses/{address}/…` | `messages`, `stop`, `restart`, `push`, `pull`, `terminals`, `close-plans` on an address (it may contain `/`: `fix-a/opencode/term-2`); `PUT …/model`, `GET …/models`, `GET …/changes` |
+| `POST /v1/close-plans`, `POST /v1/gc-plans`, `POST /v1/plans/{id}/apply` | plan a close or gc, then apply exactly that plan, once |
+| `POST /v1/machines/{name}/{verb}`, `PUT /v1/projects`, `PATCH /v1/projects/{name}` | machine verbs (`pause`, `resume`, `keep`, `idle`, `stop`, `start`, `delete`, `credentials`); project pins and order |
+| `GET /v1/openapi.json` | the contract: every route and type as OpenAPI 3.1 (no token needed); committed as `openapi/fleet.json` |
+
+The server holds fleet's state and nothing about any client: a filter is a query parameter, not
+a setting, so two clients filtering differently never affect each other. Errors are
+`application/problem+json` (`400` bad input, `404` unknown, `409` conflict or a plan already
+applied, `422` refused, e.g. it would lose unpushed work). A create sent with an
+`Idempotency-Key` header is done once even if retried. The desktop app makes every change this
+way, with TypeScript types generated from the contract
+(`FLEET_BLESS=1 cargo test -p fleet-core openapi` regenerates both files after a type changes).
 
 Responses are gzip-compressed. A client fetches only what a `changed` event names, with the ETag
 of the copy it has; joined back, the lists are exactly what `fleet status --json` prints. The
@@ -157,8 +170,9 @@ Every request carries a bearer token from `~/.local/share/fleet/server.token` (m
 `fleet server token` prints the path). `~/.local/share/fleet/server.json` says where the server
 listens; `server.log` is its log. Without a server (none running and `server.auto_start = false`,
 `server.enabled = false`, or `FLEET_NO_SERVER=1`) every command snapshots by itself exactly as
-before. Writes (`new`, `agent add`, `send`, `stop`, `restart`, `model`, `close`, `task gc`) always run
-in the client process on a fresh snapshot of their own, and show up in the next snapshot.
+before. The CLI's and TUI's writes (`new`, `agent add`, `send`, `stop`, `restart`, `model`,
+`close`, `task gc`) run in their own process, through the same functions as the write routes, on
+a fresh snapshot of their own, and show up in the next snapshot.
 
 **Remote.** The server binds loopback. To read a server on another machine, tunnel to it and
 name it: `ssh -L 7788:127.0.0.1:7788 box`, then `FLEET_SERVER_TOKEN=<that machine's token>
@@ -184,11 +198,13 @@ server = {
 browser can follow). It shows what the TUI shows and does what the TUI does:
 
 - the same four views (Tasks, Agents, Machines, Reviews; `⌘1`…`⌘4`), organised the same way
-  as the TUI (group, sort, status filter, pinned projects; see [Organising views](#organising-views));
+  as the TUI (group, sort, status filter, pinned projects; each window keeps its own, see
+  [Organising views](#organising-views));
 - a task's **Overview**: its goal and context, each workspace with its agent's state, model and
   the last line on its screen, the branch and whether it is pushed; **Plan** per agent (the live
-  Plannotator page, to read, annotate and approve); **Agents** (each agent's terminal, with a
-  terminal split next to it); **Terminals**; **Changes** (what each workspace changed); **Review**;
+  Plannotator page, to read, annotate and approve); **Agents** (each agent as a chat, with a
+  terminal split next to it; see [Agent chat](#agent-chat)); **Terminals**; **Changes** (what each
+  workspace changed); **Review**;
 - the **MR/PR**, drawn by the app: description, CI jobs, threads with comments, diffs. It comes
   from the server through the `glab`/`gh` login fleet already uses, so there is nothing to log in to;
 - terminals attached by address, each view through its own viewer, so two views of one task
@@ -481,6 +497,34 @@ Models are set per agent in the harness's own naming (`agents.opencode.model =
 (opencode: agents + models with credentials; claude/codex: plan/build/yolo, any model name
 passed through). Cached 5 minutes.
 
+
+### Agent chat
+
+In the app every agent is a chat, the same whatever runs it: your messages, its replies, its
+tool calls folded into "N steps" (open one for its input and output), its todo list, and cards
+for its permission prompts and questions that you answer right there. **Stop** ends the current
+turn. The agent's own TUI keeps running underneath: **Chat | Harness** switches to it, and `fleet
+attach` and the TUI still open it.
+
+| | opencode | Claude Code | Codex |
+|---|---|---|---|
+| history and live updates | its HTTP API and event stream (word by word) | its session log (per message) | its app-server (word by word) |
+| send, Stop | yes | typed into its TUI | yes (a message during a turn steers it) |
+| permission prompts, questions | answered in the chat | answered in the chat while it is open; with no chat open, or once a terminal shows the agent, Claude's own dialog asks at once | answered in the harness |
+| plans | the Plan tab (Plannotator) | the Plan tab | the Plan tab |
+
+What it needs: an opencode agent started by fleet (it listens on its `--port`); `fleet setup` run
+once for Claude (it installs the hooks that hold prompts for the chat); for Codex, a `codex` on
+your `PATH` recent enough for `app-server` and `--remote`: fleet starts each Codex agent's TUI on
+its own app-server, which the chat shares (an older `codex` starts its plain TUI, without the
+chat). An agent started before this release (or on a cloud
+machine) shows its harness; restart it through fleet to chat with it.
+
+Any client can do the same over the API: `GET /v1/addresses/{address}/chat` and its event
+stream `…/chat/events`, `POST …/interrupt`, `…/permissions/{id}`, `…/questions/{id}`, and
+`…/messages` to send. A new harness joins by implementing one interface
+(`fleet_core::agents::chat::ChatAdapter`: load, watch, send, interrupt, answer).
+
 ## Commands
 
 ```
@@ -531,7 +575,14 @@ to pick a name and run `fleet task rename wip-xxxx fix-sfs-content-type`, which 
 branch (while it is not pushed), moves the checkouts (leaving a symlink at the old path while
 the agent is alive), renames the host sessions and updates the registry. A machine that is
 offline gets the rename when it is next reachable (`fleet show` lists it as pending). With
-`--name`, everything is named up front.
+`--name`, everything is named up front. Renaming again or back is safe: every old path stays
+a symlink straight to the current folder, a name whose folder is taken (say another task's
+old symlink) is refused before anything changes, and a rename that fails half way is taken
+back.
+
+An opencode agent listens on a port of its own (`--port`). Before every start and restart
+fleet checks it: a leftover run of the same agent still holding it is stopped first, and a
+port taken by another program is swapped for a free one.
 
 A second agent on the same task: `fleet agent add fix-sfs --name tester --agent claude`. It gets
 its own checkout (on this machine, a local branch `fix/sfs+tester`; `--machine instabox` puts it
@@ -644,26 +695,43 @@ progress (dim cyan), `◆` plan / `?` question / `!` permission = needs you (yel
 branch, pull request) need a [Nerd Font](https://www.nerdfonts.com) in the terminal.
 
 **Machines:** `]m`/`[m` cycle the machine scope `all → each provider → all`; `M` pins the
-selected row's machine. The header shows both scopes: `project: … machine: …`.
+selected row's machine.
 
-**Projects:** `p`/`P` cycle `project1 → project2 → all`; under `all`, Tasks and Reviews get one
-foldable section per project plus "outside projects". `:project [name|all]` and `--project` set it.
+**Projects:** `]p`/`[p` cycle `project1 → project2 → all`; under `all`, Tasks and Reviews get one
+foldable section per project plus "outside projects". `*` scopes to the row's project;
+`:project [name|all]` and `--project` set it.
+
+**Tasks and status:** `]t`/`[t` scope Tasks and Agents to one open task (`task1 → … → all`, within
+the project and machine scope); `]s`/`[s` cycle the status filter of the current tab
+(`all → needs you → working → idle → ready → failed → merged`).
+
+**Filter picker:** `Space v f` lists every project, task, machine (and provider) and status;
+type to narrow (`task fix`, `lap`), `Enter` sets it, the "all …" entry of a kind clears it.
+
+The header always shows every scope and filter with the key that changes it, active ones
+highlighted: `project: all ]p  task: fix-a ]t  machine: all ]m  status: working ]s`.
 
 ### Organising views
 
-Tasks, Agents and Reviews can each be organised your way, and the desktop app shows the same
-(both read and write `~/.local/share/fleet/views.json`):
+Tasks, Agents and Reviews can each be organised your way. How a view is grouped, sorted,
+filtered and folded belongs to the window that shows it: filtering the desktop app never
+changes the TUI, and two TUIs never fight. The TUI remembers its settings (and project scope)
+in `~/.local/state/fleet/tui.json`, the desktop app in its own storage. On first start both
+take them from the old shared `~/.local/share/fleet/views.json`, which fleet no longer writes.
 
 - **group** by project (default), status (needs you, working, idle, ready, failed, merged),
   machine, or not at all: `Space v g` cycles it;
 - **sort** by status (needs you first, default), updated, created (newest task first) or name: `S`;
-- **status filter**: show only one status, `Space v s` cycles all → needs you → … → merged;
+- **status filter**: show only one status, `]s`/`[s` (or `Space v s`) cycle all → needs you → …
+  → merged;
 - **projects**: `Space v p` pins the row's project (★, always first), `Space v K` / `Space v J`
   move it up or down; folded sections stay folded (`g a`/`g w`/`g v` show the target's section
   without unfolding it for good); `Space v r` resets the tab.
 
-Each change rewrites only what changed, so the TUI and the app can both be open. A
-`views.json` that does not parse is reported and left alone until you fix or delete it.
+Project pins and order are different: they say something about your projects, not about one
+window, so they are kept by fleet (in its registry) and every client shows them. The server
+lists them at `GET /v1/projects`. A `tui.json` that does not parse is reported, and the
+defaults are used until you change a setting.
 
 The header shows the current `group: … sort: … status: …`.
 
@@ -719,7 +787,9 @@ as lists (`fleet_core::lists`: `split` a snapshot into lists, `assemble` them
 back); the TUI and the CLI fetch the lists and follow `GET /v1/events`
 (Server-Sent Events, one `changed` event per tick naming the lists that moved),
 falling back to an in-process snapshot when no server answers. The desktop app
-reads the same lists. Status rules live in `status.rs` and are unit-tested on
+reads the same lists and makes its changes through the write routes
+(`fleet_core::server::ops`); `fleet_core::filter` filters a list by query, and
+`server::openapi` / `openapi_ts` produce the contract and its TypeScript types. Status rules live in `status.rs` and are unit-tested on
 fixtures captured from a real machine.
 
 See `DESIGN.md` for the approved design (screens, state model, sequence diagrams).

@@ -6,6 +6,7 @@
 //! outside this module names a harness directly: `adapters(cfg)` builds the set from config.
 
 pub mod adapters;
+pub mod chat;
 pub mod interfaces;
 
 pub use adapters::{claude, codex, hooked, opencode};

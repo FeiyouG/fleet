@@ -132,6 +132,128 @@ async fn server_lifecycle() {
         .unwrap();
     assert_eq!(r.status(), 404);
 
+    // Filtered lists (spec: server, "Filtered lists"): their own ETag, a problem on a bad
+    // value, and nothing remembered between requests.
+    let r = get("/v1/agents?status=working").send().await.unwrap();
+    assert_eq!(r.status(), 200);
+    let filtered: serde_json::Value = r.json().await.unwrap();
+    assert!(filtered["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|a| a["activity"] == "working"));
+    let r = get("/v1/tasks?status=busy").send().await.unwrap();
+    assert_eq!(r.status(), 400);
+    assert_eq!(
+        r.headers()["content-type"].to_str().unwrap(),
+        "application/problem+json"
+    );
+    let p: serde_json::Value = r.json().await.unwrap();
+    assert!(p["detail"].as_str().unwrap().contains("needs_you"));
+    let r = get("/v1/agents")
+        .header("if-none-match", &etag)
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        r.status() == 304 || r.status() == 200,
+        "unfiltered list unaffected by the filtered one"
+    );
+
+    // Writes (spec: server, "Write routes"): the project order, then a plan applied once.
+    // Stay attached meanwhile: this server exits 1 s after its last client leaves.
+    let hold = c.events().await.unwrap();
+    let send = |m: reqwest::Method, path: &str| {
+        raw.request(m, format!("{}{path}", d.url))
+            .bearer_auth(token.trim())
+    };
+    let r = send(reqwest::Method::PUT, "/v1/projects")
+        .json(&serde_json::json!({ "order": ["b", "a"], "pinned": ["a"] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 204);
+    let r = send(reqwest::Method::PATCH, "/v1/projects/c")
+        .json(&serde_json::json!({ "pinned": true, "position": 0 }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 204);
+    let mut order = serde_json::Value::Null;
+    for _ in 0..50 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let v: serde_json::Value = get("/v1/projects")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        if v["items"].as_array().is_some_and(|i| i.len() == 3) {
+            order = v;
+            break;
+        }
+    }
+    let names: Vec<&str> = order["items"]
+        .as_array()
+        .expect("projects listed after a tick")
+        .iter()
+        .map(|p| p["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["c", "b", "a"]);
+    let r = send(reqwest::Method::POST, "/v1/gc-plans")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let plan: serde_json::Value = r.json().await.unwrap();
+    let id = plan["id"].as_str().unwrap().to_string();
+    let apply = format!("/v1/plans/{id}/apply");
+    assert_eq!(
+        send(reqwest::Method::POST, &apply)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    assert_eq!(
+        send(reqwest::Method::POST, &apply)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        409,
+        "a plan is applied once"
+    );
+    assert_eq!(
+        send(reqwest::Method::POST, "/v1/plans/plan_nope/apply")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
+    let r = send(reqwest::Method::POST, "/v1/addresses/no-such-task/stop")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 404);
+    let r = send(reqwest::Method::POST, "/v1/tasks")
+        .json(&serde_json::json!({ "prompt": "x" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 400, "project is required");
+    let r = raw
+        .put(format!("{}/v1/projects", d.url))
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 401, "writes need the token");
+    drop(hold);
+
     // Attaching: one `changed` event within refresh_secs + 1, naming lists.
     let mut ev = c.events().await.unwrap();
     let first = timeout(Duration::from_secs(5), ev.next()).await.unwrap();

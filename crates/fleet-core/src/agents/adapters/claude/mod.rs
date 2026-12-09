@@ -12,6 +12,8 @@ use anyhow::Result;
 use async_trait::async_trait;
 use std::path::{Path, PathBuf};
 
+pub mod chat;
+
 pub struct Claude {
     pub cfg: AgentConfig,
 }
@@ -146,6 +148,8 @@ impl AgentAdapter for Claude {
             path: settings_path(),
             events: crate::agents::interfaces::hooks::EVENTS,
             command: "fleet agent-hook claude".into(),
+            // Permission prompts and questions wait for the chat (plans stay with Plannotator).
+            held: &[("PermissionRequest", ""), ("PreToolUse", "AskUserQuestion")],
         })
     }
 }
@@ -172,6 +176,7 @@ mod tests {
             prompt: "do \"it\"".into(),
             port: 0,
             resume: None,
+            agent_id: None,
         });
         assert_eq!(
             s,
@@ -185,6 +190,7 @@ mod tests {
             prompt: "x".into(),
             port: 0,
             resume: None,
+            agent_id: None,
         });
         assert_eq!(
             s,
@@ -198,6 +204,7 @@ mod tests {
             prompt: "x".into(),
             port: 0,
             resume: None,
+            agent_id: None,
         });
         assert!(
             s.starts_with("claude --permission-mode bypassPermissions"),

@@ -50,6 +50,12 @@ pub enum Action {
     GotoReview,
     ProjectNext,
     ProjectPrev,
+    /// `] s` / `[ s`: cycle the status filter (spec: views, "TUI keys").
+    StatusNext,
+    StatusPrev,
+    /// `] t` / `[ t`: scope to one task, cycling through the open tasks.
+    TaskScopeNext,
+    TaskScopePrev,
     FoldAll,
     UnfoldAll,
     // leader menu, by row
@@ -101,6 +107,8 @@ pub enum Action {
     ViewProjectUp,
     ViewProjectDown,
     ViewReset,
+    /// `Space v f`: pick a project, task, machine or status to scope to.
+    ViewPicker,
     /// Placeholder for the view submenu's entry in the leader menu.
     ViewMenu,
     /// A task from config (`tasks.<name>`), started on the selected row.
@@ -191,6 +199,10 @@ impl Action {
         Action::GotoReview,
         Action::ProjectNext,
         Action::ProjectPrev,
+        Action::StatusNext,
+        Action::StatusPrev,
+        Action::TaskScopeNext,
+        Action::TaskScopePrev,
         Action::FoldAll,
         Action::UnfoldAll,
         Action::AgentAttach,
@@ -237,6 +249,7 @@ impl Action {
         Action::ViewProjectUp,
         Action::ViewProjectDown,
         Action::ViewReset,
+        Action::ViewPicker,
     ];
 
     /// `(config name, label, scope)`. No default chord: the shipped config carries them.
@@ -277,6 +290,10 @@ impl Action {
             Action::GotoReview => ("goto.review", "this row in Reviews", Global),
             Action::ProjectNext => ("project.next", "next project (… → all)", Global),
             Action::ProjectPrev => ("project.prev", "previous project", Global),
+            Action::StatusNext => ("status.next", "status filter: next (… → all)", Global),
+            Action::StatusPrev => ("status.prev", "status filter: previous", Global),
+            Action::TaskScopeNext => ("task_scope.next", "next task (… → all)", Global),
+            Action::TaskScopePrev => ("task_scope.prev", "previous task", Global),
             Action::FoldAll => ("fold.all", "fold all", Global),
             Action::UnfoldAll => ("unfold.all", "unfold all", Global),
             Action::AgentAttach => ("agent.attach", "attach", Agent),
@@ -343,6 +360,11 @@ impl Action {
             Action::ViewProjectUp => ("view.project_up", "move this project up", View),
             Action::ViewProjectDown => ("view.project_down", "move this project down", View),
             Action::ViewReset => ("view.reset", "reset this view", View),
+            Action::ViewPicker => (
+                "view.filter",
+                "filter by project / task / machine / status",
+                View,
+            ),
             Action::ViewMenu => ("view", "view …", Any),
             Action::Task(_) => ("task", "task", Any),
         }
@@ -947,6 +969,19 @@ mod tests {
         assert!(matches!(
             km.resolve(&[k("["), k("p")], RowKind::Other),
             Resolution::Exact(Action::ProjectPrev)
+        ));
+        // status filter and task scope cycle like projects; the picker is in the view menu
+        assert!(matches!(
+            km.resolve(&[k("]"), k("s")], RowKind::Agent),
+            Resolution::Exact(Action::StatusNext)
+        ));
+        assert!(matches!(
+            km.resolve(&[k("["), k("t")], RowKind::Other),
+            Resolution::Exact(Action::TaskScopePrev)
+        ));
+        assert!(matches!(
+            km.resolve(&[k("Space"), k("v"), k("f")], RowKind::Agent),
+            Resolution::Exact(Action::ViewPicker)
         ));
         // leader menu is row-aware: `s` stops an agent on an agent row, opens a shell on a worktree row
         assert!(matches!(

@@ -8,7 +8,7 @@ use super::task::{self, Place};
 use super::Progress;
 use crate::address::{self, Match};
 use crate::config::Config;
-use crate::hosts::{self, ProcessHost, Tmux};
+use crate::hosts::{self, HostRef, ProcessHost, Tmux};
 use crate::registry::{Registry, WorkspaceRec};
 use crate::slug;
 use anyhow::{bail, Context, Result};
@@ -33,6 +33,95 @@ pub struct WsRename {
     pub branch: Option<(String, String)>,
     /// The task branch the local branch pulls from, after the rename.
     pub task_branch: Option<String>,
+    /// The workspace's earlier paths: symlinks re-pointed at `to_path`, and the only things
+    /// allowed to sit at `to_path` already.
+    #[serde(default)]
+    pub old_paths: Vec<PathBuf>,
+}
+
+/// One step to take back.
+#[derive(Debug, Clone)]
+pub enum Undo {
+    /// A command, and the folder it runs in.
+    Run(Vec<String>, Option<PathBuf>),
+    /// Rename the host session back: `(group it has now, group it had)`.
+    Host(HostRef, String),
+}
+
+/// `path` with symlinks resolved, on the place's machine.
+async fn real_path(place: &Place, path: &Path) -> Option<PathBuf> {
+    let p = path.to_string_lossy();
+    let out = place
+        .on()
+        .run(&["sh", "-c", "cd \"$1\" && pwd -P", "fleet", &p], None)
+        .await
+        .ok()?;
+    let s = out.trim();
+    (!s.is_empty()).then(|| PathBuf::from(s))
+}
+
+/// `link`, `dir` (anything else that exists) or `none`.
+async fn kind_of(place: &Place, path: &Path) -> Result<String> {
+    let p = path.to_string_lossy();
+    let out = place
+        .on()
+        .run(
+            &[
+                "sh",
+                "-c",
+                "if [ -L \"$1\" ]; then echo link; elif [ -e \"$1\" ]; then echo dir; else echo none; fi",
+                "fleet",
+                &p,
+            ],
+            None,
+        )
+        .await?;
+    Ok(out.trim().to_string())
+}
+
+/// A rename may not land on anything but one of the workspace's own old symlinks: `git
+/// worktree move` follows a symlink and would put the folder inside whatever it points to.
+async fn check_target(place: &Place, s: &WsRename) -> Result<()> {
+    if s.from_path == s.to_path {
+        return Ok(());
+    }
+    match kind_of(place, &s.to_path).await?.as_str() {
+        "none" => Ok(()),
+        "link" if s.old_paths.contains(&s.to_path) => Ok(()),
+        "link" => bail!(
+            "{} is a symlink of another rename; remove it or choose another name",
+            s.to_path.display()
+        ),
+        _ => bail!(
+            "{} already exists; remove it or choose another name",
+            s.to_path.display()
+        ),
+    }
+}
+
+fn argv(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| s.to_string()).collect()
+}
+
+/// Take back applied steps, newest first. Best effort: each failure is logged.
+pub async fn undo(place: &Place, steps: Vec<Undo>, log: &Progress) {
+    let on = place.on();
+    for step in steps.into_iter().rev() {
+        let r = match &step {
+            Undo::Run(cmd, cwd) => {
+                let a: Vec<&str> = cmd.iter().map(String::as_str).collect();
+                log(&format!("undo: {}", a.join(" ")));
+                on.run(&a, cwd.as_deref()).await.map(|_| ())
+            }
+            Undo::Host(at, back) => {
+                log(&format!("undo: host {} -> {back}", at.group));
+                Tmux { on: &on }.rename(at, back).await
+            }
+        };
+        if let Err(e) = r {
+            log(&format!("undo failed: {e:#}"));
+        }
+    }
 }
 
 /// The new leaf for a folder `old` or `old+ws`.
@@ -98,16 +187,17 @@ pub async fn rename(cfg: &Config, old: &str, new: &str, log: &super::Progress) -
     let project = cfg
         .project(&task.project)
         .with_context(|| format!("project `{}` not in config", task.project))?;
-    let wss = reg.workspaces(&task.id, true)?;
 
-    // Reach every machine first: the branch is renamed only when all are reachable.
+    // Reach every machine first: the branch is renamed only when all are reachable. Reaching
+    // one applies what is pending for it, so the records are read again afterwards.
     let mut places: Vec<(WorkspaceRec, Option<Place>)> = vec![];
-    for w in wss {
+    for w in reg.workspaces(&task.id, true)? {
         let p = task::place_of(cfg, &w, project).await.ok();
         let p = match p {
             Some(p) if p.on().run(&["true"], None).await.is_ok() => Some(p),
             _ => None,
         };
+        let w = reg.workspace(&w.id)?.unwrap_or(w);
         places.push((w, p));
     }
     let all_here = places.iter().all(|(_, p)| p.is_some());
@@ -131,48 +221,113 @@ pub async fn rename(cfg: &Config, old: &str, new: &str, log: &super::Progress) -
         _ => None,
     };
 
-    let mut first_path = None;
+    // Plan every workspace, check every reachable target, and only then change anything.
+    let mut steps: Vec<(&WorkspaceRec, Option<&Place>, WsRename, Option<String>)> = vec![];
     for (w, place) in &places {
-        let leaf = w
-            .path
-            .file_name()
-            .map(|f| f.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let to_path = w.path.with_file_name(renamed_leaf(&leaf, &task.name, new));
-        let step = WsRename {
-            from_path: w.path.clone(),
-            to_path: to_path.clone(),
-            from_host: w.host.clone(),
-            to_host: hosts::group_name(new, &w.name),
-            branch: match (&new_branch, &w.local_branch) {
-                (Some((ob, nb)), Some(lb)) => Some((lb.clone(), renamed_branch(lb, ob, nb))),
-                _ => None,
-            },
-            task_branch: new_branch.as_ref().map(|(_, nb)| nb.clone()),
+        // A rename still pending for this workspace is where it really goes: build on it and
+        // replace it (spec: tasks, "Safe rename").
+        let pending = reg
+            .pending()?
+            .into_iter()
+            .find(|p| p.record_id == w.id && p.kind == "rename");
+        let prior: Option<WsRename> = pending
+            .as_ref()
+            .and_then(|p| serde_json::from_str(&p.args).ok());
+        let from_path = match place {
+            Some(p) => real_path(p, &w.path)
+                .await
+                .unwrap_or_else(|| w.path.clone()),
+            None => w.path.clone(),
         };
-        first_path.get_or_insert(to_path.clone());
-        match place {
-            Some(p) => {
-                apply(p, w, &step, log).await?;
-                reg.move_workspace(
-                    &w.id,
-                    Some(&step.to_path),
-                    Some(&step.to_host),
-                    step.branch.as_ref().map(|(_, b)| b.as_str()),
-                )?;
+        let base = prior
+            .as_ref()
+            .map(|s| s.to_path.clone())
+            .unwrap_or_else(|| from_path.clone());
+        let to_path = target_path(&base, &task.name, new);
+        let local = prior
+            .as_ref()
+            .and_then(|s| s.branch.as_ref().map(|(_, nb)| nb.clone()))
+            .or_else(|| w.local_branch.clone());
+        let from_branch = prior
+            .as_ref()
+            .and_then(|s| s.branch.as_ref().map(|(ob, _)| ob.clone()))
+            .or_else(|| w.local_branch.clone());
+        let step = WsRename {
+            from_path: prior
+                .as_ref()
+                .map(|s| s.from_path.clone())
+                .unwrap_or(from_path),
+            to_path,
+            from_host: prior
+                .as_ref()
+                .map(|s| s.from_host.clone())
+                .unwrap_or_else(|| w.host.clone()),
+            to_host: hosts::group_name(new, &w.name),
+            branch: match (&new_branch, &local, &from_branch) {
+                (Some((ob, nb)), Some(lb), Some(fb)) => {
+                    Some((fb.clone(), renamed_branch(lb, ob, nb)))
+                }
+                _ => prior.as_ref().and_then(|s| s.branch.clone()),
+            },
+            task_branch: new_branch
+                .as_ref()
+                .map(|(_, nb)| nb.clone())
+                .or_else(|| prior.as_ref().and_then(|s| s.task_branch.clone())),
+            old_paths: w.old_paths.clone(),
+        };
+        if let Some(p) = place {
+            check_target(p, &step).await?;
+        }
+        steps.push((w, place.as_ref(), step, pending.map(|p| p.id)));
+    }
+
+    let mut done: Vec<Vec<Undo>> = vec![];
+    for (w, place, step, _) in &steps {
+        if let Some(p) = place {
+            match apply(p, w, step, log).await {
+                Ok(u) => done.push(u),
+                Err(e) => {
+                    for (i, u) in done.into_iter().enumerate().rev() {
+                        undo(steps[i].1.expect("applied on a place"), u, log).await;
+                    }
+                    return Err(e.context(format!(
+                        "renaming {}/{} failed; nothing was renamed",
+                        task.name, w.name
+                    )));
+                }
             }
-            None => {
-                log(&format!(
-                    "{} is unreachable: {}/{} is renamed there when it is next reached",
-                    w.machine_name, task.name, w.name
-                ));
-                reg.add_pending(
-                    &w.id,
-                    &w.machine_id,
-                    "rename",
-                    &serde_json::to_string(&step)?,
-                )?;
+        } else {
+            done.push(vec![]);
+        }
+    }
+    let first_path = steps.first().map(|(_, _, s, _)| s.to_path.clone());
+    for (w, place, step, pending_id) in &steps {
+        if place.is_some() {
+            reg.move_workspace(
+                &w.id,
+                Some(&step.to_path),
+                Some(&step.to_host),
+                step.branch.as_ref().map(|(_, b)| b.as_str()),
+            )?;
+            // This rename was built on the pending one (it starts where that one started), so
+            // the pending step is done: replaying it later would move the renamed folder back.
+            if let Some(id) = pending_id {
+                reg.pending_done(id)?;
             }
+        } else {
+            log(&format!(
+                "{} is unreachable: {}/{} is renamed there when it is next reached",
+                w.machine_name, task.name, w.name
+            ));
+            if let Some(id) = pending_id {
+                reg.pending_done(id)?;
+            }
+            reg.add_pending(
+                &w.id,
+                &w.machine_id,
+                "rename",
+                &serde_json::to_string(step)?,
+            )?;
         }
     }
     reg.rename_task(
@@ -187,8 +342,32 @@ pub async fn rename(cfg: &Config, old: &str, new: &str, log: &super::Progress) -
     })
 }
 
-/// Do one workspace's rename on its machine.
-pub async fn apply(place: &Place, w: &WorkspaceRec, s: &WsRename, log: &Progress) -> Result<()> {
+/// Do one workspace's rename on its machine: branch, folder, symlinks, host session. When a
+/// step fails the ones done are taken back and the error returned; on success the steps that
+/// would take it back are returned (a later workspace may still fail).
+pub async fn apply(
+    place: &Place,
+    w: &WorkspaceRec,
+    s: &WsRename,
+    log: &Progress,
+) -> Result<Vec<Undo>> {
+    let mut done: Vec<Undo> = vec![];
+    match apply_steps(place, w, s, log, &mut done).await {
+        Ok(()) => Ok(done),
+        Err(e) => {
+            undo(place, done, log).await;
+            Err(e)
+        }
+    }
+}
+
+async fn apply_steps(
+    place: &Place,
+    w: &WorkspaceRec,
+    s: &WsRename,
+    log: &Progress,
+    done: &mut Vec<Undo>,
+) -> Result<()> {
     let on = place.on();
     let repo = place.repo.clone();
     if let Some((ob, nb)) = &s.branch {
@@ -196,6 +375,10 @@ pub async fn apply(place: &Place, w: &WorkspaceRec, s: &WsRename, log: &Progress
             log(&format!("git branch -m {ob} {nb}"));
             on.run(&["git", "branch", "-m", ob, nb], Some(&repo))
                 .await?;
+            done.push(Undo::Run(
+                argv(&["git", "branch", "-m", nb, ob]),
+                Some(repo.clone()),
+            ));
             if let Some(tb) = &s.task_branch {
                 on.run(
                     &[
@@ -214,22 +397,48 @@ pub async fn apply(place: &Place, w: &WorkspaceRec, s: &WsRename, log: &Progress
     if s.from_path != s.to_path {
         let from = s.from_path.to_string_lossy().into_owned();
         let to = s.to_path.to_string_lossy().into_owned();
+        // Renamed back onto one of its own old names: that symlink goes first.
+        if kind_of(place, &s.to_path).await? == "link" {
+            on.run(&["rm", &to], None).await?;
+            done.push(Undo::Run(argv(&["ln", "-s", &from, &to]), None));
+        }
         log(&format!("git worktree move {from} {to}"));
         on.run(&["git", "worktree", "move", &from, &to], Some(&repo))
             .await?;
+        done.push(Undo::Run(
+            argv(&["git", "worktree", "move", &to, &from]),
+            Some(repo.clone()),
+        ));
         // Keep the old absolute path valid for the running agent.
         on.run(&["ln", "-s", &to, &from], None).await?;
+        done.push(Undo::Run(argv(&["rm", &from]), None));
+        // Every older alias points straight at the folder: no chains.
+        for old in &s.old_paths {
+            if old == &s.to_path || old == &s.from_path {
+                continue;
+            }
+            if kind_of(place, old).await.ok().as_deref() == Some("link") {
+                let o = old.to_string_lossy().into_owned();
+                on.run(&["ln", "-sfn", &to, &o], None).await?;
+                done.push(Undo::Run(argv(&["ln", "-sfn", &from, &o]), None));
+            }
+        }
     }
     if s.from_host != s.to_host {
         log(&format!("host {} -> {}", s.from_host, s.to_host));
-        Tmux { on: &on }
-            .rename(&task::host_ref(w), &s.to_host)
-            .await?;
+        let mut at = task::host_ref(w);
+        at.group = s.from_host.clone();
+        let renamed = Tmux { on: &on }.exists(&at).await;
+        Tmux { on: &on }.rename(&at, &s.to_host).await?;
+        if renamed {
+            at.group = s.to_host.clone();
+            done.push(Undo::Host(at, s.from_host.clone()));
+        }
     }
     Ok(())
 }
 
-/// Apply the pending steps of `ws` now that its machine answers.
+/// Apply the pending renames of `ws` now that its machine answers.
 pub async fn apply_pending(place: &Place, ws: &WorkspaceRec, log: &Progress) -> Result<()> {
     let reg = Registry::open()?;
     for p in reg
@@ -238,7 +447,12 @@ pub async fn apply_pending(place: &Place, ws: &WorkspaceRec, log: &Progress) -> 
         .filter(|p| p.record_id == ws.id && p.kind == "rename")
     {
         let step: WsRename = serde_json::from_str(&p.args)?;
-        match apply(place, ws, &step, log).await {
+        let checked = check_target(place, &step).await;
+        let applied = match checked {
+            Ok(()) => apply(place, ws, &step, log).await.map(|_| ()),
+            Err(e) => Err(e),
+        };
+        match applied {
             Ok(()) => {
                 reg.move_workspace(
                     &ws.id,

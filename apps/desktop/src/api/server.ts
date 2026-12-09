@@ -24,6 +24,7 @@ const empty: Lists = {
   tasks: [],
   workspaces: [],
   terminals: [],
+  projects: [],
 };
 
 let state: State = { lists: empty, link: "connecting", error: null, loaded: false };

@@ -62,7 +62,9 @@ export function fixture(): Lists {
         }
       : null,
     pending: [],
+    terminals: [],
     host: `fix-a+${id}`,
+    layout: "windows",
   });
   const term = (id: string, t: string): TerminalItem => ({
     key: `term:x_${id}${t}`,
@@ -74,6 +76,7 @@ export function fixture(): Lists {
     running: true,
   });
   const task: TaskItem = {
+    workspaces: [],
     key: "task:t_1",
     address: "fix-a",
     workspace_keys: ["ws:w_opencode", "ws:w_claude", "ws:w_me"],
@@ -108,6 +111,7 @@ export function fixture(): Lists {
     tasks: [task, parked],
     workspaces: [ws("opencode", true, ["term-1"]), ws("claude", true, ["term-1", "term-2"]), ws("me", false, ["term-1"])],
     terminals: [term("opencode", "term-1"), term("claude", "term-1"), term("claude", "term-2"), term("me", "term-1")],
+    projects: [],
   };
 }
 
