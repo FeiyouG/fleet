@@ -12,8 +12,8 @@
 
 ## 3. Desktop
 
-- [ ] 3.1 Chat view: transcript, steps, cards, composer, Stop
-- [ ] 3.2 Chat | Harness toggle; opening Harness releases held prompts
+- [x] 3.1 Chat view: transcript, steps, cards, composer, Stop
+- [x] 3.2 Chat | Harness toggle; opening Harness releases held prompts
 
 ## 4. Verify and docs
 

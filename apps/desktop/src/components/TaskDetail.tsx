@@ -23,6 +23,7 @@ import {
   X,
 } from "lucide-react";
 import { actions, type TermSpec } from "@/api/actions";
+import { chatActions, useChat } from "@/api/chat";
 import { useFleet } from "@/api/server";
 import {
   agentWorkspaces,
@@ -50,6 +51,7 @@ import {
 } from "@/lib/status";
 import { useApp, type TaskTab } from "@/state";
 import { Scope } from "./Mark";
+import { AgentChat, CHAT_HARNESSES } from "./AgentChat";
 import { PlanView } from "./PlanView";
 import { FileDiff, ReviewScreen } from "./ReviewScreen";
 import { Glyph } from "./Sidebar";
@@ -662,6 +664,14 @@ function AgentsTab({ task, ix, lists, wss }: { task: TaskItem; ix: Index; lists:
   const a = cur.agent!;
   const run = runOf(ix, cur);
   const untracked = task.untracked;
+  const hasChat = !untracked && !a.stopped && !cur.remote && CHAT_HARNESSES.includes(a.harness);
+  const harnessOpen = !hasChat || app.focus.harness === true;
+  const { chat, error } = useChat(hasChat && !harnessOpen ? cur.address : null);
+  const openHarness = () => {
+    // Prompts held for the chat go to the harness's own dialog before it shows.
+    void chatActions.release(cur.address).catch(() => {});
+    setFocus({ harness: true });
+  };
   return (
     <>
       <Pills
@@ -680,6 +690,26 @@ function AgentsTab({ task, ix, lists, wss }: { task: TaskItem; ix: Index; lists:
         aside={
           !untracked && (
             <span className="ml-auto flex flex-wrap items-center gap-1">
+              {hasChat && (
+                <span className="mr-1 inline-flex rounded-full p-0.5 shadow-[0_0_0_1px_var(--line)]">
+                  {(["Chat", "Harness"] as const).map((v) => {
+                    const on = (v === "Harness") === harnessOpen;
+                    return (
+                      <button
+                        key={v}
+                        onClick={() => (v === "Harness" ? openHarness() : setFocus({ harness: false }))}
+                        title={v === "Chat" ? "The conversation, the same for every harness" : `${a.harness}'s own TUI`}
+                        className={cn(
+                          "rounded-full px-3 py-1 text-[12.5px]",
+                          on ? "bg-raised text-ink shadow-[0_0_0_1px_var(--line)]" : "text-ink-3 hover:text-ink-2",
+                        )}
+                      >
+                        {v}
+                      </button>
+                    );
+                  })}
+                </span>
+              )}
               <Button
                 variant="ghost"
                 title="Change the model (⌘M): it resumes its conversation"
@@ -758,8 +788,10 @@ function AgentsTab({ task, ix, lists, wss }: { task: TaskItem; ix: Index; lists:
               </Button>
             </div>
           </div>
-        ) : (
+        ) : harnessOpen ? (
           <ProcessView address={cur.address} w={cur} lists={lists} label={`${cur.address} · ${a.harness}`} />
+        ) : (
+          <AgentChat chat={chat} error={error} onOpenHarness={openHarness} />
         )}
         {!untracked && term && (
           <div className="flex w-[44%] min-w-[320px] flex-col gap-2">

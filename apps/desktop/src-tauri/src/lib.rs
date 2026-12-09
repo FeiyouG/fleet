@@ -20,6 +20,8 @@ pub fn run() {
             connect::fetch_review,
             connect::refresh,
             connect::request,
+            connect::chat_subscribe,
+            connect::chat_unsubscribe,
             connect::server_restart,
             actions::plan_url,
             actions::views_seed,

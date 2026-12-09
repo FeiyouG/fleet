@@ -32,6 +32,8 @@ export interface TaskFocus {
   tab: TaskTab;
   ws?: string;
   term?: string;
+  /** The Agents tab shows the harness's own TUI instead of the chat. */
+  harness?: boolean;
 }
 export type TaskTab = "overview" | "plan" | "agents" | "terminals" | "changes" | "review";
 

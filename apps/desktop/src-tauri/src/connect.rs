@@ -17,6 +17,8 @@ use tokio::sync::Mutex;
 pub struct Link {
     conn: Mutex<Option<Conn>>,
     events_running: AtomicBool,
+    /// Open chat subscriptions by the window's id for them.
+    chats: std::sync::Mutex<std::collections::HashMap<String, tauri::async_runtime::JoinHandle<()>>>,
 }
 
 #[derive(Clone)]
@@ -284,6 +286,77 @@ pub async fn fetch_review(link: State<'_, Link>, key: String) -> Result<String, 
         return Err(msg);
     }
     Ok(body)
+}
+
+/// Follow an agent's chat (`GET /v1/addresses/{address}/chat/events`) and forward each update
+/// to the window as `fleet://chat` `{id, update}` (`{id, error}` when the stream fails). The
+/// stream reconnects until `chat_unsubscribe(id)`; the server sends the whole conversation
+/// first on each connection.
+#[tauri::command]
+pub async fn chat_subscribe(
+    app: AppHandle,
+    link: State<'_, Link>,
+    address: String,
+    id: String,
+) -> Result<(), String> {
+    let c = conn(&link).await?;
+    let path: String = address
+        .split('/')
+        .map(|s| s.replace('%', "%25").replace('#', "%23").replace('?', "%3F"))
+        .collect::<Vec<_>>()
+        .join("/");
+    let url = format!("{}/v1/addresses/{path}/chat/events", c.url);
+    let wid = id.clone();
+    let h = tauri::async_runtime::spawn(async move {
+        loop {
+            let r = c.http.get(&url).bearer_auth(&c.token).send().await;
+            match r {
+                Ok(r) if r.status().is_success() => {
+                    let mut body = r.bytes_stream();
+                    let mut buf = String::new();
+                    while let Some(Ok(b)) = body.next().await {
+                        buf.push_str(&String::from_utf8_lossy(&b));
+                        for data in fleet_core::agents::opencode::chat::sse_take(&mut buf) {
+                            if let Ok(update) = serde_json::from_str::<serde_json::Value>(&data) {
+                                let _ = app.emit(
+                                    "fleet://chat",
+                                    serde_json::json!({ "id": wid, "update": update }),
+                                );
+                            }
+                        }
+                    }
+                }
+                Ok(r) => {
+                    let body = r.text().await.unwrap_or_default();
+                    let msg = serde_json::from_str::<serde_json::Value>(&body)
+                        .ok()
+                        .and_then(|v| v.get("detail").and_then(|d| d.as_str()).map(String::from))
+                        .unwrap_or(body);
+                    let _ = app.emit("fleet://chat", serde_json::json!({ "id": wid, "error": msg }));
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    continue;
+                }
+                Err(e) => {
+                    let _ = app.emit(
+                        "fleet://chat",
+                        serde_json::json!({ "id": wid, "error": e.to_string() }),
+                    );
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    });
+    if let Some(old) = link.chats.lock().expect("chats").insert(id, h) {
+        old.abort();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn chat_unsubscribe(link: State<'_, Link>, id: String) {
+    if let Some(h) = link.chats.lock().expect("chats").remove(&id) {
+        h.abort();
+    }
 }
 
 /// What a server request answered: the status and the body as text.
