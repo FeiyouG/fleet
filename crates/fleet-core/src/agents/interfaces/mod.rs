@@ -73,6 +73,9 @@ pub struct LaunchSpec {
     /// `--session`, claude `--resume`, codex `resume`. `system` and `prompt` are then sent as
     /// the first new message only when not empty.
     pub resume: Option<String>,
+    /// fleet's id for the agent (`a_…`): names what the chat connects to (Codex's app-server
+    /// socket). `None` outside fleet's records.
+    pub agent_id: Option<String>,
 }
 
 impl LaunchSpec {

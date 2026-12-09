@@ -3,7 +3,7 @@
 - [x] 1.1 `agents::chat`: Conversation, ChatItem, ChatUpdate, Capabilities, ChatAdapter, diffing helper
 - [x] 1.2 opencode adapter: load (messages, permissions, questions, todos), watch (SSE), send, interrupt, answers
 - [x] 1.3 Claude adapter: session log parser, request files, blocking hook with release/timeout, keys for send/interrupt
-- [ ] 1.4 Codex adapter: app-server launch with TUI `--remote`, load (`thread/read`), watch, turn/start/steer/interrupt, approval and user-input answers
+- [x] 1.4 Codex adapter: app-server launch with TUI `--remote`, load (`thread/read`), watch, turn/start/steer/interrupt, approval and user-input answers
 
 ## 2. Server
 
@@ -17,6 +17,6 @@
 
 ## 4. Verify and docs
 
-- [ ] 4.1 Unit tests per adapter on captured fixtures; server test for the routes
+- [x] 4.1 Unit tests per adapter on captured fixtures; server test for the routes
 - [ ] 4.2 Live check against this machine's running agents (read-only) and a scratch agent
-- [ ] 4.3 README
+- [x] 4.3 README

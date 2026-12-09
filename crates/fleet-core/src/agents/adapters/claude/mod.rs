@@ -176,6 +176,7 @@ mod tests {
             prompt: "do \"it\"".into(),
             port: 0,
             resume: None,
+            agent_id: None,
         });
         assert_eq!(
             s,
@@ -189,6 +190,7 @@ mod tests {
             prompt: "x".into(),
             port: 0,
             resume: None,
+            agent_id: None,
         });
         assert_eq!(
             s,
@@ -202,6 +204,7 @@ mod tests {
             prompt: "x".into(),
             port: 0,
             resume: None,
+            agent_id: None,
         });
         assert!(
             s.starts_with("claude --permission-mode bypassPermissions"),

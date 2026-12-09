@@ -202,8 +202,9 @@ browser can follow). It shows what the TUI shows and does what the TUI does:
   [Organising views](#organising-views));
 - a task's **Overview**: its goal and context, each workspace with its agent's state, model and
   the last line on its screen, the branch and whether it is pushed; **Plan** per agent (the live
-  Plannotator page, to read, annotate and approve); **Agents** (each agent's terminal, with a
-  terminal split next to it); **Terminals**; **Changes** (what each workspace changed); **Review**;
+  Plannotator page, to read, annotate and approve); **Agents** (each agent as a chat, with a
+  terminal split next to it; see [Agent chat](#agent-chat)); **Terminals**; **Changes** (what each
+  workspace changed); **Review**;
 - the **MR/PR**, drawn by the app: description, CI jobs, threads with comments, diffs. It comes
   from the server through the `glab`/`gh` login fleet already uses, so there is nothing to log in to;
 - terminals attached by address, each view through its own viewer, so two views of one task
@@ -478,6 +479,33 @@ Models are set per agent in the harness's own naming (`agents.opencode.model =
 `fleet agent choices [--repo P] [--agent A]` lists what a harness offers in a project
 (opencode: agents + models with credentials; claude/codex: plan/build/yolo, any model name
 passed through). Cached 5 minutes.
+
+
+### Agent chat
+
+In the app every agent is a chat, the same whatever runs it: your messages, its replies, its
+tool calls folded into "N steps" (open one for its input and output), its todo list, and cards
+for its permission prompts and questions that you answer right there. **Stop** ends the current
+turn. The agent's own TUI keeps running underneath: **Chat | Harness** switches to it, and `fleet
+attach` and the TUI still open it.
+
+| | opencode | Claude Code | Codex |
+|---|---|---|---|
+| history and live updates | its HTTP API and event stream (word by word) | its session log (per message) | its app-server (word by word) |
+| send, Stop | yes | typed into its TUI | yes (a message during a turn steers it) |
+| permission prompts, questions | answered in the chat | answered in the chat; opening the harness hands them back to Claude's own dialog (also after 5 minutes) | answered in the harness |
+| plans | the Plan tab (Plannotator) | the Plan tab | the Plan tab |
+
+What it needs: an opencode agent started by fleet (it listens on its `--port`); `fleet setup` run
+once for Claude (it installs the hooks that hold prompts for the chat); for Codex, a `codex` on
+your `PATH` recent enough for `app-server` and `--remote`: fleet starts each Codex agent's TUI on
+its own app-server, which the chat shares. An agent started before this release (or on a cloud
+machine) shows its harness; restart it through fleet to chat with it.
+
+Any client can do the same over the API: `GET /v1/addresses/{address}/chat` and its event
+stream `…/chat/events`, `POST …/interrupt`, `…/permissions/{id}`, `…/questions/{id}`, and
+`…/messages` to send. A new harness joins by implementing one interface
+(`fleet_core::agents::chat::ChatAdapter`: load, watch, send, interrupt, answer).
 
 ## Commands
 

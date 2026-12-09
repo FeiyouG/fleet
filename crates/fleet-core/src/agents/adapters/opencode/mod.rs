@@ -399,6 +399,7 @@ mod tests {
             prompt: "Fix the \"thing\"\n\nwith newlines".into(),
             port: 4096,
             resume: None,
+            agent_id: None,
         };
         let s = oc.launch(&spec);
         assert!(s.starts_with("opencode --port 4096 --agent plan --prompt "));

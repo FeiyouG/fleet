@@ -319,6 +319,7 @@ pub fn adapter_for(harness: &str) -> Option<Box<dyn ChatAdapter>> {
     match harness {
         "opencode" => Some(Box::new(super::opencode::chat::OpenCodeChat)),
         "claude" => Some(Box::new(super::claude::chat::ClaudeChat)),
+        "codex" => Some(Box::new(super::codex::chat::CodexChat)),
         _ => None,
     }
 }

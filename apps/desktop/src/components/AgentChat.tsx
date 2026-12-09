@@ -46,7 +46,7 @@ export function rows(items: ChatItem[]): Row[] {
 }
 
 /** Harnesses fleet has a chat for (crates/fleet-core/src/agents/chat.rs `adapter_for`). */
-export const CHAT_HARNESSES = ["opencode", "claude"];
+export const CHAT_HARNESSES = ["opencode", "claude", "codex"];
 
 export function AgentChat({
   chat,

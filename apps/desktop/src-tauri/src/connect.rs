@@ -18,7 +18,8 @@ pub struct Link {
     conn: Mutex<Option<Conn>>,
     events_running: AtomicBool,
     /// Open chat subscriptions by the window's id for them.
-    chats: std::sync::Mutex<std::collections::HashMap<String, tauri::async_runtime::JoinHandle<()>>>,
+    chats:
+        std::sync::Mutex<std::collections::HashMap<String, tauri::async_runtime::JoinHandle<()>>>,
 }
 
 #[derive(Clone)]
@@ -302,7 +303,11 @@ pub async fn chat_subscribe(
     let c = conn(&link).await?;
     let path: String = address
         .split('/')
-        .map(|s| s.replace('%', "%25").replace('#', "%23").replace('?', "%3F"))
+        .map(|s| {
+            s.replace('%', "%25")
+                .replace('#', "%23")
+                .replace('?', "%3F")
+        })
         .collect::<Vec<_>>()
         .join("/");
     let url = format!("{}/v1/addresses/{path}/chat/events", c.url);
@@ -332,7 +337,10 @@ pub async fn chat_subscribe(
                         .ok()
                         .and_then(|v| v.get("detail").and_then(|d| d.as_str()).map(String::from))
                         .unwrap_or(body);
-                    let _ = app.emit("fleet://chat", serde_json::json!({ "id": wid, "error": msg }));
+                    let _ = app.emit(
+                        "fleet://chat",
+                        serde_json::json!({ "id": wid, "error": msg }),
+                    );
                     tokio::time::sleep(Duration::from_secs(5)).await;
                     continue;
                 }
