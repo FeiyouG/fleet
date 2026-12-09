@@ -1039,7 +1039,13 @@ impl Registry {
         if done.is_some() {
             return Ok(());
         }
-        let (v, _) = crate::views::load_from(views);
+        let (v, err) = crate::views::load_from(views);
+        if let Some(e) = err {
+            // Unreadable now (half written, a bad edit): try again next time rather than
+            // marking it imported and losing the pins and order for good.
+            tracing::warn!("project order not imported yet: {e}");
+            return Ok(());
+        }
         let mut names: Vec<&String> = v.projects.order.iter().collect();
         for n in &v.projects.pinned {
             if !names.contains(&n) {
@@ -1787,6 +1793,32 @@ mod tests {
         .unwrap();
         r.import_project_order(&views).unwrap();
         assert_eq!(r.project_order().unwrap().order, vec!["a"]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn project_order_waits_for_a_readable_views_json() {
+        let dir = tmp("proj-bad");
+        let r = Registry::open_at(&dir.join("t.db")).unwrap();
+        let views = dir.join("views.json");
+        std::fs::write(&views, r#"{"projects":{"order":["b""#).unwrap();
+        // (`project_order()` would import the real views.json: read the table itself.)
+        let rows = |r: &Registry| -> Vec<(String, i64)> {
+            let mut st = r
+                .conn
+                .prepare("select name, pinned from project_order")
+                .unwrap();
+            st.query_map([], |x| Ok((x.get(0)?, x.get(1)?)))
+                .unwrap()
+                .map(|x| x.unwrap())
+                .collect()
+        };
+        r.import_project_order(&views).unwrap();
+        assert!(rows(&r).is_empty());
+        // Fixed later: imported then.
+        std::fs::write(&views, r#"{"projects":{"order":["b"],"pinned":["b"]}}"#).unwrap();
+        r.import_project_order(&views).unwrap();
+        assert_eq!(rows(&r), vec![("b".to_string(), 1)]);
         std::fs::remove_dir_all(&dir).ok();
     }
 
