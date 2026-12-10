@@ -257,7 +257,6 @@ pub fn build(
     working: bool,
 ) -> Conversation {
     let sid = run.session_id.clone();
-    let mine = |v: &Value| v.get("sessionID").and_then(Value::as_str) == sid.as_deref();
     let mut c = Conversation {
         address: run.address.clone().unwrap_or_default(),
         harness: "opencode".into(),
@@ -281,22 +280,14 @@ pub fn build(
             }
         }
     }
-    for p in permissions
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|p| mine(p))
-    {
+    // Every prompt of the process: one raised by a subagent (an explore or general task)
+    // blocks the main session just the same, and only the TUI would show it otherwise.
+    for p in permissions.as_array().into_iter().flatten() {
         if let Some(i) = permission_item(p, PromptState::Open) {
             c.items.push(i);
         }
     }
-    for q in questions
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|q| mine(q))
-    {
+    for q in questions.as_array().into_iter().flatten() {
         if let Some(i) = question_item(q, PromptState::Open) {
             c.items.push(i);
         }
@@ -319,8 +310,23 @@ pub enum Hint {
     Ignore,
 }
 
+/// Events about permission prompts and questions, of any session of the process.
+const PROMPT_EVENTS: &[&str] = &[
+    "permission.asked",
+    "permission.updated",
+    "permission.replied",
+    "question.asked",
+    "question.replied",
+    "question.rejected",
+];
+
 /// Read one event of `GET /event` for session `sid`. `roles` maps message ids to roles.
 pub fn hint(ev: &Value, sid: &str, roles: &mut HashMap<String, String>) -> Hint {
+    let kind = ev.get("type").and_then(Value::as_str).unwrap_or("");
+    // A subagent's prompt waits on the main session too: whatever session asks, show it.
+    if PROMPT_EVENTS.contains(&kind) {
+        return Hint::Reload;
+    }
     let props = ev.get("properties").unwrap_or(&Value::Null);
     let session = props
         .get("sessionID")
@@ -330,7 +336,7 @@ pub fn hint(ev: &Value, sid: &str, roles: &mut HashMap<String, String>) -> Hint 
     if session.is_some_and(|s| s != sid) {
         return Hint::Ignore;
     }
-    match ev.get("type").and_then(Value::as_str).unwrap_or("") {
+    match kind {
         "message.updated" => {
             if let (Some(id), Some(role)) = (
                 props.pointer("/info/id").and_then(Value::as_str),
@@ -358,12 +364,7 @@ pub fn hint(ev: &Value, sid: &str, roles: &mut HashMap<String, String>) -> Hint 
             (Some(id), Some("text"), Some(d)) => Hint::Delta(id.into(), d.into()),
             _ => Hint::Ignore,
         },
-        "permission.asked"
-        | "permission.replied"
-        | "question.asked"
-        | "question.replied"
-        | "question.rejected"
-        | "session.status"
+        "session.status"
         | "session.idle"
         | "todo.updated"
         | "message.removed"
@@ -664,7 +665,7 @@ mod tests {
         ]);
         let perms = json!([
           {"id": "per_1", "sessionID": "ses_1", "permission": "bash", "patterns": ["rm -rf build"], "metadata": {}, "always": []},
-          {"id": "per_x", "sessionID": "ses_other", "permission": "bash", "patterns": [], "metadata": {}, "always": []}
+          {"id": "per_x", "sessionID": "ses_subagent", "permission": "external_directory", "patterns": ["/w/b/*"], "metadata": {}, "always": []}
         ]);
         let qs = json!([{"id": "que_1", "sessionID": "ses_1", "questions": [
           {"question": "Which?", "header": "Pick", "options": [{"label": "A", "description": "first"}]}]}]);
@@ -692,6 +693,7 @@ mod tests {
                 "reasoning",
                 "tool",
                 "assistant",
+                "permission",
                 "permission",
                 "question",
                 "todo"
@@ -735,6 +737,8 @@ mod tests {
         assert!(matches!(hint(&part, "ses_1", &mut roles), Hint::Item(_)));
         let asked = json!({"type": "permission.asked", "properties": {"id": "per_1", "sessionID": "ses_1"}});
         assert_eq!(hint(&asked, "ses_1", &mut roles), Hint::Reload);
+        // a subagent's prompt blocks the main session too
+        assert_eq!(hint(&asked, "ses_main", &mut roles), Hint::Reload);
     }
 }
 
