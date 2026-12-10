@@ -129,6 +129,61 @@ impl ProcTable {
     }
 }
 
+/// Memory a process owns, in bytes: on macOS its physical footprint (what Activity Monitor
+/// shows as "Memory", compressed and swapped pages included), elsewhere its resident set.
+/// `None` when the process is gone or not readable.
+#[cfg(target_os = "macos")]
+pub fn footprint(pid: u32) -> Option<u64> {
+    let mut info: libc::rusage_info_v2 = unsafe { std::mem::zeroed() };
+    let r = unsafe {
+        libc::proc_pid_rusage(
+            pid as libc::c_int,
+            libc::RUSAGE_INFO_V2,
+            &mut info as *mut libc::rusage_info_v2 as *mut libc::rusage_info_t,
+        )
+    };
+    (r == 0 && info.ri_phys_footprint > 0).then_some(info.ri_phys_footprint)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn footprint(pid: u32) -> Option<u64> {
+    let s = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    let kb: u64 = s
+        .lines()
+        .find_map(|l| l.strip_prefix("VmRSS:"))?
+        .trim()
+        .trim_end_matches("kB")
+        .trim()
+        .parse()
+        .ok()?;
+    Some(kb * 1024)
+}
+
+/// When `pid` started, `None` when it is gone.
+pub fn started_at(pid: u32) -> Option<chrono::DateTime<chrono::Utc>> {
+    let mut sys = System::new();
+    let p = Pid::from_u32(pid);
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[p]),
+        true,
+        ProcessRefreshKind::nothing(),
+    );
+    let secs = sys.process(p)?.start_time();
+    chrono::DateTime::from_timestamp(secs as i64, 0)
+}
+
+/// `1.1 GB`, `412 MB`: the memory column of `fleet ls --agents` and the TUI.
+pub fn human_bytes(b: u64) -> String {
+    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+    const MB: f64 = 1024.0 * 1024.0;
+    let f = b as f64;
+    if f >= GB {
+        format!("{:.1} GB", f / GB)
+    } else {
+        format!("{:.0} MB", f / MB)
+    }
+}
+
 /// Canonicalise, falling back to the input when the path no longer exists.
 pub fn canon(p: &Path) -> PathBuf {
     p.canonicalize().unwrap_or_else(|_| p.to_path_buf())
@@ -146,6 +201,21 @@ pub fn canon_keep_leaf(p: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn footprint_of_self() {
+        let b = footprint(std::process::id()).expect("own footprint");
+        assert!(b > 1024 * 1024, "{b}");
+        assert_eq!(footprint(u32::MAX - 1), None);
+        let s = started_at(std::process::id()).expect("own start");
+        assert!(s <= chrono::Utc::now() && s > chrono::Utc::now() - chrono::Duration::hours(1));
+    }
+
+    #[test]
+    fn human() {
+        assert_eq!(human_bytes(1_181_116_006), "1.1 GB");
+        assert_eq!(human_bytes(412 * 1024 * 1024), "412 MB");
+    }
 
     #[test]
     fn ancestor_walk() {

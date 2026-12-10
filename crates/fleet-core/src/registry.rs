@@ -146,6 +146,9 @@ pub struct AgentRec {
     pub brief_sha: Option<String>,
     /// The user stopped it (`fleet stop`): no run is then "stopped", not "crashed".
     pub stopped: bool,
+    /// What it was waiting on when fleet stopped it (`stop_agents_after_hours`): its next
+    /// restart asks it to pick that up again. `None` once it runs again.
+    pub stopped_while: Option<crate::model::Activity>,
     pub created_at: DateTime<Utc>,
     pub closed_at: Option<DateTime<Utc>>,
 }
@@ -366,7 +369,8 @@ create table if not exists agents (
     brief_sha text,
     stopped integer not null default 0,
     created_at integer not null,
-    closed_at integer
+    closed_at integer,
+    stopped_while text
 );
 create table if not exists terminals (
     id text primary key,
@@ -402,7 +406,7 @@ create index if not exists terminals_ws on terminals(workspace_id);
 
 const TASK_COLS: &str = "id, name, old_names, project, kind, branch, base, title, prompt, context, preset, machine, review_source, review_id, head_sha, created_at, closed_at";
 const WS_COLS: &str = "id, task_id, name, machine, machine_id, machine_name, path, old_paths, local_branch, host, layout, reviewed_sha, created_at, closed_at";
-const AGENT_COLS: &str = "id, task_id, workspace_id, name, harness, profile, model, mode, conversation_id, port, prompt, brief_sha, stopped, created_at, closed_at";
+const AGENT_COLS: &str = "id, task_id, workspace_id, name, harness, profile, model, mode, conversation_id, port, prompt, brief_sha, stopped, created_at, closed_at, stopped_while";
 const TERM_COLS: &str = "id, workspace_id, name, command, created_at, closed_at";
 
 fn task_row(r: &Row) -> rusqlite::Result<TaskRec> {
@@ -464,6 +468,10 @@ fn agent_row(r: &Row) -> rusqlite::Result<AgentRec> {
         stopped: r.get::<_, i64>(12)? != 0,
         created_at: from_ms(r.get(13)?),
         closed_at: from_ms_opt(r.get(14)?),
+        stopped_while: r
+            .get::<_, Option<String>>(15)?
+            .as_deref()
+            .and_then(crate::model::Activity::from_key),
     })
 }
 fn term_row(r: &Row) -> rusqlite::Result<TerminalRec> {
@@ -522,6 +530,10 @@ impl Registry {
             migrate(&conn, path)?;
         } else {
             conn.execute_batch(SCHEMA)?;
+        }
+        // Columns added after 0.4, in place: older binaries keep reading the file.
+        if !has_column(&conn, "agents", "stopped_while")? {
+            conn.execute_batch("alter table agents add column stopped_while text;")?;
         }
         Ok(Self { conn })
     }
@@ -928,10 +940,17 @@ impl Registry {
         Ok(())
     }
 
-    pub fn set_stopped(&self, agent_id: &str, stopped: bool) -> Result<()> {
+    /// Mark an agent stopped or running again. `while_` is what it was waiting on when fleet
+    /// stopped it by itself; a restart clears it.
+    pub fn set_stopped(
+        &self,
+        agent_id: &str,
+        stopped: bool,
+        while_: Option<crate::model::Activity>,
+    ) -> Result<()> {
         self.conn.execute(
-            "update agents set stopped = ?1 where id = ?2",
-            params![stopped as i64, agent_id],
+            "update agents set stopped = ?1, stopped_while = ?2 where id = ?3",
+            params![stopped as i64, while_.map(|w| w.key()), agent_id],
         )?;
         Ok(())
     }
@@ -1302,6 +1321,7 @@ impl Registry {
             prompt: t.first_prompt.clone(),
             brief_sha: None,
             stopped: false,
+            stopped_while: None,
             created_at: t.created_at,
             closed_at: None,
         });
@@ -1424,7 +1444,7 @@ fn insert_ws(c: &Connection, n: &NewWorkspace) -> Result<()> {
 
 fn insert_agent(c: &Connection, a: &AgentRec) -> Result<()> {
     c.execute(
-        &format!("insert into agents ({AGENT_COLS}) values (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)"),
+        &format!("insert into agents ({AGENT_COLS}) values (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)"),
         params![
             a.id,
             a.task_id,
@@ -1441,6 +1461,7 @@ fn insert_agent(c: &Connection, a: &AgentRec) -> Result<()> {
             a.stopped as i64,
             ms(a.created_at),
             a.closed_at.map(ms),
+            a.stopped_while.map(|w| w.key()),
         ],
     )?;
     Ok(())
@@ -1661,6 +1682,7 @@ fn migrate_rows(conn: &Connection) -> Result<()> {
                     prompt: o.first_prompt,
                     brief_sha: None,
                     stopped: false,
+                    stopped_while: None,
                     created_at: created,
                     closed_at: closed,
                 }),
@@ -1763,6 +1785,35 @@ mod tests {
         r.reopen(&t.workspace_id).unwrap();
         assert_eq!(r.get("wip-abcd").unwrap().unwrap().port, Some(4096));
         assert_eq!(r.terminals(&t.workspace_id).unwrap().len(), 1);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn stopped_while_is_added_in_place_and_kept() {
+        let dir = tmp("stopped-while");
+        let path = dir.join("t.db");
+        {
+            // A 0.4 registry written before the column existed.
+            let mut r = Registry::open_at(&path).unwrap();
+            r.insert(&flat("fix-a", "laptop", "laptop", "/w/fix-a"))
+                .unwrap();
+            r.conn
+                .execute_batch("alter table agents drop column stopped_while;")
+                .unwrap();
+            assert!(!has_column(&r.conn, "agents", "stopped_while").unwrap());
+        }
+        let r = Registry::open_at(&path).unwrap();
+        let t = r.task_by_name("fix-a").unwrap().unwrap();
+        let ws = &r.workspaces(&t.id, true).unwrap()[0];
+        let a = r.agent_of(&ws.id).unwrap().unwrap();
+        assert_eq!(a.stopped_while, None);
+        r.set_stopped(&a.id, true, Some(crate::model::Activity::WaitPlan))
+            .unwrap();
+        let a = r.agent_of(&ws.id).unwrap().unwrap();
+        assert!(a.stopped);
+        assert_eq!(a.stopped_while, Some(crate::model::Activity::WaitPlan));
+        r.set_stopped(&a.id, false, None).unwrap();
+        assert_eq!(r.agent_of(&ws.id).unwrap().unwrap().stopped_while, None);
         std::fs::remove_dir_all(&dir).ok();
     }
 

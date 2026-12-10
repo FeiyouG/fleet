@@ -434,6 +434,9 @@ pub async fn run(cfg: Config, opts: Opts) -> Result<()> {
             let mut cold = true;
             // Renames agents asked for inside sandboxes, applied once each.
             let mut renamed: std::collections::HashSet<(String, String)> = Default::default();
+            // Agents being stopped for `server.stop_agents_after_hours`, by agent id.
+            let stopping: Arc<std::sync::Mutex<std::collections::HashSet<String>>> =
+                Default::default();
             loop {
                 let cold_now = st.reload_config_if_changed() || std::mem::take(&mut cold);
                 let t0 = Instant::now();
@@ -455,6 +458,31 @@ pub async fn run(cfg: Config, opts: Opts) -> Result<()> {
                                 "rename {old} to {new} (asked in its sandbox): {e:#}"
                             ),
                         }
+                    });
+                }
+                // Agents left idle or waiting on you: stop them to free their memory (their
+                // conversations stay). One stop in flight per agent; a failed one retries.
+                let limit = st.engine().config.server.stop_agents_after_hours;
+                for d in crate::cmd::idle::due_in(&f, limit, chrono::Utc::now()) {
+                    if !stopping.lock().expect("lock").insert(d.agent_id.clone()) {
+                        continue;
+                    }
+                    let engine = st.engine();
+                    let stopping = stopping.clone();
+                    tokio::spawn(async move {
+                        let quiet = crate::cmd::quiet();
+                        let r = match crate::address::Address::parse(&d.address) {
+                            Ok(a) => {
+                                crate::cmd::task::stop_with(&engine, &a, Some(d.activity), &quiet)
+                                    .await
+                            }
+                            Err(e) => Err(e),
+                        };
+                        match r {
+                            Ok(()) => tracing::info!("{}", crate::cmd::idle::describe(&d)),
+                            Err(e) => tracing::warn!("stop {} (left idle): {e:#}", d.address),
+                        }
+                        stopping.lock().expect("lock").remove(&d.agent_id);
                     });
                 }
                 let ms = t0.elapsed().as_millis() as u64;

@@ -11,7 +11,7 @@ use crate::agents::{LaunchSpec, Mode, SendMsg};
 use crate::config::{Config, MachineConfig, On as Preset, Project, ResolvedTask};
 use crate::hosts::{self, HostRef, ProcessHost, Tmux, AGENT};
 use crate::machines::{adapter_for, remote, MachineAdapter};
-use crate::model::{AgentRow, ReviewRow, TaskView};
+use crate::model::{Activity, AgentRow, ReviewRow, TaskView};
 use crate::registry::{
     new_id, AgentRec, Layout, NewWorkspace, Registry, TaskRec, TerminalRec, WorkspaceRec,
 };
@@ -412,6 +412,7 @@ pub async fn spawn_workspace(
         prompt: Some(p.prompt.clone()),
         brief_sha: None,
         stopped: false,
+        stopped_while: None,
         created_at: Utc::now(),
         closed_at: None,
     });
@@ -1273,6 +1274,33 @@ fn workspaces_of(reg: &Registry, t: &Target) -> Result<Vec<WorkspaceRec>> {
 /// `fleet stop`: on a terminal, end it; on a workspace, its agent (terminals keep running);
 /// on a task, every agent and terminal. Records and files stay.
 pub async fn stop(engine: &Engine, addr: &Address, log: &Progress) -> Result<()> {
+    stop_with(engine, addr, None, log).await
+}
+
+/// What a restarted agent is told when fleet stopped it while it waited on you: the wait
+/// (a Plannotator page, a question) died with its process, so it has to ask again.
+pub fn resume_prompt(stopped_while: Option<Activity>) -> String {
+    const WHY: &str = "fleet stopped you to free memory while you waited for the user.";
+    match stopped_while {
+        Some(Activity::WaitPlan) => format!(
+            "{WHY} Your plan review was lost with the process. Submit the same plan again with submit_plan, in full."
+        ),
+        Some(Activity::WaitQuestion) => format!("{WHY} Ask your question again."),
+        Some(Activity::WaitPermission) => {
+            format!("{WHY} Continue from where you were; ask again for what needs approval.")
+        }
+        _ => String::new(),
+    }
+}
+
+/// `stop`, recording what the agent was doing (`while_`): the server's stop of agents left
+/// idle or waiting (`server.stop_agents_after_hours`), so a restart can resume the wait.
+pub async fn stop_with(
+    engine: &Engine,
+    addr: &Address,
+    while_: Option<Activity>,
+    log: &Progress,
+) -> Result<()> {
     let cfg = &engine.config;
     let reg = Registry::open()?;
     let (target, _) = address::resolve(&reg, addr, Match::Exact)?;
@@ -1291,7 +1319,7 @@ pub async fn stop(engine: &Engine, addr: &Address, log: &Progress) -> Result<()>
                 if let Some(a) = reg.agent_of(&ws.id)? {
                     log(&format!("stop {}/{}", task.name, ws.name));
                     host.reset(&at, AGENT).await?;
-                    reg.set_stopped(&a.id, true)?;
+                    reg.set_stopped(&a.id, true, while_)?;
                 }
                 if matches!(target, Target::Task(_)) {
                     for t in reg.terminals(&ws.id)? {
@@ -1315,6 +1343,7 @@ async fn restart_agent(
     mode: Option<&str>,
     model: Option<&str>,
     live_conversation: Option<String>,
+    message: Option<&str>,
     log: &Progress,
 ) -> Result<()> {
     let cfg = &engine.config;
@@ -1345,7 +1374,14 @@ async fn restart_agent(
     let review = review_row(engine, task).await;
     let plan = AgentPlan {
         preset,
-        prompt: String::new(),
+        prompt: [
+            resume_prompt(a.stopped_while),
+            message.unwrap_or("").to_string(),
+        ]
+        .into_iter()
+        .filter(|p| !p.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n"),
         review,
     };
     // The port is decided before the old run ends: the run itself is the leftover then.
@@ -1382,7 +1418,7 @@ async fn restart_agent(
     host.spawn(&at, AGENT, &ws.path, None).await?;
     host.send_text(&at, AGENT, &line).await?;
     let reg = Registry::open()?;
-    reg.set_stopped(&a.id, false)?;
+    reg.set_stopped(&a.id, false, None)?;
     reg.set_agent_run(&a.id, model, mode, None)?;
     Ok(())
 }
@@ -1437,6 +1473,7 @@ pub async fn restart(
             mode,
             model,
             run.and_then(|r| r.session_id),
+            None,
             log,
         )
         .await?;
@@ -1491,6 +1528,7 @@ pub async fn set_model(
         None,
         Some(model),
         run.and_then(|r| r.session_id),
+        None,
         log,
     )
     .await
@@ -1559,14 +1597,18 @@ async fn send_to(
                 .send_text(&host_ref(ws), AGENT, &msg.text)
                 .await
         }
-        None => Err(anyhow::anyhow!(
-            "{}/{} ({}) is stopped; restart it first (fleet restart {}/{})",
-            task.name,
-            ws.name,
-            a.profile,
-            task.name,
-            ws.name
-        )),
+        // Stopped (by you, or by fleet to free memory): start it again on the same
+        // conversation with the message as its prompt.
+        None => {
+            if msg.has_override() {
+                log("the per-message mode/model is not used when the message restarts the agent");
+            }
+            log(&format!(
+                "{}/{} is stopped; restarting it",
+                task.name, ws.name
+            ));
+            restart_agent(engine, task, ws, a, None, None, None, Some(&msg.text), log).await
+        }
     }
 }
 
@@ -2138,6 +2180,7 @@ pub async fn adopt(engine: &Engine, path: &Path, name: Option<&str>) -> Result<S
         prompt: None,
         brief_sha: None,
         stopped: false,
+        stopped_while: None,
         created_at: Utc::now(),
         closed_at: None,
     });
@@ -2156,6 +2199,19 @@ pub async fn adopt(engine: &Engine, path: &Path, name: Option<&str>) -> Result<S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_restart_resumes_the_wait() {
+        let p = resume_prompt(Some(Activity::WaitPlan));
+        assert!(
+            p.contains("free memory") && p.contains("submit_plan"),
+            "{p}"
+        );
+        assert!(resume_prompt(Some(Activity::WaitQuestion)).ends_with("Ask your question again."));
+        assert!(resume_prompt(Some(Activity::WaitPermission)).contains("Continue"));
+        assert_eq!(resume_prompt(Some(Activity::Idle)), "");
+        assert_eq!(resume_prompt(None), "");
+    }
 
     #[test]
     fn patches_split_per_file() {

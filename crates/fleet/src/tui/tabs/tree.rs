@@ -350,6 +350,23 @@ impl Node {
         self.agents().iter().find_map(|a| a.plan_url.clone())
     }
 
+    /// The address of an agent of this row that fleet stopped while its plan waited
+    /// (`stopped · plan`): opening its plan restarts it first.
+    pub fn stopped_plan_address(&self) -> Option<String> {
+        let views: Vec<&fleet_core::model::AgentView> = match &self.data {
+            NodeData::Task(t) if !t.untracked => t.agents().collect(),
+            NodeData::Workspace {
+                view, untracked, ..
+            } if !untracked => view.agent.iter().collect(),
+            _ => vec![],
+        };
+        let plan = fleet_core::taskview::stopped_label(Some(Activity::WaitPlan));
+        views
+            .into_iter()
+            .find(|a| a.stopped.as_deref() == Some(plan.as_str()))
+            .map(|a| a.address.clone())
+    }
+
     pub fn agents(&self) -> Vec<&AgentRow> {
         match &self.data {
             NodeData::Agent { agent, .. } => vec![agent],

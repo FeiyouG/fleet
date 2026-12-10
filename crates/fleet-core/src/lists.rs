@@ -639,6 +639,7 @@ mod tests {
             control_token: None,
             agent_id: Some(format!("a_{id}")),
             address: Some(format!("fix-a/{id}")),
+            memory_bytes: None,
         }
     }
 

@@ -694,7 +694,12 @@ impl App {
                         util::open_url(&u)?;
                         self.set_status(format!("opened {u}"), false)
                     }
-                    None => self.set_status("nothing to open".into(), true),
+                    None => match tabs::selected(self).and_then(|n| n.stopped_plan_address()) {
+                        Some(addr) if !matches!(a, ReviewOpen | WorktreeOpenReview) => {
+                            self.revive_plan(addr)
+                        }
+                        _ => self.set_status("nothing to open".into(), true),
+                    },
                 }
             }
             Yank | AgentCopyPlan | ReviewCopy => {
@@ -1338,6 +1343,50 @@ impl App {
                     Ok(())
                 })));
             }
+        });
+    }
+
+    /// Open the plan of an agent fleet stopped while its plan waited (`stopped · plan`): its
+    /// review page died with the process, so restart it (it is told to submit the plan
+    /// again), wait for the new page, open it.
+    fn revive_plan(&mut self, addr: String) {
+        self.set_status(
+            format!("reviving {addr}, the plan opens when it is ready"),
+            false,
+        );
+        let (engine, tx) = (self.engine.clone(), self.tx.clone());
+        tokio::spawn(async move {
+            let r: Result<String> = async {
+                let address = Address::parse(&addr)?;
+                let running = |f: &fleet_core::model::Fleet| {
+                    f.task_views
+                        .iter()
+                        .flat_map(|t| t.agents())
+                        .find(|a| a.address == addr)
+                        .and_then(|a| a.run.clone())
+                };
+                // Pressed twice: the first press already started it; only wait.
+                if running(&engine.snapshot(false).await).is_none() {
+                    cmd::task::restart(&engine, &address, None, None, true, &cmd::quiet()).await?;
+                }
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
+                while std::time::Instant::now() < deadline {
+                    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                    if let Some(u) = running(&engine.snapshot(false).await).and_then(|r| r.plan_url)
+                    {
+                        util::open_url(&u)?;
+                        return Ok(format!("opened the plan of {addr}"));
+                    }
+                }
+                Ok(format!(
+                    "{addr} is running but has not resubmitted its plan"
+                ))
+            }
+            .await;
+            let _ = tx.send(match r {
+                Ok(s) => Msg::Status(s, false),
+                Err(e) => Msg::Status(format!("revive {addr}: {e:#}"), true),
+            });
         });
     }
 

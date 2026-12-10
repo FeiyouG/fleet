@@ -390,6 +390,7 @@ const SERVER: &[&str] = &[
     "listen",
     "review_detail_cache",
     "credentials_secs",
+    "stop_agents_after_hours",
 ];
 const DEFAULTS: &[&str] = &[
     "agent",

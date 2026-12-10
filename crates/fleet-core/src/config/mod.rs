@@ -121,6 +121,9 @@ pub struct ServerConfig {
     /// How often the server re-reads credentials and pushes the ones that changed to running
     /// cloud machines (0 = never; start, review, attach and `fleet creds push` still push).
     pub credentials_secs: u64,
+    /// Stop a local agent idle, or waiting on a plan, question or permission, for this many
+    /// hours: its process ends, its conversation stays (0 = never).
+    pub stop_agents_after_hours: u64,
 }
 
 impl Default for ServerConfig {
@@ -133,6 +136,7 @@ impl Default for ServerConfig {
             listen: "127.0.0.1:7788".into(),
             review_detail_cache: 50,
             credentials_secs: 300,
+            stop_agents_after_hours: 12,
         }
     }
 }

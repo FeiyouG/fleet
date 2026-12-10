@@ -172,6 +172,15 @@ fn review_of(f: &Fleet, t: &TaskRec, wts: &[&WorktreeView]) -> Option<ReviewRow>
     })
 }
 
+/// `stopped`, or `stopped · plan` when fleet stopped it while it waited on a plan (question,
+/// permission): the wait is still yours to answer after a restart.
+pub fn stopped_label(while_: Option<Activity>) -> String {
+    match while_.and_then(Activity::wait_word) {
+        Some(w) => format!("stopped · {w}"),
+        None => "stopped".to_string(),
+    }
+}
+
 /// Roll a task's state up (spec: tasks, "Status roll-up").
 pub fn roll_up(
     agents: &[&AgentView],
@@ -280,7 +289,7 @@ pub fn build(f: &mut Fleet, rec: &Records) -> Vec<(String, String)> {
                     }
                     let stopped = match (&run, paused) {
                         (Some(_), _) | (None, true) => None,
-                        (None, false) if a.stopped => Some("stopped".to_string()),
+                        (None, false) if a.stopped => Some(stopped_label(a.stopped_while)),
                         (None, false) => Some("crashed".to_string()),
                     };
                     // A remote agent with no published state is unknown, not crashed.
@@ -619,5 +628,21 @@ mod tests {
         assert_eq!(roll_up(&[], None, &[]), TaskState::Parked);
         assert_eq!(task_branch("fix/a+claude"), "fix/a");
         assert_eq!(task_branch("fix/a"), "fix/a");
+    }
+
+    #[test]
+    fn stopped_labels() {
+        assert_eq!(stopped_label(None), "stopped");
+        assert_eq!(stopped_label(Some(Activity::Idle)), "stopped");
+        assert_eq!(stopped_label(Some(Activity::WaitPlan)), "stopped · plan");
+        assert_eq!(
+            stopped_label(Some(Activity::WaitQuestion)),
+            "stopped · question"
+        );
+        let a = agent(
+            Activity::None,
+            Some(&stopped_label(Some(Activity::WaitPlan))),
+        );
+        assert_eq!(roll_up(&[&a], None, &[ws()]), TaskState::Stopped);
     }
 }

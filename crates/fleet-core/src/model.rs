@@ -73,6 +73,38 @@ impl Activity {
             Activity::WaitPlan | Activity::WaitQuestion | Activity::WaitPermission
         )
     }
+    /// The stored name (the serde one): `wait_plan`, `idle`, …
+    pub fn key(self) -> &'static str {
+        match self {
+            Activity::WaitPlan => "wait_plan",
+            Activity::WaitQuestion => "wait_question",
+            Activity::WaitPermission => "wait_permission",
+            Activity::Working => "working",
+            Activity::Idle => "idle",
+            Activity::None => "none",
+        }
+    }
+    pub fn from_key(s: &str) -> Option<Activity> {
+        [
+            Activity::WaitPlan,
+            Activity::WaitQuestion,
+            Activity::WaitPermission,
+            Activity::Working,
+            Activity::Idle,
+            Activity::None,
+        ]
+        .into_iter()
+        .find(|a| a.key() == s)
+    }
+    /// What a stopped agent's state adds after `stopped` (`plan`, `question`, `permission`).
+    pub fn wait_word(self) -> Option<&'static str> {
+        match self {
+            Activity::WaitPlan => Some("plan"),
+            Activity::WaitQuestion => Some("question"),
+            Activity::WaitPermission => Some("permission"),
+            _ => None,
+        }
+    }
     pub fn label(self) -> &'static str {
         match self {
             Activity::WaitPlan => "WAIT:plan",
@@ -140,6 +172,10 @@ pub struct AgentRow {
     /// Its address (`task/workspace`), when fleet started it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub address: Option<String>,
+    /// Memory the process owns, in bytes (physical footprint on macOS), read every tick for
+    /// local agents. `None` for remote agents or when it could not be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, schemars::JsonSchema)]
@@ -516,6 +552,13 @@ impl AgentView {
             .as_ref()
             .and_then(|r| r.model.as_deref())
             .or(self.model.as_deref())
+    }
+    /// The run's memory as `1.1 GB`, `None` without a run or a reading.
+    pub fn memory_label(&self) -> Option<String> {
+        self.run
+            .as_ref()
+            .and_then(|r| r.memory_bytes)
+            .map(crate::procs::human_bytes)
     }
     pub fn state_label(&self) -> String {
         match &self.stopped {
