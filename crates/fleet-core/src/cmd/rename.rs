@@ -239,10 +239,12 @@ pub async fn rename(cfg: &Config, old: &str, new: &str, log: &super::Progress) -
                 .unwrap_or_else(|| w.path.clone()),
             None => w.path.clone(),
         };
+        // The recorded path names the workspace; the folder itself keeps an older name while
+        // a rename waits for its agent to restart (`settle_folder`).
         let base = prior
             .as_ref()
             .map(|s| s.to_path.clone())
-            .unwrap_or_else(|| from_path.clone());
+            .unwrap_or_else(|| w.path.clone());
         let to_path = target_path(&base, &task.name, new);
         let local = prior
             .as_ref()
@@ -402,6 +404,17 @@ async fn apply_steps(
             on.run(&["rm", &to], None).await?;
             done.push(Undo::Run(argv(&["ln", "-s", &from, &to]), None));
         }
+        // A running agent keeps its folder: moving it from under opencode leaves its TUI
+        // unable to answer its next prompt. The new name points at the folder instead, and
+        // the folder takes the new name when the agent next starts (`settle_folder`).
+        if agent_runs_in(place, w, &s.from_host).await {
+            log(&format!(
+                "{to} -> {from} (the agent runs there; the folder moves when it restarts)"
+            ));
+            on.run(&["ln", "-s", &from, &to], None).await?;
+            done.push(Undo::Run(argv(&["rm", &to]), None));
+            return host_step(place, w, s, log, done).await;
+        }
         log(&format!("git worktree move {from} {to}"));
         on.run(&["git", "worktree", "move", &from, &to], Some(&repo))
             .await?;
@@ -424,6 +437,80 @@ async fn apply_steps(
             }
         }
     }
+    host_step(place, w, s, log, done).await
+}
+
+/// Is a program (not a bare shell) running in the agent window of the workspace's host
+/// session `group`? Unknown counts as no: the folder then moves as before.
+async fn agent_runs_in(place: &Place, w: &WorkspaceRec, group: &str) -> bool {
+    let on = place.on();
+    let Ok(panes) = Tmux { on: &on }.list().await else {
+        return false;
+    };
+    panes.iter().any(|p| {
+        p.group == group
+            && (p.name == hosts::AGENT || w.layout == crate::registry::Layout::Panes)
+            && !is_shell(&p.command)
+    })
+}
+
+fn is_shell(command: &str) -> bool {
+    let c = command.trim_start_matches('-');
+    c.is_empty()
+        || [
+            "sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "csh", "login",
+        ]
+        .contains(&c)
+}
+
+/// Finish a rename that kept the folder for a running agent: the workspace's path is a
+/// symlink to the folder, so the folder moves to the path and its old name becomes a symlink.
+/// Call it while no agent runs in the workspace (before a restart). A no-op otherwise.
+pub async fn settle_folder(place: &Place, w: &WorkspaceRec, log: &Progress) -> Result<()> {
+    if kind_of(place, &w.path).await? != "link" {
+        return Ok(());
+    }
+    let Some(real) = real_path(place, &w.path).await else {
+        return Ok(());
+    };
+    if real == w.path {
+        return Ok(());
+    }
+    let on = place.on();
+    let (from, to) = (
+        real.to_string_lossy().into_owned(),
+        w.path.to_string_lossy().into_owned(),
+    );
+    log(&format!("git worktree move {from} {to}"));
+    on.run(&["rm", &to], None).await?;
+    if let Err(e) = on
+        .run(&["git", "worktree", "move", &from, &to], Some(&place.repo))
+        .await
+    {
+        on.run(&["ln", "-s", &from, &to], None).await.ok();
+        return Err(e);
+    }
+    on.run(&["ln", "-s", &to, &from], None).await?;
+    for old in &w.old_paths {
+        if old != &w.path
+            && old != &real
+            && kind_of(place, old).await.ok().as_deref() == Some("link")
+        {
+            let o = old.to_string_lossy().into_owned();
+            on.run(&["ln", "-sfn", &to, &o], None).await.ok();
+        }
+    }
+    Ok(())
+}
+
+async fn host_step(
+    place: &Place,
+    w: &WorkspaceRec,
+    s: &WsRename,
+    log: &Progress,
+    done: &mut Vec<Undo>,
+) -> Result<()> {
+    let on = place.on();
     if s.from_host != s.to_host {
         log(&format!("host {} -> {}", s.from_host, s.to_host));
         let mut at = task::host_ref(w);
@@ -514,5 +601,15 @@ mod tests {
             renamed_branch("wip/x+claude", "wip/x", "fix/limit"),
             "fix/limit+claude"
         );
+    }
+
+    #[test]
+    fn a_shell_is_not_a_running_agent() {
+        for c in ["zsh", "-zsh", "sh", "bash", "fish", ""] {
+            assert!(is_shell(c), "{c}");
+        }
+        for c in ["opencode", "claude", "codex", "node", "bun"] {
+            assert!(!is_shell(c), "{c}");
+        }
     }
 }

@@ -240,6 +240,31 @@ check "close p2y" f close p2y --yes
 check "  all gone, nothing replayed" gone_all p2y feat/p2y
 nocheck "  nothing at the old pending target" test -e "$WT/p2x"
 
+echo "2c. rename while the agent runs: its folder stays (the new name links to it) until a restart"
+# Moving the folder from under a running opencode leaves its TUI unable to answer a prompt.
+start k1
+pid=$(agent_pid k1)
+check "rename k1 -> k1b while the agent runs" f task rename k1 k1b
+check "  k1 is still the folder" is_folder k1
+check "  k1b links to k1" links_to k1b k1
+check "  the same agent runs there" test "$(agent_pid k1b)" = "$pid"
+check "  the branch is renamed" has_branch feat/k1b
+q "update agents set conversation_id='ses_e2e' where workspace_id in (select id from workspaces where path='$WT/k1b')"
+check "restart k1b" f restart k1b --yes
+check "  k1b is the folder" is_folder k1b
+check "  git has the worktree at k1b" has_wt k1b
+check "  k1 links to k1b" links_to k1 k1b
+stub_in "$(host k1b)"
+check "close k1b" f close k1b --yes
+check "  all gone" gone_all k1b feat/k1b
+nocheck "  no symlink left" test -L "$WT/k1"
+start k2
+check "rename k2 -> k2b while the agent runs" f task rename k2 k2b
+check "close k2b without a restart" f close k2b --force --yes
+check "  all gone" gone_all k2b feat/k2b
+nocheck "  no k2 left" test -e "$WT/k2"
+nocheck "  no k2b left" test -L "$WT/k2b"
+
 echo "3. dirty: refused listing the file (an idle agent is not a blocker); --force closes"
 start t3
 pid=$(agent_pid t3)

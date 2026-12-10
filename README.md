@@ -502,8 +502,9 @@ passed through). Cached 5 minutes.
 
 In the app every agent is a chat, the same whatever runs it: your messages, its replies, its
 tool calls folded into "N steps" (open one for its input and output), its todo list, and cards
-for its permission prompts and questions that you answer right there. **Stop** ends the current
-turn. The agent's own TUI keeps running underneath: **Chat | Harness** switches to it, and `fleet
+for its permission prompts and questions that you answer right there (for opencode, those of
+its subagents too). A chip shows the agent's mode: plan in violet, build in green. **Stop** ends
+the current turn. The agent's own TUI keeps running underneath: **Chat | Harness** switches to it, and `fleet
 attach` and the TUI still open it.
 
 | | opencode | Claude Code | Codex |
@@ -573,7 +574,10 @@ The 0.3 commands still work and print the new one:
 `fleet new -m "Fix the SFS content-type header"` (no name) creates `wip-xxxx`; the agent is told
 to pick a name and run `fleet task rename wip-xxxx fix-sfs-content-type`, which renames the
 branch (while it is not pushed), moves the checkouts (leaving a symlink at the old path while
-the agent is alive), renames the host sessions and updates the registry. A machine that is
+the agent is alive), renames the host sessions and updates the registry. A checkout whose
+agent is running keeps its folder for now (moving it from under opencode leaves its TUI unable
+to answer the next prompt): the new name is a symlink to it, and the folder takes the new name
+when the agent next restarts. A machine that is
 offline gets the rename when it is next reachable (`fleet show` lists it as pending). With
 `--name`, everything is named up front. Renaming again or back is safe: every old path stays
 a symlink straight to the current folder, a name whose folder is taken (say another task's

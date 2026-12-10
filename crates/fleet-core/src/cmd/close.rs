@@ -931,9 +931,10 @@ pub async fn gather(r: &Resolved, fleet: &Fleet) -> Result<Facts> {
     let tasks: Vec<TaskFacts> = reg_tasks
         .into_iter()
         .map(|t| TaskFacts {
-            symlinks: t
-                .old_paths
-                .iter()
+            // The workspace's own path is a symlink too while a rename waits for its agent to
+            // restart (the folder keeps its old name until then).
+            symlinks: std::iter::once(&t.path)
+                .chain(t.old_paths.iter())
                 .filter(|o| o.is_symlink())
                 .filter_map(|o| std::fs::read_link(o).ok().map(|tg| (o.clone(), tg)))
                 .collect(),

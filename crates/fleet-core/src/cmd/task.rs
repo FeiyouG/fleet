@@ -1377,6 +1377,10 @@ async fn restart_agent(
         log,
     )
     .await?;
+    // A rename that kept the folder for the old run moves it now, while nothing runs there.
+    if let Err(e) = super::rename::settle_folder(&place, ws, log).await {
+        log(&format!("the folder keeps its old name for now: {e:#}"));
+    }
     host.set_env(&at, WS_ENV, &ws.id).await.ok();
     log(&format!("restart {}/{}", task.name, ws.name));
     host.spawn(&at, AGENT, &ws.path, None).await?;
