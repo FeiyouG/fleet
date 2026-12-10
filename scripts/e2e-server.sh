@@ -98,7 +98,17 @@ out_has() { grep -q -- "$1" "$T/out"; }
 url() { python3 -c "import json;print(json.load(open('$FLEET_DATA_DIR/server.json'))['url'])"; }
 spid() { python3 -c "import json;print(json.load(open('$FLEET_DATA_DIR/server.json'))['pid'])"; }
 served() { curl -s -H "Authorization: Bearer $(cat "$FLEET_DATA_DIR/server.token")" "$(url)/v1/health" | python3 -c 'import sys,json;print(json.load(sys.stdin)["served_requests"])'; }
-agent_pid() { pgrep -f "opencode --port .*$1" | head -1 || true; }
+# Only an agent working inside the scratch dir: a real agent on this computer whose prompt
+# happens to contain the name must never be mistaken for the test's (same rule as e2e-close).
+agent_pid() {
+  local p cwd
+  for p in $(pgrep -f "opencode --port" || true); do
+    cwd=$(lsof -a -p "$p" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p')
+    case "$(cd -P "$cwd" 2>/dev/null && pwd)" in "$T"/*) ;; *) continue ;; esac
+    ps -o command= -p "$p" | grep -q -- "$1" && { echo "$p"; return 0; }
+  done
+  return 0
+}
 start_agent() {
   f agent start "$1" -m "e2e $1" --repo demo --no-left-pane --no-attach || die "start $1"
   sleep 1
@@ -232,7 +242,7 @@ sleep 6   # several server ticks; the server's review cache would keep pr1 for 6
 check "  after R it shows pr2" eval 'screen | grep -q pr2'
 nocheck "  and pr1 did not come back" eval 'screen | grep -q pr1'
 check "  only the server asked the forge" eval '[ -s "$T/gh.log" ] && ! grep -v "server start" "$T/gh.log"'
-check "worktrees tab" tab 3 Worktrees
+check "tasks tab (gc works from any row)" tab 1 Tasks
 t send-keys -t tui3 Space; sleep 0.5; t send-keys -t tui3 g; sleep 3
 check "gc dry run lists both merged worktrees" eval 'screen | grep -q "close g1" && screen | grep -q "close g2"'
 t send-keys -t tui3 Enter

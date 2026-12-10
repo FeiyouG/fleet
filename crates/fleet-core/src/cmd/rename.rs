@@ -444,7 +444,7 @@ pub async fn apply_pending(place: &Place, ws: &WorkspaceRec, log: &Progress) -> 
     for p in reg
         .pending()?
         .into_iter()
-        .filter(|p| p.record_id == ws.id && p.kind == "rename")
+        .filter(|p| p.record_id == ws.id && p.kind == "rename" && !p.stuck())
     {
         let step: WsRename = serde_json::from_str(&p.args)?;
         let checked = check_target(place, &step).await;

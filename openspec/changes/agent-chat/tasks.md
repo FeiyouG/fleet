@@ -25,3 +25,9 @@
 - [x] 4.1 Unit tests per adapter on captured fixtures; server test for the routes
 - [ ] 4.2 Live check against this machine's running agents (read-only) and a scratch agent
 - [x] 4.3 README
+
+## 5. Follow-ups after merge
+
+- [x] 5.1 A hub restart with the chat open keeps a held prompt held (the watch mark is not dropped)
+- [x] 5.2 Held prompt files: removed at SessionEnd; folders of gone processes swept at SessionStart
+- [x] 5.3 Spec: plan approval is not held (it stays with the plan review tool)

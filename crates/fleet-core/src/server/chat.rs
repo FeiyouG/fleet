@@ -217,6 +217,11 @@ fn run_key(st: &State, address: &str) -> RunKey {
         .and_then(|t| t.run.map(|r| (r.pid, r.session_id)))
 }
 
+/// The agent process of `address` now, if it runs.
+fn run_pid(st: &State, address: &str) -> Option<u32> {
+    run_key(st, address).map(|(pid, _)| pid)
+}
+
 fn notice(id: &str, text: String) -> chat::ChatItem {
     chat::ChatItem {
         id: id.into(),
@@ -325,8 +330,13 @@ async fn run_hub(st: Arc<State>, address: String, hub: Arc<Hub>) {
                 }
             }
         }
+        // A restart with the chat still open (the watch ended, or the session changed in the
+        // same process) keeps the mark, kept fresh below while waiting: a prompt held for
+        // the chat must not go back to the harness's dialog just because the hub restarts.
+        // It goes when nobody watches, or the process is gone.
+        let still_watched = hub.tx.receiver_count() > 0 && run_pid(&st, &address) == Some(run.pid);
         if let Some(m) = &mark {
-            m.watching(&run, false);
+            m.watching(&run, still_watched);
         }
         let mut wait = Duration::from_millis(500);
         if ended {
@@ -358,6 +368,14 @@ async fn run_hub(st: Arc<State>, address: String, hub: Arc<Hub>) {
             tokio::time::sleep(Duration::from_millis(500).min(wait)).await;
             if run_key(&st, &address) != key {
                 break;
+            }
+            if let Some(m) = &mark {
+                m.watching(&run, still_watched && hub.tx.receiver_count() > 0);
+            }
+        }
+        if let Some(m) = &mark {
+            if run_pid(&st, &address) != Some(run.pid) || hub.tx.receiver_count() == 0 {
+                m.watching(&run, false);
             }
         }
     }

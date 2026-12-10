@@ -36,9 +36,12 @@ harness does not offer MUST answer `422` naming the harness.
 - **THEN** the server answers 422 saying its chat is not available there yet
 
 ### Requirement: Claude prompts answerable in one place at a time
-For Claude Code, a permission prompt or a question (`AskUserQuestion`, plan approval) SHALL be
-held by fleet's hook for the chat only while a chat is open for the agent and no terminal
-shows the agent's tmux window. Otherwise Claude's own dialog SHALL show at once. A held
+For Claude Code, a permission prompt or a question (`AskUserQuestion`; plan approval stays
+with the plan review tool) SHALL be held by fleet's hook for the chat only while a chat is
+open for the agent and no terminal shows the agent's tmux window. The chat stays open, for
+this rule, while the server's chat hub restarts its watch of a running agent (a session
+change, a watch that ended). A held prompt's files SHALL be removed when Claude's session
+ends, and the files of agent processes that no longer run when another session starts. Otherwise Claude's own dialog SHALL show at once. A held
 prompt SHALL be released to Claude's dialog within about a second of the chat closing or a
 terminal showing the agent (the Harness view, `fleet attach`, switching to its window), and
 after at most 5 minutes. A released prompt MUST show as "answer in the harness" in the chat.
@@ -46,6 +49,10 @@ after at most 5 minutes. A released prompt MUST show as "answer in the harness" 
 #### Scenario: Working in the terminal
 - **WHEN** no chat is open for a Claude agent and Claude asks for permission
 - **THEN** Claude's own permission dialog shows immediately, with no wait
+
+#### Scenario: The chat hub restarts while a prompt waits
+- **WHEN** the chat shows a held Claude permission card and the agent's session changes in the same process
+- **THEN** the prompt stays held for the chat instead of moving to Claude's dialog
 
 #### Scenario: Open the harness while a prompt waits
 - **WHEN** Claude asks for permission, the chat shows the card, and the user opens the Harness view

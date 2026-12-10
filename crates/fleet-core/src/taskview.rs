@@ -29,7 +29,8 @@ impl Records {
         let terminals = reg.all_open_terminals().unwrap_or_default();
         let mut pending: HashMap<String, Vec<String>> = HashMap::new();
         for p in reg.pending().unwrap_or_default() {
-            pending.entry(p.record_id).or_default().push(p.kind);
+            let label = p.label();
+            pending.entry(p.record_id).or_default().push(label);
         }
         Self {
             tasks,
