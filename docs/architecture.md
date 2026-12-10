@@ -455,10 +455,10 @@ sequenceDiagram
     C->>C: read the credentials it needs (before anything is created)
     C->>P: find a machine of this profile, or create one
     P-->>C: machine running
-    C->>M: deliver credentials (ssh, into memory only)
+    C->>M: deliver credentials (provider exec and file upload, into memory only)
     C->>M: prepare: tmux, lsof, git helpers, clone the repo
     C->>M: write its own fleet config, start the publisher
-    C->>M: worktree add, tmux host session, launch the agent (over ssh)
+    C->>M: worktree add, tmux host session, launch the agent (provider exec)
     loop every few seconds
         Pub->>P: publish each agent's state as machine metadata
     end
