@@ -160,6 +160,9 @@ pub struct TerminalRec {
     pub closed_at: Option<DateTime<Utc>>,
 }
 
+/// How often a pending step is tried before fleet stops retrying it on its own.
+pub const PENDING_MAX_ATTEMPTS: u32 = 3;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingRec {
     pub id: String,
@@ -172,6 +175,25 @@ pub struct PendingRec {
     pub attempts: u32,
     pub last_error: Option<String>,
     pub created_at: DateTime<Utc>,
+}
+
+impl PendingRec {
+    /// Failed too often to be retried automatically.
+    pub fn stuck(&self) -> bool {
+        self.attempts >= PENDING_MAX_ATTEMPTS
+    }
+
+    /// What clients show: `rename`, or `rename failed 3 times: <error>; rename again to retry`.
+    pub fn label(&self) -> String {
+        match (&self.last_error, self.stuck()) {
+            (Some(e), true) => format!(
+                "{} failed {} times: {e}; {} again to retry",
+                self.kind, self.attempts, self.kind
+            ),
+            (Some(e), false) => format!("{} (retrying: {e})", self.kind),
+            (None, _) => self.kind.clone(),
+        }
+    }
 }
 
 /// One open workspace with its task and agent, flattened: "a checkout and what runs in it".
@@ -1102,6 +1124,8 @@ impl Registry {
         Ok(v)
     }
 
+    /// A step that failed [`PENDING_MAX_ATTEMPTS`] times is no longer retried by itself: it
+    /// stays, shown with its error, until the user renames (or closes) again.
     pub fn pending_failed(&self, id: &str, err: &str) -> Result<()> {
         self.conn.execute(
             "update pending set attempts = attempts + 1, last_error = ?1 where id = ?2",
@@ -1657,6 +1681,28 @@ fn migrate_rows(conn: &Connection) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pending_step_stops_retrying_after_three_failures() {
+        let dir = tmp("pending-stuck");
+        let reg = Registry::open_at(&dir.join("fleet.db")).unwrap();
+        reg.add_pending("w_1", "m_1", "rename", "{}").unwrap();
+        let id = reg.pending().unwrap()[0].id.clone();
+        assert_eq!(reg.pending().unwrap()[0].label(), "rename");
+        reg.pending_failed(&id, "target exists").unwrap();
+        let p = &reg.pending().unwrap()[0];
+        assert!(!p.stuck());
+        assert_eq!(p.label(), "rename (retrying: target exists)");
+        reg.pending_failed(&id, "target exists").unwrap();
+        reg.pending_failed(&id, "target exists").unwrap();
+        let p = &reg.pending().unwrap()[0];
+        assert!(p.stuck());
+        assert_eq!(
+            p.label(),
+            "rename failed 3 times: target exists; rename again to retry"
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
 
     fn tmp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("fleet-reg-{}-{name}", std::process::id()));

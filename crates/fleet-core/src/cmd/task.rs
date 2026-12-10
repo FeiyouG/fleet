@@ -173,7 +173,10 @@ pub async fn place_of(cfg: &Config, ws: &WorkspaceRec, project: &Project) -> Res
     // tasks, "Safe rename").
     let has_pending = Registry::open()
         .and_then(|r| r.pending())
-        .map(|v| v.iter().any(|p| p.record_id == ws.id && p.kind == "rename"))
+        .map(|v| {
+            v.iter()
+                .any(|p| p.record_id == ws.id && p.kind == "rename" && !p.stuck())
+        })
         .unwrap_or(false);
     if has_pending && place.on().run(&["true"], None).await.is_ok() {
         super::rename::apply_pending(&place, ws, &super::quiet())

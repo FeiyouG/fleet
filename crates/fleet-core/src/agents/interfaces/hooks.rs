@@ -30,7 +30,11 @@ pub fn apply(agent: &str, pid: u32, event: &Value) -> Result<()> {
     // Prompts held for the chat are over once the harness moves on.
     match name.as_str() {
         "PostToolUse" | "PostToolUseFailure" => super::held::clear(pid, false),
-        "Stop" | "UserPromptSubmit" | "SessionEnd" => super::held::clear(pid, true),
+        "Stop" | "UserPromptSubmit" => super::held::clear(pid, true),
+        // The session is over: its folder goes. A new session also sweeps the folders of
+        // processes that ended without this event (a crash or a kill).
+        "SessionEnd" => super::held::forget(pid),
+        "SessionStart" => super::held::sweep(),
         _ => {}
     }
     let session = event

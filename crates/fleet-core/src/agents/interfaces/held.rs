@@ -10,7 +10,9 @@
 //!
 //! Files, per agent process: `<data dir>/agents/requests/<pid>/<id>.json` (the request),
 //! `<id>.answer` (the chat's answer), `release` (touched to hand prompts to the TUI),
-//! `watching` (touched by the chat hub while someone watches the chat).
+//! `watching` (touched by the chat hub while someone watches the chat). The folder goes at
+//! the session's end ([`forget`]); folders of processes that no longer run are swept when a
+//! session starts ([`sweep`]).
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
@@ -61,6 +63,9 @@ pub enum Answer {
 
 #[cfg(test)]
 static TEST_ROOT: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+/// Tests that set [`TEST_ROOT`] hold this, so they do not swap it under each other.
+#[cfg(test)]
+static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn root() -> PathBuf {
     #[cfg(test)]
@@ -182,6 +187,37 @@ pub fn clear(pid: u32, also_open: bool) {
             std::fs::remove_file(d.join(format!("{}.answer", r.id))).ok();
         }
     }
+}
+
+/// Everything of `pid`: its session ended.
+pub fn forget(pid: u32) {
+    std::fs::remove_dir_all(dir(pid)).ok();
+}
+
+/// Remove the folders of agent processes that no longer run (a crash, a kill, a session that
+/// ended without its hook). Cheap: one directory listing and one `kill(pid, 0)` each.
+pub fn sweep() {
+    let Ok(entries) = std::fs::read_dir(root()) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let Some(pid) = e.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else {
+            continue;
+        };
+        if !alive(pid) {
+            std::fs::remove_dir_all(e.path()).ok();
+        }
+    }
+}
+
+/// Does process `pid` exist? (`EPERM` means it does, owned by someone else.)
+fn alive(pid: u32) -> bool {
+    if pid == 0 || pid > i32::MAX as u32 {
+        return false;
+    }
+    // SAFETY: kill with signal 0 only checks the process exists.
+    let r = unsafe { libc::kill(pid as i32, 0) };
+    r == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
 /// Is this hook event one fleet holds? Permission prompts, and questions; plans stay with
@@ -322,6 +358,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn forget_and_sweep_remove_folders() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = tempfile::tempdir().unwrap();
+        *TEST_ROOT.lock().unwrap() = Some(tmp.path().to_path_buf());
+        let me = std::process::id();
+        // A pid no process has: the highest pid the kernel would never hand out here.
+        let dead = 99_999_999;
+        for p in [me, dead] {
+            release(p).unwrap();
+        }
+        sweep();
+        assert!(dir(me).exists(), "a running process keeps its folder");
+        assert!(!dir(dead).exists(), "a gone process loses it");
+        forget(me);
+        assert!(!dir(me).exists());
+        *TEST_ROOT.lock().unwrap() = None;
+    }
+
+    #[test]
     fn holds_only_permissions_and_questions() {
         let e = |n: &str, t: &str| json!({"hook_event_name": n, "tool_name": t});
         assert!(holds(&e("PermissionRequest", "Bash")));
@@ -362,6 +417,7 @@ mod tests {
     /// the chat or a terminal shows the agent. Uses a scratch data dir.
     #[test]
     fn hold_answer_release_timeout() {
+        let _g = super::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let data = tempfile::tempdir().unwrap();
         *super::TEST_ROOT.lock().unwrap() = Some(data.path().to_path_buf());
         let pid = 4242;

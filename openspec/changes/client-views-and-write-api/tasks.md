@@ -35,6 +35,10 @@
 - [x] 5.4 Desktop: generated types; writes through the server; Tauri write commands removed
 - [x] 5.5 README API section
 
+## 5b. Follow-ups after merge
+
+- [x] 5b.1 A pending step that failed 3 times stops retrying and shows its error until a new rename
+
 ## 6. After merge
 
 - [ ] 6.1 Archive this change into `openspec/specs/` (views, server, desktop; agents and tasks with `task-hierarchy`)
