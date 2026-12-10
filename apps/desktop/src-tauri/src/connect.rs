@@ -10,13 +10,16 @@ use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::Mutex;
 
 #[derive(Default)]
 pub struct Link {
     conn: Mutex<Option<Conn>>,
     events_running: AtomicBool,
+    /// Open chat subscriptions by the window's id for them.
+    chats:
+        std::sync::Mutex<std::collections::HashMap<String, tauri::async_runtime::JoinHandle<()>>>,
 }
 
 #[derive(Clone)]
@@ -209,12 +212,18 @@ async fn follow(app: AppHandle) {
     }
 }
 
+/// The server to talk to. Its address and token are read again each time (a small local
+/// file): after `fleet server restart` the next request goes to the new server.
 async fn conn(link: &Link) -> Result<Conn, String> {
-    link.conn
-        .lock()
-        .await
-        .clone()
-        .ok_or_else(|| "not connected to a fleet server".to_string())
+    let mut g = link.conn.lock().await;
+    let c = g
+        .as_mut()
+        .ok_or_else(|| "not connected to a fleet server".to_string())?;
+    if let (Some((url, _)), Some(token)) = (client::resolve_url(None), discovery::client_token()) {
+        c.url = url;
+        c.token = token;
+    }
+    Ok(c.clone())
 }
 
 /// `GET /v1/<name>` with the ETag of the copy the window has.
@@ -284,6 +293,135 @@ pub async fn fetch_review(link: State<'_, Link>, key: String) -> Result<String, 
         return Err(msg);
     }
     Ok(body)
+}
+
+/// Follow an agent's chat (`GET /v1/addresses/{address}/chat/events`) and forward each update
+/// to the window as `fleet://chat` `{id, update}` (`{id, error}` when the stream fails). The
+/// stream reconnects until `chat_unsubscribe(id)`; the server sends the whole conversation
+/// first on each connection.
+#[tauri::command]
+pub async fn chat_subscribe(
+    app: AppHandle,
+    link: State<'_, Link>,
+    address: String,
+    id: String,
+) -> Result<(), String> {
+    conn(&link).await?;
+    let path: String = address
+        .split('/')
+        .map(|s| {
+            s.replace('%', "%25")
+                .replace('#', "%23")
+                .replace('?', "%3F")
+        })
+        .collect::<Vec<_>>()
+        .join("/");
+    let wid = id.clone();
+    let app2 = app.clone();
+    let h = tauri::async_runtime::spawn(async move {
+        loop {
+            // Resolved on every (re)connect: a restarted server has a new port and token.
+            let Ok(c) = conn(&app2.state::<Link>()).await else {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                continue;
+            };
+            let url = format!("{}/v1/addresses/{path}/chat/events", c.url);
+            let r = c.http.get(&url).bearer_auth(&c.token).send().await;
+            match r {
+                Ok(r) if r.status().is_success() => {
+                    let mut body = r.bytes_stream();
+                    let mut buf = String::new();
+                    let mut rest = vec![];
+                    while let Some(Ok(b)) = body.next().await {
+                        fleet_core::agents::opencode::chat::push_utf8(&mut rest, &mut buf, &b);
+                        for data in fleet_core::agents::opencode::chat::sse_take(&mut buf) {
+                            if let Ok(update) = serde_json::from_str::<serde_json::Value>(&data) {
+                                let _ = app.emit(
+                                    "fleet://chat",
+                                    serde_json::json!({ "id": wid, "update": update }),
+                                );
+                            }
+                        }
+                    }
+                }
+                Ok(r) => {
+                    let body = r.text().await.unwrap_or_default();
+                    let msg = serde_json::from_str::<serde_json::Value>(&body)
+                        .ok()
+                        .and_then(|v| v.get("detail").and_then(|d| d.as_str()).map(String::from))
+                        .unwrap_or(body);
+                    let _ = app.emit(
+                        "fleet://chat",
+                        serde_json::json!({ "id": wid, "error": msg }),
+                    );
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    continue;
+                }
+                Err(e) => {
+                    let _ = app.emit(
+                        "fleet://chat",
+                        serde_json::json!({ "id": wid, "error": e.to_string() }),
+                    );
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    });
+    if let Some(old) = link.chats.lock().expect("chats").insert(id, h) {
+        old.abort();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn chat_unsubscribe(link: State<'_, Link>, id: String) {
+    if let Some(h) = link.chats.lock().expect("chats").remove(&id) {
+        h.abort();
+    }
+}
+
+/// What a server request answered: the status and the body as text.
+#[derive(serde::Serialize)]
+pub struct Answer {
+    pub status: u16,
+    pub body: String,
+}
+
+/// Any request to the server's API (the write routes): the window builds the path and body
+/// from the generated contract; this only adds the token. Errors from the server come back
+/// as an answer (a problem document), not as an `Err`.
+#[tauri::command]
+pub async fn request(
+    link: State<'_, Link>,
+    method: String,
+    path: String,
+    body: Option<serde_json::Value>,
+    idempotency_key: Option<String>,
+) -> Result<Answer, String> {
+    if !path.starts_with("/v1/") {
+        return Err(format!("not an API path: {path}"));
+    }
+    let c = conn(&link).await?;
+    let m = reqwest::Method::from_bytes(method.as_bytes()).map_err(|e| e.to_string())?;
+    let mut req = c
+        .http
+        .request(m, format!("{}{path}", c.url))
+        .bearer_auth(&c.token)
+        // Creating a task checks out a branch and starts an agent: allow it time.
+        .timeout(Duration::from_secs(600));
+    if let Some(b) = &body {
+        req = req.json(b);
+    }
+    if let Some(k) = &idempotency_key {
+        req = req.header("idempotency-key", k);
+    }
+    let r = req
+        .send()
+        .await
+        .map_err(|e| format!("{method} {path}: {e}"))?;
+    let status = r.status().as_u16();
+    let body = r.text().await.map_err(|e| e.to_string())?;
+    Ok(Answer { status, body })
 }
 
 /// `POST /v1/refresh`: the server drops the named caches and ticks now.

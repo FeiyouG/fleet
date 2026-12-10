@@ -1,10 +1,18 @@
 // ⌘K: every action and every task, the way the TUI's leader menu and `/` work.
 import { Command } from "cmdk";
+import { ArrowRight, GitPullRequest, Layers, Plus, RefreshCw, Search, Sparkles, TerminalSquare, Trash2 } from "lucide-react";
 import { useFleet } from "@/api/server";
 import { shell } from "@/api/shell";
-import { activityGlyph, activityTone, toneClass } from "@/lib/status";
+import { activityGlyph, activityTone, taskStateInfo } from "@/lib/status";
 import { useApp } from "@/state";
+import { Glyph } from "./Sidebar";
+import { Kbd } from "./ui/button";
 import { VIEWS } from "./TitleBar";
+
+const item =
+  "flex h-10 items-center gap-3 rounded-[8px] px-3 text-[14px] text-ink-2 aria-selected:bg-select aria-selected:text-ink [&_svg]:text-ink-3";
+const group =
+  "px-2 pb-1 [&_[cmdk-group-heading]]:px-3 [&_[cmdk-group-heading]]:pb-1.5 [&_[cmdk-group-heading]]:pt-4 [&_[cmdk-group-heading]]:text-[12.5px] [&_[cmdk-group-heading]]:font-semibold [&_[cmdk-group-heading]]:text-ink-3";
 
 export function CommandPalette() {
   const app = useApp();
@@ -14,63 +22,143 @@ export function CommandPalette() {
     app.setPalette(false);
     f();
   };
-  const item = "flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-[12.5px] text-zinc-300 aria-selected:bg-zinc-800 aria-selected:text-zinc-50";
-  const group = "px-1 py-1 text-[11px] text-zinc-500 [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:py-1";
+  const icon = { size: 16, strokeWidth: 1.75 };
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/40 pt-[12vh]" onClick={() => app.setPalette(false)}>
+    <div
+      className="fixed inset-0 z-50 flex items-start justify-center bg-[rgb(4_5_7/0.55)] pt-[13vh] backdrop-blur-[6px]"
+      onClick={() => app.setPalette(false)}
+    >
       <Command
         loop
         onClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => e.key === "Escape" && app.setPalette(false)}
-        className="w-[600px] max-w-[92vw] overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900 shadow-2xl"
+        className="rise w-[640px] max-w-[92vw] overflow-hidden rounded-[18px] border border-line bg-raised shadow-pop"
       >
-        <Command.Input
-          autoFocus
-          placeholder="Type a task, a review, or a command…"
-          className="h-11 w-full border-b border-zinc-800 bg-transparent px-4 text-[13px] outline-none placeholder:text-zinc-600"
-        />
-        <Command.List className="max-h-[420px] overflow-y-auto p-1.5">
-          <Command.Empty className="p-4 text-[12px] text-zinc-500">No match.</Command.Empty>
+        <div className="flex items-center gap-3 border-b border-line px-5">
+          <Search size={18} strokeWidth={1.75} className="text-ink-3" />
+          <Command.Input
+            autoFocus
+            placeholder="Type a task, a review, or a command"
+            className="h-[58px] flex-1 bg-transparent text-[17px] text-ink outline-none placeholder:text-ink-3"
+          />
+          <Kbd>esc</Kbd>
+        </div>
+        <Command.List className="max-h-[440px] overflow-y-auto pb-2">
+          <Command.Empty className="px-5 py-8 text-center text-[14px] text-ink-3">No match.</Command.Empty>
           <Command.Group heading="Actions" className={group}>
             <Command.Item className={item} onSelect={() => go(() => app.open({ kind: "start" }))}>
-              New task… <span className="ml-auto text-zinc-600">⌘N</span>
+              <Plus {...icon} /> New task <Kbd className="ml-auto">⌘N</Kbd>
             </Command.Item>
-            <Command.Item className={item} onSelect={() => go(() => app.open({ kind: "gc" }))}>
-              Clean up finished work (gc)…
+            {app.sel?.kind === "task" && (
+              <Command.Item
+                className={item}
+                onSelect={() =>
+                  go(() => {
+                    const t = lists.tasks.find((x) => x.key === (app.sel as { task: string }).task);
+                    if (t && !t.untracked) app.open({ kind: "addAgent", task: t.name });
+                  })
+                }
+              >
+                <Plus {...icon} /> Add an agent to this task <Kbd className="ml-auto">⇧⌘A</Kbd>
+              </Command.Item>
+            )}
+            <Command.Item
+              className={item}
+              keywords={["gc", "garbage collect"]}
+              onSelect={() => go(() => app.open({ kind: "gc" }))}
+            >
+              <Trash2 {...icon} /> Clean up finished work
             </Command.Item>
             <Command.Item className={item} onSelect={() => go(() => void shell.refresh())}>
-              Refresh now <span className="ml-auto text-zinc-600">⌘R</span>
+              <RefreshCw {...icon} /> Refresh now <Kbd className="ml-auto">⌘R</Kbd>
             </Command.Item>
             <Command.Item className={item} onSelect={() => go(() => void shell.refresh(true))}>
-              Refresh reviews from the forge <span className="ml-auto text-zinc-600">⇧⌘R</span>
+              <Sparkles {...icon} /> Refresh reviews from the forge <Kbd className="ml-auto">⇧⌘R</Kbd>
             </Command.Item>
             {VIEWS.map(([v, label], i) => (
               <Command.Item key={v} className={item} onSelect={() => go(() => app.setView(v))}>
-                Go to {label} <span className="ml-auto text-zinc-600">⌘{i + 1}</span>
+                <ArrowRight {...icon} /> Go to {label} <Kbd className="ml-auto">⌘{i + 1}</Kbd>
               </Command.Item>
             ))}
             {(["project", "status", "machine", "none"] as const).map((g) => (
-              <Command.Item key={g} className={item} onSelect={() => go(() => app.updatePrefs((p) => ({ ...p, group: g })))}>
-                Group by {g}
+              <Command.Item
+                key={g}
+                className={item}
+                onSelect={() => go(() => app.updatePrefs((p) => ({ ...p, group: g })))}
+              >
+                <Layers {...icon} /> Group by {g}
               </Command.Item>
             ))}
           </Command.Group>
           <Command.Group heading="Tasks" className={group}>
-            {lists.worktrees.map((w) => {
-              const a = w.agent_keys.length ? lists.agents.find((x) => x.key === w.agent_keys[0]) : undefined;
+            {(lists.tasks ?? []).map((t) => {
+              const st = taskStateInfo[t.state];
               return (
                 <Command.Item
-                  key={w.key}
-                  value={`${w.name} ${w.repo} ${w.branch ?? ""} ${a?.title ?? ""}`}
+                  key={t.key}
+                  value={`${t.name} ${t.old_names.join(" ")} ${t.project ?? ""} ${t.branch ?? ""} ${t.title ?? ""}`}
                   className={item}
-                  onSelect={() => go(() => app.select({ kind: "task", worktree: w.key, agent: a?.key }))}
+                  onSelect={() =>
+                    go(() => {
+                      app.setView("tasks");
+                      app.select({ kind: "task", task: t.key });
+                    })
+                  }
                 >
-                  <span className={a ? toneClass[activityTone(a.activity)] : "text-zinc-600"}>
-                    {a ? activityGlyph[a.activity] : "■"}
-                  </span>
-                  {w.name}
-                  <span className="truncate text-zinc-500">{a?.title ?? w.branch}</span>
-                  <span className="ml-auto text-zinc-600">{w.repo}</span>
+                  <Glyph glyph={st.glyph} tone={st.tone} />
+                  <span className="shrink-0 font-medium text-ink">{t.name}</span>
+                  <span className="truncate text-ink-3">{t.title ?? t.branch}</span>
+                  <span className="ml-auto shrink-0 font-mono text-[12.5px] text-ink-3">{t.project}</span>
+                </Command.Item>
+              );
+            })}
+          </Command.Group>
+          <Command.Group heading="Agents" className={group}>
+            {(lists.workspaces ?? [])
+              .filter((w) => w.agent && w.address)
+              .map((w) => {
+                const run = w.run_key ? lists.agents.find((a) => a.key === w.run_key) : undefined;
+                const act = run?.activity ?? w.agent!.activity;
+                return (
+                  <Command.Item
+                    key={w.key}
+                    value={`${w.address} ${w.agent!.harness} ${run?.title ?? ""}`}
+                    className={item}
+                    onSelect={() =>
+                      go(() => {
+                        app.setView("tasks");
+                        app.select({ kind: "task", task: w.task_key, ws: w.key });
+                        setTimeout(() => app.setFocus({ tab: "agents", ws: w.key }), 0);
+                      })
+                    }
+                  >
+                    <Glyph glyph={activityGlyph[act]} tone={activityTone(act)} />
+                    <span className="shrink-0 font-mono text-ink">{w.address}</span>
+                    <span className="truncate text-ink-3">{run?.title ?? w.agent!.harness}</span>
+                  </Command.Item>
+                );
+              })}
+          </Command.Group>
+          <Command.Group heading="Terminals" className={group}>
+            {(lists.terminals ?? []).map((x) => {
+              const w = (lists.workspaces ?? []).find((y) => y.key === x.workspace_key);
+              return (
+                <Command.Item
+                  key={x.key}
+                  value={x.address}
+                  className={item}
+                  onSelect={() =>
+                    go(() => {
+                      if (!w) return;
+                      app.setView("tasks");
+                      app.select({ kind: "task", task: w.task_key });
+                      setTimeout(() => app.setFocus({ tab: "terminals", ws: w.key, term: x.key }), 0);
+                    })
+                  }
+                >
+                  <TerminalSquare {...icon} />
+                  <span className="font-mono text-ink">{x.address}</span>
+                  {!x.running && <span className="text-ink-3">ended</span>}
                 </Command.Item>
               );
             })}
@@ -81,13 +169,17 @@ export function CommandPalette() {
                 key={r.key}
                 value={`${r.display_id} ${r.title} ${r.author}`}
                 className={item}
-                onSelect={() => go(() => {
-                  app.setView("reviews");
-                  app.select({ kind: "review", key: r.key });
-                })}
+                onSelect={() =>
+                  go(() => {
+                    app.setView("reviews");
+                    app.select({ kind: "review", key: r.key });
+                  })
+                }
               >
-                <span className="text-zinc-500">{r.display_id}</span> {r.title}
-                <span className="ml-auto text-zinc-600">{r.author}</span>
+                <GitPullRequest {...icon} />
+                <span className="num shrink-0 text-[13px] text-ink-3">{r.display_id}</span>
+                <span className="truncate text-ink">{r.title}</span>
+                <span className="ml-auto shrink-0 text-[13px] text-ink-3">{r.author}</span>
               </Command.Item>
             ))}
           </Command.Group>

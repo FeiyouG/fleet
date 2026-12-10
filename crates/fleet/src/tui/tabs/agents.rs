@@ -34,6 +34,7 @@ pub fn items(app: &App) -> Vec<Item> {
             .agents
             .iter()
             .filter(|a| in_machine_scope(app, a.machine.as_deref()))
+            .filter(|a| super::in_task_scope(app, super::agent_task(app, a).as_deref()))
         {
             let pane = a
                 .pane_target

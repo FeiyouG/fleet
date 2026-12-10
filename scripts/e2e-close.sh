@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# End-to-end check of `fleet worktree close` (and gc on the same engine) against a scratch repo.
+# End-to-end check of `fleet close` / `fleet worktree close` (and gc on the same engine), and of
+# tasks with several workspaces (push/pull guard rails, stop, park, reopen), against a scratch repo.
 #
 # Isolated from your setup: its own repo + bare origin under /tmp, its own fleet config and
 # registry (FLEET_CONFIG_DIR / FLEET_DATA_DIR), an empty agent data dir (XDG_DATA_HOME), a stub
@@ -131,19 +132,39 @@ f() { "$FLEET" "$@" >"$T/out" 2>&1; }
 has_wt() { [ -d "$WT/$1" ] && git -C "$REPO" worktree list --porcelain | grep -q "^worktree .*/$1\$"; }
 has_branch() { git -C "$REPO" rev-parse -q --verify "refs/heads/$1" >/dev/null; }
 has_session() { t has-session -t "=$1" 2>/dev/null; }
-task_open() { [ "$(sqlite3 "$FLEET_DATA_DIR/fleet.db" "select count(*) from task where slug='$1' and closed_at is null")" = 1 ]; }
+# A task's workspace host session: `<task>+<workspace>` (the workspace is named after its agent).
+host() { printf '%s+opencode' "$1"; }
+task_open() { [ "$(sqlite3 "$FLEET_DATA_DIR/fleet.db" "select count(*) from tasks where name='$1' and closed_at is null")" = 1 ]; }
 out_has() { grep -q -- "$1" "$T/out"; }
-agent_pid() { pgrep -f "opencode --port .*$1" | head -1 || true; }
+# Only processes working inside the scratch dir: a real agent on this computer whose prompt
+# happens to contain the name must never be mistaken for the test's agent.
+agent_pid() {
+  local p cwd
+  for p in $(pgrep -f "opencode --port .*$1" || true); do
+    cwd=$(lsof -a -p "$p" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -1)
+    case "$cwd" in "$T"/* | "$(cd "$T" && pwd -P)"/*) echo "$p"; return ;; esac
+  done
+}
 start() {
   f agent start "$1" -m "e2e $1" --repo demo --no-left-pane --no-attach || die "start $1"
   sleep 1
   # The agent must be the stub, never a real agent from your PATH.
   local pid; pid=$(agent_pid "$1")
   [ -n "$pid" ] || die "no agent for $1"
-  local exe; exe=$(lsof -a -p "$pid" -d txt -Fn 2>/dev/null | sed -n 's/^n//p' | head -1)
-  [ "$exe" = "$T/bin/opencode" ] || die "agent of $1 runs $exe, not the stub"
+  assert_stub "$pid"
 }
-gone_all() { ! has_wt "$1" && ! has_branch "$2" && ! has_session "$1" && ! task_open "$1"; }
+# Every agent fleet starts must be the stub, never a real agent from your PATH.
+assert_stub() {
+  local exe; exe=$(lsof -a -p "$1" -d txt -Fn 2>/dev/null | sed -n 's/^n//p' | head -1)
+  [ "$exe" = "$T/bin/opencode" ] || die "agent pid $1 runs $exe, not the stub"
+}
+# The agent of a workspace host session: the process in its `agent` window.
+ws_agent() {
+  local sh; sh=$(t display -p -t "=$1:=agent" '#{pane_pid}' 2>/dev/null) || return 0
+  { ps -o command= -p "$sh" | grep -q opencode && echo "$sh"; pgrep -P "$sh" opencode; } | head -1 || true
+}
+stub_in() { sleep 1; local pid; pid=$(ws_agent "$1"); [ -n "$pid" ] || die "no agent in $1"; assert_stub "$pid"; }
+gone_all() { ! has_wt "$1" && ! has_branch "$2" && ! has_session "$(host "$1")" && ! task_open "$1"; }
 # A pending permission prompt in the agent's state file: activity WAIT:perm (busy).
 busy() { mkdir -p "$FLEET_DATA_DIR/agents"; printf '{"pid":%s,"agent":"opencode","sessions":{"s":{"pending":[{"id":"p","title":"bash","type":"bash"}]}}}' "$1" >"$FLEET_DATA_DIR/agents/$1.json"; }
 
@@ -153,7 +174,7 @@ pid=$(agent_pid t1)
 busy "$pid"
 nocheck "close t1 refused" f close t1 --yes
 check "names the busy agent" out_has "agent busy: opencode"
-intact() { has_wt t1 && has_branch feat/t1 && has_session t1 && task_open t1 && [ -n "$(agent_pid t1)" ]; }
+intact() { has_wt t1 && has_branch feat/t1 && has_session "$(host t1)" && task_open t1 && [ -n "$(agent_pid t1)" ]; }
 check "worktree, branch, session, task, agent intact" intact
 rm "$FLEET_DATA_DIR/agents/$pid.json"
 check "idle agent: close t1" f close t1 --yes
@@ -168,6 +189,53 @@ check "rename left a symlink" test -L "$WT/r1"
 check "close t2" f close t2 --yes
 check "worktree, branch, session, task gone" gone_all t2 feat/t2
 nocheck "symlink gone" test -L "$WT/r1"
+
+echo "2b. rename twice, rename back, and a name another task left as a symlink"
+# `$1` is a symlink straight to the real folder `$2` (no chain).
+links_to() { [ -L "$WT/$1" ] && [ ! -L "$(readlink "$WT/$1")" ] && [ "$(cd -P "$WT/$1" && pwd)" = "$(cd -P "$WT/$2" && pwd)" ]; }
+is_folder() { [ -d "$WT/$1" ] && [ ! -L "$WT/$1" ]; }
+start r2
+f agent stop r2 || die "stop r2"
+check "rename r2 -> r2b" f task rename r2 r2b
+check "rename r2b -> r2c" f task rename r2b r2c
+check "  r2c is the folder" is_folder r2c
+check "  r2 links straight to r2c" links_to r2 r2c
+check "  r2b links straight to r2c" links_to r2b r2c
+check "rename back r2c -> r2b" f task rename r2c r2b
+check "  r2b is the folder again" is_folder r2b
+check "  git has the worktree at r2b" has_wt r2b
+check "  r2c links to r2b" links_to r2c r2b
+check "  r2 links to r2b" links_to r2 r2b
+start y2
+f agent stop y2 || die "stop y2"
+nocheck "renaming y2 onto r2's old name r2c is refused" f task rename y2 r2c
+check "  names the folder" out_has "r2c"
+check "  y2 keeps its folder" is_folder y2
+check "  y2 keeps its branch" has_branch feat/y2
+check "  y2 keeps its name" task_open y2
+nocheck "  nothing moved into r2b" test -e "$WT/r2b/y2"
+check "close r2b" f close r2b --yes
+check "  all gone" gone_all r2b feat/r2b
+nocheck "  old symlinks gone" test -L "$WT/r2c"
+check "close y2" f close y2 --yes
+# A pending rename step that fails when applied (its target is taken) and a later rename on the
+# same, reachable machine: the later rename replaces the step, which is never replayed.
+start p2
+f agent stop p2 || die "stop p2"
+q() { sqlite3 "$FLEET_DATA_DIR/fleet.db" "$1"; }
+p2ws=$(q "select w.id||'|'||w.machine_id||'|'||w.path from workspaces w join tasks t on t.id=w.task_id where t.name='p2' and w.closed_at is null")
+IFS='|' read -r p2id p2m p2path <<<"$p2ws"
+mkdir -p "$WT/p2x" && touch "$WT/p2x/blocker"
+q "insert into pending (id, record_id, machine_id, kind, args, attempts, created_at) values ('p_e2e','$p2id','$p2m','rename','{\"from_path\":\"$p2path\",\"to_path\":\"$WT/p2x\",\"from_host\":\"p2+opencode\",\"to_host\":\"p2x+opencode\",\"branch\":null,\"task_branch\":null,\"old_paths\":[]}',0,0)"
+# The task was renamed p2 -> p2x while the machine was away: the registry already says p2x.
+q "update tasks set name='p2x' where name='p2' and closed_at is null"
+check "rename p2x -> p2y over a failing pending step" f task rename p2x p2y
+check "  p2y is the folder" is_folder p2y
+check "  the pending step is gone" test "$(q "select count(*) from pending where record_id='$p2id'")" = 0
+rm -rf "$WT/p2x"
+check "close p2y" f close p2y --yes
+check "  all gone, nothing replayed" gone_all p2y feat/p2y
+nocheck "  nothing at the old pending target" test -e "$WT/p2x"
 
 echo "3. dirty: refused listing the file (an idle agent is not a blocker); --force closes"
 start t3
@@ -202,7 +270,7 @@ start t5
 f agent stop t5 || die "stop t5"
 f agent rename t5 t5b || die "rename t5"
 # rename moved the tmux session along with the task; make sure one exists either way.
-t has-session -t =t5b 2>/dev/null || t new-session -d -s t5b -c "$WT/t5b"
+t has-session -t "=$(host t5b)" 2>/dev/null || t new-session -d -s "$(host t5b)" -c "$WT/t5b"
 # A git hook that refuses exactly one thing: deleting refs/heads/feat/t5b.
 mkdir -p "$REPO/.git/hooks"
 cat >"$REPO/.git/hooks/reference-transaction" <<'HOOK'
@@ -223,7 +291,7 @@ check "worktree re-created" has_wt t5b
 check "branch kept" has_branch feat/t5b
 check "task reopened" task_open t5b
 check "symlink restored" test -L "$WT/t5"
-check "session untouched" has_session t5b
+check "session untouched" has_session "$(host t5b)"
 check "  and says nothing was lost" out_has "nothing lost"
 rm "$REPO/.git/hooks/reference-transaction"
 check "close again" f close t5b --yes
@@ -251,9 +319,9 @@ f close "$T/plain2" --yes || die "close plain2"
 
 echo "7. close typed inside the task's own tmux session"
 start t7
-t new-window -t "=t7" -c "$WT/t7"
-t send-keys -t "t7:2" "'$FLEET' close --force --yes t7 >'$T/t7.log' 2>&1" Enter
-for _ in $(seq 1 40); do has_session t7 || break; sleep 0.25; done
+t new-window -t "=$(host t7)" -n e2e -c "$WT/t7"
+t send-keys -t "=$(host t7):=e2e" "'$FLEET' close --force --yes t7 >'$T/t7.log' 2>&1" Enter
+for _ in $(seq 1 40); do has_session "$(host t7)" || break; sleep 0.25; done
 cp "$T/t7.log" "$T/out" 2>/dev/null || true
 check "all gone, own session last" gone_all t7 feat/t7
 
@@ -378,11 +446,101 @@ nocheck "  branch gone" has_branch refactor/bare
 echo "11. an agent closes its own task (fleet runs as the agent's child, output piped to it)"
 touch "$T/arm-t11"
 start t11
-t new-window -t "=t11" -c "$WT/t11"     # a shell window in the task's session
-for _ in $(seq 1 60); do has_session t11 || break; sleep 0.25; done
+t new-window -t "=$(host t11)" -c "$WT/t11"     # a shell window in the task's session
+for _ in $(seq 1 60); do has_session "$(host t11)" || break; sleep 0.25; done
 cp "$T/self-close.log" "$T/out" 2>/dev/null || true
-nocheck "session gone (agent stopped last)" has_session t11
+nocheck "session gone (agent stopped last)" has_session "$(host t11)"
 check "  worktree, branch, task gone" gone_all t11 feat/t11
+
+echo "12. two agents on one task: + branch, plain push/pull, guard rails, stop keeps a terminal"
+f new "e2e m1" --name m1 --project demo --no-attach || die "new m1"
+check "prints the address" out_has "m1/opencode"
+stub_in "m1+opencode"
+f agent add m1 --name tester --no-attach || die "agent add"
+check "second workspace m1/tester" out_has "m1/tester"
+stub_in "m1+tester"
+check "  in its own folder" test -d "$WT/m1+tester"
+check "  on a + branch" has_branch "feat/m1+tester"
+check "  with its own host session" has_session "m1+tester"
+git -C "$WT/m1" commit -q --allow-empty -m "c-builder"
+check "plain git push from the first workspace" git -C "$WT/m1" push -q
+# grep reads everything (no -q): under pipefail an early exit would SIGPIPE git log.
+on_forge() { git -C "$ORIGIN" log --format=%s feat/m1 | grep -x "$1" >/dev/null; }
+check "  lands on the task branch" on_forge c-builder
+check "plain git pull in the second workspace" git -C "$WT/m1+tester" pull -q --no-rebase
+check "  gets it" bash -c "git -C '$WT/m1+tester' log --format=%s | grep -x c-builder >/dev/null"
+git -C "$WT/m1+tester" commit -q --allow-empty -m "c-tester"
+check "plain git push from the + branch" git -C "$WT/m1+tester" push -q
+check "  lands on the task branch, not a + branch" on_forge c-tester
+nogone() { ! git -C "$ORIGIN" rev-parse -q --verify "refs/heads/feat/m1+tester" >/dev/null; }
+check "  no + branch on the forge" nogone
+git -C "$WT/m1+tester" push origin HEAD:refs/heads/feat/m1+tester >"$T/out" 2>&1 && die "pushing a + branch was allowed"
+check "pushing a + branch is refused" out_has "workspace branches stay local"
+git -C "$WT/m1" commit -q --allow-empty -m "c-diverged"
+git -C "$WT/m1" push --force >"$T/out" 2>&1 && die "force push was allowed"
+check "force push is refused" out_has "force push to feat/m1 refused"
+git -C "$WT/m1" reset -q --hard HEAD~1
+f pull m1/opencode || die "fleet pull"
+check "fleet pull takes the forge commits" bash -c "git -C '$WT/m1' log --format=%s | grep -x c-tester >/dev/null"
+f term add m1/tester --name dev --cmd "sleep 1000" || die "term add"
+check "term add prints its address" out_has "m1/tester/dev"
+tester_pid=$(ws_agent "m1+tester" | head -1)
+[ -n "$tester_pid" ] || die "no agent for m1/tester"
+f stop m1/tester || die "stop m1/tester"
+sleep 0.5
+nocheck "stop ends the agent" kill -0 "$tester_pid" 2>/dev/null
+dev_runs() { [ "$(t display -p -t "=m1+tester:=dev" '#{pane_current_command}')" = sleep ]; }
+check "  and leaves its terminal running" dev_runs
+check "  and its checkout" test -d "$WT/m1+tester"
+f ls || die "ls"
+check "fleet ls lists both workspaces" bash -c "grep -q 'm1/opencode' '$T/out' && grep -q 'm1/tester' '$T/out'"
+
+echo "13. close a workspace, park the task, reopen it, close it"
+check "close m1/tester (its work is on the forge)" f close m1/tester --yes
+check "  its folder is gone" bash -c "! test -d '$WT/m1+tester'"
+nocheck "  its + branch is gone" has_branch "feat/m1+tester"
+nocheck "  its host session is gone" has_session "m1+tester"
+check "  the task stays open" task_open m1
+check "  the other workspace is untouched" has_session "m1+opencode"
+git -C "$WT/m1" commit -q --allow-empty -m "c-unpushed"
+nocheck "close m1/opencode with an unpushed commit is refused" f close m1/opencode --yes
+check "  naming the commit" out_has "c-unpushed"
+git -C "$WT/m1" push -q
+f stop m1 || die "stop m1"
+check "close the last workspace once pushed" f close m1/opencode --yes
+check "  says the task is parked" out_has "parked"
+check "  the task stays open" task_open m1
+f ls m1 || die "ls m1"
+check "  fleet ls shows it parked" out_has "parked"
+f task reopen m1 --mine || die "reopen"
+check "reopen gives it a workspace" out_has "m1/me"
+check "  from the forge branch" bash -c "git -C \"\$(sqlite3 '$FLEET_DATA_DIR/fleet.db' \"select path from workspaces where name='me' and closed_at is null\")\" log --format=%s | grep -x c-unpushed >/dev/null"
+nocheck "closing the task with unmerged work is refused" f close m1 --yes
+check "  says not merged" out_has "not merged"
+git -C "$REPO" fetch -q origin
+git -C "$REPO" merge -q --no-ff -m "merge m1" origin/feat/m1
+git -C "$REPO" push -q origin main
+check "merged: close the task" f close m1 --yes
+nocheck "  task closed" task_open m1
+nocheck "  task branch deleted locally" has_branch feat/m1
+forge_has_m1() { git -C "$ORIGIN" rev-parse -q --verify refs/heads/feat/m1 >/dev/null; }
+check "  task branch kept on the forge" forge_has_m1
+
+echo "14. unpushed work held by two workspaces blocks closing the task, naming it"
+f new "e2e m2" --name m2 --project demo --no-attach || die "new m2"
+f agent add m2 --name second --no-attach || die "agent add m2"
+stub_in "m2+opencode"; stub_in "m2+second"
+f stop m2 || die "stop m2"
+git -C "$WT/m2" commit -q --allow-empty -m "c-shared"
+git -C "$WT/m2+second" merge -q --ff-only feat/m2
+nocheck "close m2 refused" f close m2 --yes
+check "  names the commit in m2/opencode" out_has "m2/opencode"
+check "  and in m2/second" out_has "m2/second"
+check "  the commit" out_has "c-shared"
+check "  nothing removed" bash -c "test -d '$WT/m2' && test -d '$WT/m2+second'"
+check "close --force" f close m2 --force --yes
+nocheck "  task closed" task_open m2
+check "  both folders gone" bash -c "! test -d '$WT/m2' && ! test -d '$WT/m2+second'"
 
 check "the scratch tmux server is the only one touched (keep session alive)" has_session keep
 echo "all $PASS checks passed"

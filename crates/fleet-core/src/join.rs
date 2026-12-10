@@ -249,7 +249,10 @@ pub fn join(inp: Inputs<'_>) -> Fleet {
         reviews: review_views,
         machines: vec![],
         tasks: vec![],
+        task_views: vec![],
+        projects: Default::default(),
         warnings: vec![],
+        remote_ws: Default::default(),
     }
 }
 
@@ -331,6 +334,8 @@ mod tests {
             pending: vec![],
             control_url: None,
             control_token: None,
+            agent_id: None,
+            address: None,
         }
     }
 

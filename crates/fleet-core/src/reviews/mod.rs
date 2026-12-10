@@ -60,7 +60,7 @@ pub fn concat_pages(pages: Vec<serde_json::Value>) -> (Vec<serde_json::Value>, b
 }
 
 /// One MR/PR with what a review screen shows, the same shape for every forge.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ReviewDetail {
     pub review: ReviewRow,
     /// Markdown, as written on the forge.
@@ -74,7 +74,7 @@ pub struct ReviewDetail {
 }
 
 /// One CI job (GitLab) or check run (GitHub).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, schemars::JsonSchema)]
 pub struct Job {
     pub name: String,
     pub stage: Option<String>,
@@ -83,7 +83,7 @@ pub struct Job {
     pub url: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, schemars::JsonSchema)]
 pub struct Thread {
     pub resolved: bool,
     pub resolvable: bool,
@@ -93,14 +93,14 @@ pub struct Thread {
     pub comments: Vec<Comment>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, schemars::JsonSchema)]
 pub struct Comment {
     pub author: String,
     pub body: String,
     pub created_at: Option<DateTime<Utc>>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, schemars::JsonSchema)]
 pub struct FileChange {
     pub path: String,
     /// The path before a rename.

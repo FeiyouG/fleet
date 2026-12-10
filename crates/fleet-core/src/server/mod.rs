@@ -9,12 +9,17 @@
 //! `exit-unattached`); `POST /v1/persist` turns that off (what detach does); `fleet server
 //! start` runs a persistent one; `fleet server kill` ends it.
 //!
-//! Only reads go over the wire. Writes (start, send, stop, close) stay in the client process
-//! and show up in the next snapshot.
+//! Reads are lists; writes are the routes of [`ops`] (create, rename, send, stop, restart,
+//! close…), run here through the same `cmd` functions the CLI and the TUI call. What a client
+//! shows (filters, grouping, folds) is the client's own and never reaches the server.
 
 pub mod api;
+pub mod chat;
 pub mod client;
 pub mod discovery;
+pub mod openapi;
+pub mod openapi_ts;
+pub mod ops;
 
 use crate::config::Config;
 use crate::model::Fleet;
@@ -51,7 +56,7 @@ pub fn build_id() -> &'static str {
 }
 
 /// Who started the server: a person (`fleet server start`) or a TUI that found none.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum StartedBy {
     Hand,
@@ -80,7 +85,7 @@ pub struct Opts {
 }
 
 /// `GET /v1/health`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Health {
     pub version: String,
     /// [`build_id`] of the server binary. Empty from a server older than this field.
@@ -124,6 +129,8 @@ pub enum Event {
 pub struct Published {
     pub taken_at: Option<DateTime<Utc>>,
     pub lists: Vec<(&'static str, String, bytes::Bytes)>,
+    /// The lists themselves, for filtered requests (`crate::filter`).
+    pub data: Arc<crate::lists::Lists>,
 }
 
 impl Published {
@@ -140,6 +147,7 @@ impl Published {
         Self {
             taken_at: f.taken_at,
             lists,
+            data: Arc::new(l),
         }
     }
 
@@ -189,10 +197,18 @@ pub struct State {
     pub opts: Opts,
     pub url: String,
     pub token: String,
+    /// Plans shown to a client, until it applies them (`ops`).
+    pub plans: ops::Plans,
+    /// Live agent chats, by address (`chat`).
+    pub chats: chat::Hubs,
+    /// Creates by `Idempotency-Key` (`ops`).
+    pub idempotency: ops::Idempotency,
     /// Run a tick now (a client attached after idling).
     pub wake: Notify,
     /// Stop serving and exit.
     pub shutdown: Notify,
+    /// Problems from the last credentials refresh, shown with every snapshot's warnings.
+    pub creds_warnings: Mutex<Vec<String>>,
 }
 
 impl State {
@@ -387,8 +403,12 @@ pub async fn run(cfg: Config, opts: Opts) -> Result<()> {
         opts: opts.clone(),
         url: url.clone(),
         token,
+        plans: Default::default(),
+        chats: Default::default(),
+        idempotency: Default::default(),
         wake: Notify::new(),
         shutdown: Notify::new(),
+        creds_warnings: Mutex::new(vec![]),
     });
     discovery::write(&discovery::Discovery {
         url: url.clone(),
@@ -412,10 +432,31 @@ pub async fn run(cfg: Config, opts: Opts) -> Result<()> {
             // The first tick, and the first after a reload (a new Engine), wait for the forge:
             // a cold Engine would otherwise serve a snapshot without reviews until next tick.
             let mut cold = true;
+            // Renames agents asked for inside sandboxes, applied once each.
+            let mut renamed: std::collections::HashSet<(String, String)> = Default::default();
             loop {
                 let cold_now = st.reload_config_if_changed() || std::mem::take(&mut cold);
                 let t0 = Instant::now();
-                let f = st.engine().snapshot(cold_now).await;
+                let mut f = st.engine().snapshot(cold_now).await;
+                f.warnings
+                    .extend(st.creds_warnings.lock().expect("lock").iter().cloned());
+                for (ws, old, new) in crate::cmd::rename::requested_renames(&f) {
+                    if !renamed.insert((ws, new.clone())) {
+                        continue;
+                    }
+                    let cfg = st.engine().config.clone();
+                    tokio::spawn(async move {
+                        let quiet = crate::cmd::quiet();
+                        match crate::cmd::rename::rename(&cfg, &old, &new, &quiet).await {
+                            Ok(_) => {
+                                tracing::info!("renamed {old} to {new} (asked in its sandbox)")
+                            }
+                            Err(e) => tracing::warn!(
+                                "rename {old} to {new} (asked in its sandbox): {e:#}"
+                            ),
+                        }
+                    });
+                }
                 let ms = t0.elapsed().as_millis() as u64;
                 st.last_ms.store(ms.max(1), Ordering::Relaxed);
                 if st.opts.verbose {
@@ -444,6 +485,35 @@ pub async fn run(cfg: Config, opts: Opts) -> Result<()> {
         })
     };
 
+    // Credentials: re-read every `server.credentials_secs` and push what changed to running
+    // cloud machines, so a token the laptop renewed reaches agents without an attach.
+    let creds = {
+        let st = state.clone();
+        tokio::spawn(async move {
+            let mut last = crate::cmd::creds::LastPushed::default();
+            loop {
+                let secs = st.engine().config.server.credentials_secs;
+                if secs == 0 {
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                    continue;
+                }
+                tokio::time::sleep(Duration::from_secs(secs)).await;
+                let cfg = st.engine().config.clone();
+                let mut warnings = vec![];
+                for p in crate::cmd::creds::refresh(&cfg, &mut last).await {
+                    match p.result {
+                        Ok(r) => tracing::info!("credentials on {}: {}", p.machine, r.label()),
+                        Err(e) => {
+                            tracing::warn!("credentials on {}: {e}", p.machine);
+                            warnings.push(format!("credentials not pushed to {}: {e}", p.machine));
+                        }
+                    }
+                }
+                *st.creds_warnings.lock().expect("lock") = warnings;
+            }
+        })
+    };
+
     let app = api::router(state.clone());
     let serve = axum::serve(listener, app);
     let result = tokio::select! {
@@ -452,6 +522,7 @@ pub async fn run(cfg: Config, opts: Opts) -> Result<()> {
         _ = signals() => { tracing::info!("signal, exiting"); Ok(()) }
     };
     looper.abort();
+    creds.abort();
     discovery::remove();
     result
 }
@@ -617,8 +688,12 @@ mod tests {
             },
             url: String::new(),
             token: String::new(),
+            plans: Default::default(),
+            chats: Default::default(),
+            idempotency: Default::default(),
             wake: Notify::new(),
             shutdown: Notify::new(),
+            creds_warnings: Mutex::new(vec![]),
         }
     }
 

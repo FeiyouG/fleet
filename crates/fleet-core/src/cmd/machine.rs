@@ -54,11 +54,12 @@ pub async fn list(cfg: &Config) -> (Vec<Listed>, Vec<String>) {
                 for row in rows {
                     // Cloud machines fleet didn't make (no profile label) are still shown.
                     let profile = row.profile().unwrap_or(&p.name).to_string();
-                    let on: Vec<String> = tasks
+                    let mut on: Vec<String> = tasks
                         .iter()
                         .filter(|t| t.machine_id == row.id)
                         .map(|t| t.slug.clone())
                         .collect();
+                    on.dedup();
                     out.push(Listed {
                         profile,
                         row,
@@ -157,8 +158,11 @@ pub async fn create(cfg: &Config, profile: &str, name: Option<&str>) -> Result<M
 /// snapshots, and a metadata patch only when a task's state changed. Checks every
 /// `publish_secs` while an agent works, six times less often while all of them wait.
 pub async fn publish_loop(once: bool) -> Result<()> {
+    use crate::hosts::{HostRef, ProcessHost, Tmux, AGENT};
     use crate::machines::remote::MachineFile;
-    use crate::machines::state::{diff, published_for, slug_of, wt_dir, Published, KEY_PREFIX};
+    use crate::machines::state::{
+        diff, encode_terminals, published_for, slug_of, wt_dir, Published, KEY_PREFIX, WS_PREFIX,
+    };
     let mf = MachineFile::load()?;
     let cfg = Config::load()?;
     let profile = MachineConfig {
@@ -186,6 +190,18 @@ pub async fn publish_loop(once: bool) -> Result<()> {
         credentials: vec![],
     };
     let adapter = adapter_for(&profile)?;
+    // The host groups on this machine, through the local adapter.
+    let local_profile = MachineConfig {
+        name: "local".into(),
+        provider: "local".into(),
+        ..profile.clone()
+    };
+    let local = adapter_for(&local_profile)?;
+    let on = crate::machines::remote::On {
+        adapter: local.as_ref(),
+        id: "local".into(),
+    };
+    let host = Tmux { on: &on };
     let engine = crate::snapshot::Engine::new(cfg).merged_lookups(false);
     let wt = wt_dir(&mf.workdir);
     let mut prev: std::collections::BTreeMap<String, String> = adapter
@@ -193,13 +209,68 @@ pub async fn publish_loop(once: bool) -> Result<()> {
         .await?
         .metadata
         .into_iter()
-        .filter(|(k, _)| k.starts_with(KEY_PREFIX))
+        .filter(|(k, _)| k.starts_with(KEY_PREFIX) || k.starts_with(WS_PREFIX))
         .collect();
     loop {
         let f = engine.snapshot(false).await;
         let mut next = std::collections::BTreeMap::new();
         let mut busy = false;
+        // Workspaces (0.4): one entry per host group that names its workspace.
+        let procs = host.list().await.unwrap_or_default();
+        let mut groups: Vec<&str> = procs
+            .iter()
+            .map(|p| p.group.as_str())
+            .filter(|g| !crate::hosts::is_viewer_session(g))
+            .collect();
+        groups.sort();
+        groups.dedup();
+        let mut covered: Vec<std::path::PathBuf> = vec![];
+        for g in groups {
+            let at = HostRef::new(g, crate::registry::Layout::Windows);
+            let Some(ws_id) = host.env(&at, crate::cmd::task::WS_ENV).await else {
+                continue;
+            };
+            let agent =
+                f.overview.iter().flat_map(|r| r.agents.iter()).find(|a| {
+                    a.pane_target.as_deref().and_then(|t| t.split(':').next()) == Some(g)
+                });
+            let cwd = procs
+                .iter()
+                .find(|p| p.group == g && p.name == AGENT)
+                .or_else(|| procs.iter().find(|p| p.group == g))
+                .map(|p| std::path::PathBuf::from(&p.cwd));
+            let wtv = f.worktrees.iter().find(|v| {
+                cwd.as_ref()
+                    .is_some_and(|c| c.starts_with(&v.worktree.path) && !v.worktree.is_main)
+            });
+            if let Some(v) = wtv {
+                covered.push(v.worktree.path.clone());
+            }
+            busy |= agent
+                .map(|a| a.activity == crate::model::Activity::Working)
+                .unwrap_or(false);
+            let line = host.capture(&at, AGENT, 40).await.ok().and_then(|t| {
+                t.lines()
+                    .map(str::trim_end)
+                    .rfind(|l| !l.trim().is_empty())
+                    .map(|l| l.chars().take(160).collect::<String>())
+            });
+            let terms: Vec<(String, bool)> = procs
+                .iter()
+                .filter(|p| p.group == g && p.name != AGENT)
+                .map(|p| (p.name.clone(), !is_shell(&p.command)))
+                .collect();
+            let mut p = published_for(agent, wtv.map(|v| &v.worktree));
+            p.l = line;
+            p.x = encode_terminals(&terms);
+            p.r = crate::cmd::rename::requested(&ws_id);
+            next.insert(Published::ws_key(&ws_id), p.encode());
+        }
+        // Groups from before 0.4: per checkout folder.
         for v in &f.worktrees {
+            if covered.contains(&v.worktree.path) {
+                continue;
+            }
             let Some(slug) = slug_of(&v.worktree.path, &wt) else {
                 continue;
             };
@@ -245,6 +316,14 @@ pub async fn publish_loop(once: bool) -> Result<()> {
     }
 }
 
+/// A login shell is back in the window: the terminal's program is not running.
+fn is_shell(cmd: &str) -> bool {
+    matches!(
+        cmd.trim_start_matches('-'),
+        "sh" | "bash" | "zsh" | "fish" | "dash" | "ksh" | "tcsh" | "nu"
+    )
+}
+
 /// `fleet machine snapshot PROFILE --project P`: a fresh machine from the profile's
 /// template, prepared for the project, with fleet built from `fleet_source`/`fleet_ref`, your
 /// opencode config (no logins), `fleet setup` and the profile's `setup` commands; saved as
@@ -271,6 +350,9 @@ pub async fn build_snapshot(
         .context("defaults.agent is not defined")?;
     let origin = crate::worktrees::git::remote_url(&proj.repo, "origin").await?;
     p.snapshot = None; // always from the template
+                       // The clone of a private repo needs the forge token: read before a machine exists,
+                       // delivered for the build, taken off again before the snapshot is saved.
+    let creds = crate::credentials::read_for_profile(cfg, &p).await?;
     let a = adapter_for(&p)?;
     let build_name = remote::machine_name(profile, "snapshot-build");
     log(&format!("create build machine {build_name}"));
@@ -281,6 +363,7 @@ pub async fn build_snapshot(
             id: m.id.clone(),
         };
         let layout = remote::Layout::new(&p, project);
+        remote::deliver_credentials(&on, &build_name, &creds, log).await?;
         log("prepare (tmux, git, clone)");
         remote::prepare(&on, &layout, &origin).await?;
         remote::configure_fleet(&on, &p, &layout, project, &agent).await?;
@@ -296,44 +379,69 @@ pub async fn build_snapshot(
         );
         background(&on, "install-fleet", &install, Duration::from_secs(40 * 60)).await?;
 
+        let excludes = ["node_modules", "*auth*.json", ".git"];
         let oc = crate::config::xdg_config_home().join("opencode");
         if oc.is_dir() {
-            log(&format!("copy {} (no auth files)", oc.display()));
-            let tgz = std::env::temp_dir().join(format!("fleet-opencode-{}.tgz", std::process::id()));
-            let st = tokio::process::Command::new("tar")
-                .args([
-                    "czf",
-                    &tgz.to_string_lossy(),
-                    "--exclude",
-                    "node_modules",
-                    "--exclude",
-                    "*auth*.json",
-                    "--exclude",
-                    ".git",
-                    "-C",
-                    &oc.parent().unwrap().to_string_lossy(),
-                    "opencode",
-                ])
-                .status()
-                .await?;
-            if !st.success() {
-                bail!("tar of {} failed", oc.display());
+            log(&format!(
+                "copy {} (no auth files; linked skills as files)",
+                oc.display()
+            ));
+            let theirs = on
+                .bash("cat ~/.config/opencode/opencode.json 2>/dev/null || true")
+                .await
+                .unwrap_or_default();
+            let bytes = remote::tar_folder(&oc, &excludes).await?;
+            copy_over(&on, bytes, ".config").await?;
+            // Plugins given as a path on this computer don't exist there; the machine's own
+            // MCP servers stay.
+            if let Ok(mine) = std::fs::read_to_string(oc.join("opencode.json")) {
+                if let Some((text, dropped)) = remote::machine_opencode_config(
+                    &mine,
+                    Some(theirs.trim()).filter(|s| !s.is_empty()),
+                ) {
+                    for d in &dropped {
+                        log(&format!(
+                            "opencode plugin {d}: a path on this computer; left out"
+                        ));
+                    }
+                    let home = on.bash("printf %s \"$HOME\"").await?;
+                    a.write_file(
+                        &m.id,
+                        &format!("{home}/.config/opencode/opencode.json"),
+                        text.into_bytes(),
+                    )
+                    .await?;
+                }
             }
-            let bytes = std::fs::read(&tgz)?;
-            std::fs::remove_file(&tgz).ok();
-            a.write_file(&m.id, "/data/home/.fleet-opencode.tgz", bytes).await?;
-            on.bash("mkdir -p ~/.config && tar xzf ~/.fleet-opencode.tgz -C ~/.config && rm ~/.fleet-opencode.tgz")
-                .await?;
+        }
+        // Skills shared by every harness (`~/.agents/skills`), linked ones as files.
+        let shared = crate::config::home().join(".agents").join("skills");
+        if shared.is_dir() {
+            log(&format!("copy {}", shared.display()));
+            let bytes = remote::tar_folder(&shared, &excludes).await?;
+            copy_over(&on, bytes, ".agents").await?;
         }
         log("fleet setup");
         on.bash("fleet setup >/dev/null 2>&1 || true").await?;
         for (i, c) in p.setup.iter().enumerate() {
             log(&format!("setup {}: {c}", i + 1));
-            background(&on, &format!("setup-{i}"), &format!("cd {} && {c}", shell_words::quote(&layout.repo.to_string_lossy())), Duration::from_secs(60 * 60)).await?;
+            background(
+                &on,
+                &format!("setup-{i}"),
+                &format!(
+                    "cd {} && {c}",
+                    shell_words::quote(&layout.repo.to_string_lossy())
+                ),
+                Duration::from_secs(60 * 60),
+            )
+            .await?;
         }
         // The build task's own state must not ride along into every machine.
-        on.bash("rm -f ~/.config/fleet/machine.json; pkill -f 'fleet machine publish' || true")
+        on.bash("rm -f ~/.config/fleet/machine.json; pkill -f '[f]leet machine publish' || true; rm -f ~/.local/share/fleet/publish.pid")
             .await?;
+        // A snapshot never holds credentials.
+        log("remove credentials");
+        crate::credentials::remove_all(on.adapter, &on.id).await?;
         log(&format!("save snapshot {name}"));
         a.snapshot(&m.id, name).await
     }
@@ -343,6 +451,24 @@ pub async fn build_snapshot(
     let id = result?;
     del?;
     Ok(id)
+}
+
+/// Unpack a [`remote::tar_folder`] archive into `$HOME/<parent_rel>` on the machine, over
+/// what is there (files the machine has and the archive doesn't are kept).
+async fn copy_over(
+    on: &crate::machines::remote::On<'_>,
+    bytes: Vec<u8>,
+    parent_rel: &str,
+) -> Result<()> {
+    let home = on.bash("printf %s \"$HOME\"").await?;
+    let tmp = format!("{home}/.fleet-copy.tgz");
+    on.adapter.write_file(&on.id, &tmp, bytes).await?;
+    on.bash(&format!(
+        "mkdir -p ~/{p} && tar xzf ~/.fleet-copy.tgz -C ~/{p} && rm ~/.fleet-copy.tgz",
+        p = shell_words::quote(parent_rel)
+    ))
+    .await
+    .map(|_| ())
 }
 
 /// Run a long command detached on the machine (exec is capped at 10 minutes) and wait for it.

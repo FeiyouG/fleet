@@ -17,20 +17,28 @@ pub const FILES: &[(&str, &str)] = &[
         include_str!("../../../../config/default/defaults/system.md"),
     ),
     (
+        "defaults/brief.md",
+        include_str!("../../../../config/default/defaults/brief.md"),
+    ),
+    (
+        "defaults/brief_review.md",
+        include_str!("../../../../config/default/defaults/brief_review.md"),
+    ),
+    (
         "agents/mod.lua",
         include_str!("../../../../config/default/agents/mod.lua"),
     ),
     (
-        "tasks/mod.lua",
-        include_str!("../../../../config/default/tasks/mod.lua"),
+        "presets/mod.lua",
+        include_str!("../../../../config/default/presets/mod.lua"),
     ),
     (
-        "tasks/review.md",
-        include_str!("../../../../config/default/tasks/review.md"),
+        "presets/review.md",
+        include_str!("../../../../config/default/presets/review.md"),
     ),
     (
-        "tasks/explain.md",
-        include_str!("../../../../config/default/tasks/explain.md"),
+        "presets/explain.md",
+        include_str!("../../../../config/default/presets/explain.md"),
     ),
     (
         "machines/mod.lua",

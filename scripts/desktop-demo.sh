@@ -4,8 +4,8 @@
 # Same isolation as scripts/e2e-server.sh: its own repo, FLEET_CONFIG_DIR / FLEET_DATA_DIR, a
 # stub `opencode` (sleeps; no model is called; serves a Plannotator-like plan page when
 # $T/plans/<worktree>.md exists), a stub `gh` (one open PR with a description, CI checks,
-# a thread and a diff), and a scratch tmux server reached only through an explicit socket. The
-# server binds 127.0.0.1:0, so it never collides with yours.
+# threads, one of them review-bot HTML, and a diff), and a scratch tmux server reached only
+# through an explicit socket. The server binds 127.0.0.1:0, so it never collides with yours.
 #
 # Usage: scripts/desktop-demo.sh [path/to/fleet] [path/to/fleet.app/Contents/MacOS/fleet-desktop]
 #   Leaves everything running and prints how to stop it (`kill` lines and `rm -rf $T`).
@@ -74,7 +74,7 @@ pr = {"number": 12, "title": "Fix the login redirect loop", "url": "https://gith
       "updatedAt": "2026-12-06T10:00:00Z", "state": "OPEN", "isDraft": False, "mergeable": "MERGEABLE",
       "headRefName": "fix/login-redirect", "baseRefName": "main", "headRefOid": "0123456789abcdef",
       "author": {"login": "alice"}, "latestReviews": {"nodes": [{"state": "APPROVED", "author": {"login": "bob"}}]},
-      "reviewThreads": {"totalCount": 2, "nodes": [{"isResolved": False}, {"isResolved": True}]},
+      "reviewThreads": {"totalCount": 3, "nodes": [{"isResolved": False}, {"isResolved": False}, {"isResolved": True}]},
       "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "FAILURE"}}}]}}
 if "files" in args:
     print(json.dumps([
@@ -88,6 +88,12 @@ elif "pullRequest(number" in args:
                     {"isResolved": False, "path": "src/auth.ts", "line": 42, "comments": {"nodes": [
                         {"author": {"login": "bob"}, "body": "Should this also handle a **revoked** token?", "createdAt": "2026-12-06T09:00:00Z"},
                         {"author": {"login": "alice"}, "body": "Good point, adding it.", "createdAt": "2026-12-06T09:20:00Z"}]}},
+                    {"isResolved": False, "path": "src/auth.ts", "line": 44, "comments": {"nodes": [
+                        {"author": {"login": "coderabbitai"}, "createdAt": "2026-12-06T09:30:00Z", "body":
+                         "<!-- coderabbit-ai-generated:v1 -->\n\n**Minor** · **Functional Correctness** · **Quick win**\n\n"
+                         "**Clear the stale session before redirecting.**\n\nAn expired token stays in `localStorage`, so the next load "
+                         "reads it again and the loop comes back after a refresh. Remove it in the same branch as the redirect.\n\n"
+                         "<details>\n<summary>Prompt for AI Agents</summary>\n\n```\nVerify each finding against the current code.\n```\n\n</details>"}]}},
                     {"isResolved": True, "path": None, "line": None, "comments": {"nodes": [
                         {"author": {"login": "carol"}, "body": "LGTM once CI is green.", "createdAt": "2026-12-06T09:40:00Z"}]}}]},
                 checks={"nodes": [{"commit": {"statusCheckRollup": {"contexts": {"nodes": [
@@ -126,12 +132,20 @@ t -f "$T/tmux.conf" new-session -d -s keep -c "$T"
 "$FLEET" server start >/dev/null
 printf '# Plan: fix the login redirect loop\n\n## Steps\n- Check the token expiry before redirecting\n- Add a unit test for an expired token\n- Keep the redirect for valid sessions\n' >"$T/plans/fix-login-redirect.md"
 for n in fix-login-redirect bump-axum add-sso-docs; do
-  "$FLEET" agent start "$n" -m "demo $n" --repo demo --no-left-pane --no-attach >/dev/null
+  "$FLEET" new "demo $n" --name "$n" --project demo --no-attach >/dev/null 2>&1
 done
+# A second agent on the first task (its own checkout on fix/login-redirect+tester), a
+# terminal of your own next to it, and a parked task (its only workspace closed).
+"$FLEET" agent add fix-login-redirect --name tester -m "test what the builder pushed" --no-attach >/dev/null 2>&1
+"$FLEET" term add fix-login-redirect --mine >/dev/null 2>&1
+"$FLEET" new "demo parked" --name explore-cache --project demo --no-attach >/dev/null 2>&1
+"$FLEET" close explore-cache/opencode --yes --force >/dev/null 2>&1
 sleep 1
 # Agent states, the way the opencode plugin writes them.
 for n in bump-axum add-sso-docs; do
-  pid=$(pgrep -f "opencode --port .*$n" | head -1 || true)
+  # The agent of a workspace: the process in its host session's `agent` window.
+  sh=$(t display -p -t "=$n+opencode:=agent" '#{pane_pid}' 2>/dev/null || true)
+  pid=$({ [ -n "$sh" ] && ps -o command= -p "$sh" | grep -q opencode && echo "$sh"; [ -n "$sh" ] && pgrep -P "$sh" opencode; } | head -1 || true)
   status=busy; [ "$n" = add-sso-docs ] && status=idle
   [ -n "$pid" ] && printf '{"pid":%s,"agent":"opencode","directory":"%s","current_session":"ses_%s","sessions":{"ses_%s":{"status":"%s","title":"%s"}},"updated_at":%s000}\n' \
     "$pid" "$WT/$n" "$n" "$n" "$status" "Demo: $n" "$(date +%s)" >"$FLEET_DATA_DIR/agents/$pid.json"

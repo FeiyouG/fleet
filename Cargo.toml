@@ -6,7 +6,7 @@ members = ["crates/fleet-core", "crates/fleet", "apps/desktop/src-tauri"]
 default-members = ["crates/fleet-core", "crates/fleet"]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/FeiyouG/fleet"
@@ -22,7 +22,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream", "gzip"] }
-axum = { version = "0.8", default-features = false, features = ["json", "tokio", "http1"] }
+axum = { version = "0.8", default-features = false, features = ["json", "tokio", "http1", "query"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
 bytes = "1"
 tower-http = { version = "0.6", default-features = false, features = ["compression-gzip"] }

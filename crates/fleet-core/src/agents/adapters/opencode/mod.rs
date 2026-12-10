@@ -1,5 +1,6 @@
 //! The opencode adapter: procs + sqlite + (optional) HTTP + Plannotator probe -> `AgentRow`.
 
+pub mod chat;
 pub mod choices;
 pub mod db;
 pub mod http;
@@ -115,6 +116,8 @@ pub fn row_from_facts(
             .collect(),
         control_url: control.as_ref().map(|c| c.0.clone()),
         control_token: control.map(|c| c.1),
+        agent_id: None,
+        address: None,
     }
 }
 
@@ -122,6 +125,10 @@ pub fn row_from_facts(
 impl AgentAdapter for OpenCode {
     fn name(&self) -> &'static str {
         "opencode"
+    }
+
+    fn serves_port(&self) -> bool {
+        true
     }
 
     fn process_names(&self) -> &'static [&'static str] {
@@ -236,9 +243,16 @@ impl AgentAdapter for OpenCode {
             parts.push("--model".into());
             parts.push(m.clone());
         }
+        if let Some(id) = &spec.resume {
+            parts.push("--session".into());
+            parts.push(id.clone());
+        }
         parts.extend(self.cfg.args.iter().cloned());
-        parts.push("--prompt".into());
-        parts.push(spec.combined());
+        let text = spec.combined();
+        if spec.resume.is_none() || !text.trim().is_empty() {
+            parts.push("--prompt".into());
+            parts.push(text);
+        }
         shell_line(parts)
     }
 
@@ -384,6 +398,8 @@ mod tests {
             system: String::new(),
             prompt: "Fix the \"thing\"\n\nwith newlines".into(),
             port: 4096,
+            resume: None,
+            agent_id: None,
         };
         let s = oc.launch(&spec);
         assert!(s.starts_with("opencode --port 4096 --agent plan --prompt "));

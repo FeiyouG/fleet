@@ -50,6 +50,12 @@ pub enum Action {
     GotoReview,
     ProjectNext,
     ProjectPrev,
+    /// `] s` / `[ s`: cycle the status filter (spec: views, "TUI keys").
+    StatusNext,
+    StatusPrev,
+    /// `] t` / `[ t`: scope to one task, cycling through the open tasks.
+    TaskScopeNext,
+    TaskScopePrev,
     FoldAll,
     UnfoldAll,
     // leader menu, by row
@@ -85,6 +91,13 @@ pub enum Action {
     MachineIdle,
     MachineStopStart,
     MachineDelete,
+    /// Push the machine's credentials now (`fleet creds push MACHINE`).
+    MachineCreds,
+    // task rows (and agents of a task): spec task-ui, "Create and steer from the UI"
+    TaskAddAgent,
+    TaskRestart,
+    TaskModel,
+    TaskEdit,
     /// Leave the TUI and keep the fleet server running (tmux: prefix d).
     Detach,
     // the view menu (`Space v`): how this tab is organised
@@ -94,6 +107,8 @@ pub enum Action {
     ViewProjectUp,
     ViewProjectDown,
     ViewReset,
+    /// `Space v f`: pick a project, task, machine or status to scope to.
+    ViewPicker,
     /// Placeholder for the view submenu's entry in the leader menu.
     ViewMenu,
     /// A task from config (`tasks.<name>`), started on the selected row.
@@ -103,6 +118,8 @@ pub enum Action {
 /// What kind of row is selected: decides which leader-menu entries apply.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum RowKind {
+    /// A task or one of its workspaces.
+    Task,
     Agent,
     Worktree,
     Review,
@@ -116,6 +133,8 @@ pub enum RowKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Scope {
     Global,
+    /// Task and workspace rows, and agent rows of a task.
+    Task,
     Agent,
     /// Worktree rows, and agent rows (an agent lives in a worktree).
     Worktree,
@@ -133,8 +152,9 @@ impl Scope {
         match self {
             Scope::Global | Scope::View => false,
             Scope::Any => true,
-            Scope::Agent => k == RowKind::Agent,
-            Scope::Worktree => matches!(k, RowKind::Worktree | RowKind::Agent),
+            Scope::Task => matches!(k, RowKind::Task | RowKind::Agent),
+            Scope::Agent => matches!(k, RowKind::Agent | RowKind::Task),
+            Scope::Worktree => matches!(k, RowKind::Worktree | RowKind::Agent | RowKind::Task),
             Scope::Review => k == RowKind::Review,
             Scope::Tmux => k == RowKind::Tmux,
             Scope::Machine => k == RowKind::Machine,
@@ -179,6 +199,10 @@ impl Action {
         Action::GotoReview,
         Action::ProjectNext,
         Action::ProjectPrev,
+        Action::StatusNext,
+        Action::StatusPrev,
+        Action::TaskScopeNext,
+        Action::TaskScopePrev,
         Action::FoldAll,
         Action::UnfoldAll,
         Action::AgentAttach,
@@ -213,6 +237,11 @@ impl Action {
         Action::MachineIdle,
         Action::MachineStopStart,
         Action::MachineDelete,
+        Action::MachineCreds,
+        Action::TaskAddAgent,
+        Action::TaskRestart,
+        Action::TaskModel,
+        Action::TaskEdit,
         Action::Detach,
         Action::ViewGroup,
         Action::ViewStatus,
@@ -220,6 +249,7 @@ impl Action {
         Action::ViewProjectUp,
         Action::ViewProjectDown,
         Action::ViewReset,
+        Action::ViewPicker,
     ];
 
     /// `(config name, label, scope)`. No default chord: the shipped config carries them.
@@ -242,9 +272,9 @@ impl Action {
             Action::Bottom => ("bottom", "bottom", Global),
             Action::PageUp => ("page.up", "page up", Global),
             Action::PageDown => ("page.down", "page down", Global),
-            Action::Tab1 => ("tab.agents", "Agents tab", Global),
-            Action::Tab2 => ("tab.machines", "Machines tab", Global),
-            Action::Tab3 => ("tab.worktrees", "Worktrees tab", Global),
+            Action::Tab1 => ("tab.tasks", "Tasks tab", Global),
+            Action::Tab2 => ("tab.agents", "Agents tab", Global),
+            Action::Tab3 => ("tab.machines", "Machines tab", Global),
             Action::Tab4 => ("tab.reviews", "Reviews tab", Global),
             Action::NextTab => ("tab.next", "next tab", Global),
             Action::PrevTab => ("tab.prev", "previous tab", Global),
@@ -256,24 +286,28 @@ impl Action {
             Action::Sort => ("sort", "cycle sort", Global),
             Action::GotoAgents => ("goto.agents", "this row in Agents", Global),
             Action::GotoMachines => ("goto.machines", "this row in Machines", Global),
-            Action::GotoWorktree => ("goto.worktree", "this row in Worktrees", Global),
+            Action::GotoWorktree => ("goto.task", "this row in Tasks", Global),
             Action::GotoReview => ("goto.review", "this row in Reviews", Global),
             Action::ProjectNext => ("project.next", "next project (… → all)", Global),
             Action::ProjectPrev => ("project.prev", "previous project", Global),
+            Action::StatusNext => ("status.next", "status filter: next (… → all)", Global),
+            Action::StatusPrev => ("status.prev", "status filter: previous", Global),
+            Action::TaskScopeNext => ("task_scope.next", "next task (… → all)", Global),
+            Action::TaskScopePrev => ("task_scope.prev", "previous task", Global),
             Action::FoldAll => ("fold.all", "fold all", Global),
             Action::UnfoldAll => ("unfold.all", "unfold all", Global),
-            Action::AgentAttach => ("agent.attach", "attach (tmux)", Agent),
+            Action::AgentAttach => ("agent.attach", "attach", Agent),
             Action::AgentSend => ("agent.send", "send message", Agent),
             Action::AgentRename => ("agent.rename", "rename task", Agent),
-            Action::AgentStop => ("agent.stop", "stop agent (confirm)", Agent),
+            Action::AgentStop => ("agent.stop", "stop (keeps everything; confirm)", Agent),
             Action::AgentOpenPlan => ("agent.open_plan", "open plan URL", Agent),
             Action::AgentCopyPlan => ("agent.copy_plan", "copy plan URL", Agent),
-            Action::WorktreeShell => ("worktree.shell", "shell here (tmux window)", Worktree),
+            Action::WorktreeShell => ("worktree.shell", "new terminal here", Worktree),
             Action::WorktreePush => ("worktree.push", "push -u", Worktree),
             Action::WorktreePull => ("worktree.pull", "pull --ff-only", Worktree),
             Action::WorktreeClose => (
                 "worktree.close",
-                "close task: everything (confirm)",
+                "close: remove it (shows the plan)",
                 Worktree,
             ),
             Action::WorktreeGc => ("worktree.gc", "gc (dry run)", Any),
@@ -306,6 +340,11 @@ impl Action {
             Action::MachineIdle => ("machine.idle", "idle pause: 10m → 30m → off", Machine),
             Action::MachineStopStart => ("machine.stop", "stop / start", Machine),
             Action::MachineDelete => ("machine.delete", "delete machine (confirm)", Machine),
+            Action::MachineCreds => ("machine.creds", "push credentials now", Machine),
+            Action::TaskAddAgent => ("task.add_agent", "add agent", Task),
+            Action::TaskRestart => ("task.restart", "restart (same conversation)", Task),
+            Action::TaskModel => ("task.model", "change model", Task),
+            Action::TaskEdit => ("task.edit", "edit context", Task),
             Action::Detach => ("detach", "detach: quit, keep the fleet server", Any),
             Action::ViewGroup => (
                 "view.group",
@@ -321,6 +360,11 @@ impl Action {
             Action::ViewProjectUp => ("view.project_up", "move this project up", View),
             Action::ViewProjectDown => ("view.project_down", "move this project down", View),
             Action::ViewReset => ("view.reset", "reset this view", View),
+            Action::ViewPicker => (
+                "view.filter",
+                "filter by project / task / machine / status",
+                View,
+            ),
             Action::ViewMenu => ("view", "view …", Any),
             Action::Task(_) => ("task", "task", Any),
         }
@@ -707,7 +751,11 @@ impl Keymap {
                     // Most specific scope wins: an agent row prefers agent actions over
                     // worktree ones that share the key.
                     let rank = |s: &Scope| match s {
-                        Scope::Agent | Scope::Review | Scope::Tmux | Scope::Machine => 0,
+                        Scope::Task
+                        | Scope::Agent
+                        | Scope::Review
+                        | Scope::Tmux
+                        | Scope::Machine => 0,
                         Scope::Worktree => 1,
                         Scope::Any => 2,
                         Scope::Global | Scope::View => 3,
@@ -823,6 +871,10 @@ fn scopes_overlap(a: Scope, b: Scope) -> bool {
     a == b
         || matches!((a, b), (Any, _) | (_, Any))
         || matches!((a, b), (Agent, Worktree) | (Worktree, Agent))
+        || matches!(
+            (a, b),
+            (Task, Agent) | (Agent, Task) | (Task, Worktree) | (Worktree, Task)
+        )
 }
 
 pub enum Resolution {
@@ -853,6 +905,48 @@ mod tests {
     }
 
     #[test]
+    fn task_rows_get_the_task_verbs() {
+        let km = Keymap::from_config(&with_agent(""), None);
+        assert!(km.overrides_errors.is_empty(), "{:?}", km.overrides_errors);
+        let on_task = |key: &str| match km.resolve(&[k("Space"), k(key)], RowKind::Task) {
+            Resolution::Exact(a) => Some(a),
+            _ => None,
+        };
+        assert_eq!(on_task("a"), Some(Action::AgentAttach));
+        assert_eq!(on_task("m"), Some(Action::AgentSend));
+        assert_eq!(on_task("s"), Some(Action::AgentStop));
+        assert_eq!(on_task("x"), Some(Action::WorktreeClose));
+        assert_eq!(on_task("n"), Some(Action::AgentRename));
+        assert_eq!(on_task("d"), Some(Action::AgentDiff));
+        assert_eq!(on_task("u"), Some(Action::WorktreePush));
+        assert_eq!(on_task("U"), Some(Action::WorktreePull));
+        assert_eq!(on_task("S"), Some(Action::WorktreeShell));
+        assert_eq!(on_task("A"), Some(Action::TaskAddAgent));
+        assert_eq!(on_task("R"), Some(Action::TaskRestart));
+        assert_eq!(on_task("M"), Some(Action::TaskModel));
+        // Number keys follow the new tab order: Tasks first.
+        assert!(matches!(
+            km.resolve(&[k("1")], RowKind::Other),
+            Resolution::Exact(Action::Tab1)
+        ));
+        assert_eq!(Action::Tab1.name(), "tab.tasks");
+        assert!(matches!(
+            km.resolve(&[k("g"), k("t")], RowKind::Other),
+            Resolution::Exact(Action::GotoWorktree)
+        ));
+    }
+
+    #[test]
+    fn old_tab_key_names_still_bind() {
+        let cfg = with_agent(r#"keys = { ["tab.worktrees"] = "9" }"#);
+        let km = Keymap::from_config(&cfg, None);
+        assert!(matches!(
+            km.resolve(&[k("9")], RowKind::Other),
+            Resolution::Exact(Action::Tab1)
+        ));
+    }
+
+    #[test]
     fn shipped_layout_resolves() {
         let cfg = with_agent("");
         let km = Keymap::from_config(&cfg, None);
@@ -875,6 +969,19 @@ mod tests {
         assert!(matches!(
             km.resolve(&[k("["), k("p")], RowKind::Other),
             Resolution::Exact(Action::ProjectPrev)
+        ));
+        // status filter and task scope cycle like projects; the picker is in the view menu
+        assert!(matches!(
+            km.resolve(&[k("]"), k("s")], RowKind::Agent),
+            Resolution::Exact(Action::StatusNext)
+        ));
+        assert!(matches!(
+            km.resolve(&[k("["), k("t")], RowKind::Other),
+            Resolution::Exact(Action::TaskScopePrev)
+        ));
+        assert!(matches!(
+            km.resolve(&[k("Space"), k("v"), k("f")], RowKind::Agent),
+            Resolution::Exact(Action::ViewPicker)
         ));
         // leader menu is row-aware: `s` stops an agent on an agent row, opens a shell on a worktree row
         assert!(matches!(

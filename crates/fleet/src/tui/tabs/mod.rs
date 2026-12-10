@@ -1,8 +1,8 @@
 pub mod agents;
 pub mod machines;
 pub mod reviews;
+pub mod tasks;
 pub mod tree;
-pub mod worktrees;
 
 use super::app::App;
 use super::keys::Key;
@@ -17,19 +17,20 @@ pub use tree::{Node, NodeData, RowKey, TreeNode};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
+    Tasks,
     Agents,
     Machines,
-    Worktrees,
     Reviews,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 4] = [Tab::Agents, Tab::Machines, Tab::Worktrees, Tab::Reviews];
+    /// Tasks first (spec: task-ui, "Tasks first"); the number keys follow this order.
+    pub const ALL: [Tab; 4] = [Tab::Tasks, Tab::Agents, Tab::Machines, Tab::Reviews];
     pub fn title(self) -> &'static str {
         match self {
+            Tab::Tasks => "Tasks",
             Tab::Agents => "Agents",
             Tab::Machines => "Machines",
-            Tab::Worktrees => "Worktrees",
             Tab::Reviews => "Reviews",
         }
     }
@@ -66,15 +67,17 @@ impl TabState {
 
 #[derive(Debug, Clone, Default)]
 pub struct TabStates {
+    pub tasks: TabState,
     pub agents: TabState,
     pub machines: TabState,
-    pub worktrees: TabState,
     pub reviews: TabState,
     pub show_paths: bool,
     /// Project scope (`None` = all).
     pub project: Option<String>,
     /// Machine scope.
     pub machine: MachineScope,
+    /// Task scope (`None` = all): a task name; its agents and terminals only.
+    pub task: Option<String>,
 }
 
 /// Which machines the tabs show (spec: tui-machines, "Machine scope"). Cycled with
@@ -124,6 +127,23 @@ pub fn machine_of(app: &App, machine: Option<&str>) -> (String, String) {
     }
 }
 
+/// Is a row of task `name` (`None`: not of a fleet task) inside the task scope?
+pub fn in_task_scope(app: &App, name: Option<&str>) -> bool {
+    match &app.tabs.task {
+        None => true,
+        Some(t) => name == Some(t.as_str()),
+    }
+}
+
+/// The task an agent row belongs to: from its address, else its pane's host session.
+pub fn agent_task(app: &App, a: &fleet_core::model::AgentRow) -> Option<String> {
+    a.address
+        .as_deref()
+        .and_then(|ad| ad.split('/').next())
+        .map(str::to_string)
+        .or_else(|| task_of(app, a))
+}
+
 /// Is a row on `machine` inside the machine scope?
 pub fn in_machine_scope(app: &App, machine: Option<&str>) -> bool {
     let (provider, name) = machine_of(app, machine);
@@ -151,17 +171,17 @@ pub fn paused(app: &App, machine: Option<&str>) -> bool {
 impl TabStates {
     pub fn state_mut(&mut self, t: Tab) -> &mut TabState {
         match t {
+            Tab::Tasks => &mut self.tasks,
             Tab::Agents => &mut self.agents,
             Tab::Machines => &mut self.machines,
-            Tab::Worktrees => &mut self.worktrees,
             Tab::Reviews => &mut self.reviews,
         }
     }
     pub fn state(&self, t: Tab) -> &TabState {
         match t {
+            Tab::Tasks => &self.tasks,
             Tab::Agents => &self.agents,
             Tab::Machines => &self.machines,
-            Tab::Worktrees => &self.worktrees,
             Tab::Reviews => &self.reviews,
         }
     }
@@ -183,9 +203,9 @@ pub const OUTSIDE: &str = "outside projects";
 /// The `views.json` name of a tab.
 pub fn view_name(tab: Tab) -> &'static str {
     match tab {
+        Tab::Tasks => "tasks",
         Tab::Agents => "agents",
         Tab::Machines => "machines",
-        Tab::Worktrees => "worktrees",
         Tab::Reviews => "reviews",
     }
 }
@@ -207,28 +227,12 @@ pub enum Section<'a> {
 
 /// The status bucket of a worktree (or an outside-repo group).
 pub fn bucket_overall(o: Overall) -> StatusFilter {
-    match o {
-        Overall::NeedsYou => StatusFilter::NeedsYou,
-        Overall::Failed => StatusFilter::Failed,
-        Overall::Ready => StatusFilter::Ready,
-        Overall::Merged => StatusFilter::Merged,
-        Overall::Working => StatusFilter::Working,
-        Overall::Idle | Overall::Dead => StatusFilter::Idle,
-    }
+    StatusFilter::of_overall(o)
 }
 
 /// An agent's own state first (waiting, working), else its worktree's.
 pub fn bucket_agent(a: Activity, overall: Overall) -> StatusFilter {
-    if a.is_waiting() {
-        StatusFilter::NeedsYou
-    } else if a == Activity::Working {
-        StatusFilter::Working
-    } else {
-        match bucket_overall(overall) {
-            StatusFilter::NeedsYou | StatusFilter::Working => StatusFilter::Idle,
-            b => b,
-        }
-    }
+    StatusFilter::of_agent(a, overall)
 }
 
 /// When fleet created the task living in `path` (sort by created).
@@ -257,13 +261,13 @@ pub fn sections(
     };
     let names: Vec<String> = app.cfg.projects.iter().map(|p| p.name.clone()).collect();
     let projects: Vec<(String, bool)> = app
-        .views
+        .fleet
         .projects
         .arrange(&names)
         .into_iter()
         .filter(|n| app.cfg.project(n).is_some_and(include))
         .map(|n| {
-            let pinned = app.views.projects.pinned.contains(&n);
+            let pinned = app.fleet.projects.pinned.contains(&n);
             (n, pinned)
         })
         .collect();
@@ -384,7 +388,7 @@ pub fn nodes(app: &App) -> Vec<Node> {
     let tree = match app.tab {
         Tab::Agents => agents::build(app),
         Tab::Machines => machines::build(app),
-        Tab::Worktrees => worktrees::build(app),
+        Tab::Tasks => tasks::build(app),
         Tab::Reviews => reviews::build(app),
     };
     if app.tab == Tab::Machines {
@@ -499,7 +503,7 @@ pub fn unfold_all(app: &mut App) {
     let tree = match tab {
         Tab::Agents => agents::build(app),
         Tab::Machines => machines::build(app),
-        Tab::Worktrees => worktrees::build(app),
+        Tab::Tasks => tasks::build(app),
         Tab::Reviews => reviews::build(app),
     };
     let mut all = HashSet::new();
@@ -609,7 +613,7 @@ fn build(app: &App, tab: Tab) -> Vec<TreeNode> {
     match tab {
         Tab::Agents => agents::build(app),
         Tab::Machines => machines::build(app),
-        Tab::Worktrees => worktrees::build(app),
+        Tab::Tasks => tasks::build(app),
         Tab::Reviews => reviews::build(app),
     }
 }
@@ -683,7 +687,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     match app.tab {
         Tab::Agents => agents::draw(f, chunks[1], app, &ns, sel),
         Tab::Machines => machines::draw(f, chunks[1], app, &ns, sel),
-        Tab::Worktrees => worktrees::draw(f, chunks[1], app, &ns, sel),
+        Tab::Tasks => tasks::draw(f, chunks[1], app, &ns, sel),
         Tab::Reviews => reviews::draw(f, chunks[1], app, &ns, sel),
     }
     if app.show_detail {
@@ -1018,6 +1022,8 @@ pub fn detail(app: &App, n: &Node) -> Text<'static> {
                 )));
             }
         }
+        NodeData::Task(t) => lines.extend(tasks::detail(t)),
+        NodeData::Workspace { task, view, .. } => lines.extend(tasks::ws_detail(task, view)),
     }
     Text::from(lines)
 }
@@ -1083,27 +1089,52 @@ fn draw_header(f: &mut Frame, area: Rect, app: &App) {
             spans.push(Span::styled(format!(" {label} "), dim()));
         }
     }
-    let view = if app.tab == Tab::Machines {
-        String::new()
-    } else {
-        let p = app.prefs(app.tab);
-        format!(
-            "  group: {}  sort: {}{}",
-            p.group.label(),
-            p.sort.label(),
-            p.status
-                .map(|s| format!("  status: {}", s.label()))
-                .unwrap_or_default()
-        )
+    // Every scope and filter with the key that changes it; active ones stand out (spec: views,
+    // "TUI keys").
+    let hint = |a: crate::tui::keys::Action| {
+        app.keymap
+            .chord_for(&a)
+            .map(|c| format!(" {}", c.replace(' ', "")))
+            .unwrap_or_default()
     };
-    spans.push(Span::styled(
-        format!(
-            "  project: {}  machine: {}{view} ▸ ",
-            app.tabs.project.as_deref().unwrap_or("all"),
-            app.tabs.machine.label()
-        ),
-        Style::default().fg(Color::Cyan),
-    ));
+    use crate::tui::keys::Action as A;
+    let mut scope = |name: &str, value: Option<String>, key: String| {
+        let on = value.is_some();
+        spans.push(Span::styled(format!("  {name}: "), dim()));
+        spans.push(Span::styled(
+            value.unwrap_or_else(|| "all".into()),
+            if on {
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(Color::Cyan)
+            },
+        ));
+        spans.push(Span::styled(key, dim()));
+    };
+    scope("project", app.tabs.project.clone(), hint(A::ProjectNext));
+    if matches!(app.tab, Tab::Tasks | Tab::Agents) {
+        scope("task", app.tabs.task.clone(), hint(A::TaskScopeNext));
+    }
+    scope(
+        "machine",
+        (app.tabs.machine != MachineScope::All).then(|| app.tabs.machine.label()),
+        hint(A::MachineNext),
+    );
+    if app.tab != Tab::Machines {
+        let p = app.prefs(app.tab).clone();
+        scope(
+            "status",
+            p.status.map(|s| s.label().to_string()),
+            hint(A::StatusNext),
+        );
+        spans.push(Span::styled(
+            format!("  group: {}  sort: {}", p.group.label(), p.sort.label()),
+            Style::default().fg(Color::Cyan),
+        ));
+    }
+    spans.push(Span::styled(" ▸ ", Style::default().fg(Color::Cyan)));
     let summary = match app.tab {
         Tab::Agents => {
             let ns: Vec<TreeNode> = agents::items(app).into_iter().map(|i| i.node).collect();
@@ -1138,27 +1169,7 @@ fn draw_header(f: &mut Frame, area: Rect, app: &App) {
                 ms.len() - running
             )
         }
-        Tab::Worktrees => {
-            let wts = worktrees::scoped(app);
-            let needs = wts
-                .iter()
-                .filter(|w| w.overall == Overall::NeedsYou)
-                .count();
-            let failed = wts.iter().filter(|w| w.overall == Overall::Failed).count();
-            let ready = wts.iter().filter(|w| w.overall == Overall::Ready).count();
-            let stale = wts
-                .iter()
-                .filter(|w| matches!(w.gc, fleet_core::model::GcVerdict::Yes(_)))
-                .count();
-            format!(
-                "{} worktrees · {} need you · {} failed · {} ready · {} stale",
-                wts.len(),
-                needs,
-                failed,
-                ready,
-                stale
-            )
-        }
+        Tab::Tasks => tasks::header(app),
         Tab::Reviews => {
             let rows = reviews::scoped(app);
             let failed = rows
@@ -1243,8 +1254,8 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
             Tab::Agents => &[
                 ("Enter", "attach"),
                 ("o", "open plan/review"),
-                ("c", "copy"),
-                ("a m", "message"),
+                ("] s / ] t", "status / task"),
+                ("Space v f", "filter"),
             ],
             Tab::Machines => &[
                 ("Enter", "attach / shell"),
@@ -1252,11 +1263,11 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
                 ("] m", "machine scope"),
                 ("Space", "pause · resume · keep · …"),
             ],
-            Tab::Worktrees => &[
-                ("Enter", "attach / shell"),
-                ("l/h", "unfold/fold"),
-                ("w x", "close task"),
-                ("w g", "gc"),
+            Tab::Tasks => &[
+                ("Enter", "unfold / attach"),
+                ("Space", "attach · send · stop · close · add agent · …"),
+                ("Space t", "new task"),
+                ("Space v f", "filter"),
             ],
             Tab::Reviews => &[
                 ("Enter", "unfold (local) / review (none)"),
@@ -1466,32 +1477,6 @@ pub fn task_of(app: &App, a: &fleet_core::model::AgentRow) -> Option<String> {
         .find(|t| Some(t.tmux_session.as_str()) == session)
         .or_else(|| tasks().find(|t| a.cwd.starts_with(&t.path)))
         .map(|t| t.slug.clone())
-}
-
-/// A worktree's STATE in the shared vocabulary: `◆ NEEDS YOU`, `✓ READY`, `● WORKING`, …
-pub fn overall_cell(
-    o: Overall,
-    gc: &fleet_core::model::GcVerdict,
-) -> ratatui::widgets::Cell<'static> {
-    let glyph = match o {
-        Overall::NeedsYou => "◆",
-        Overall::Failed => "✕",
-        Overall::Ready | Overall::Merged => "✓",
-        Overall::Working => "●",
-        Overall::Idle => "○",
-        Overall::Dead => "■",
-    };
-    let mut spans = vec![Span::styled(
-        format!("{glyph} {}", o.label()),
-        util::overall_style(o),
-    )];
-    if let fleet_core::model::GcVerdict::Yes(r) = gc {
-        spans.push(Span::styled(
-            format!(" · gc: {r}"),
-            Style::default().fg(Color::Yellow),
-        ));
-    }
-    ratatui::widgets::Cell::from(Line::from(spans))
 }
 
 #[cfg(test)]

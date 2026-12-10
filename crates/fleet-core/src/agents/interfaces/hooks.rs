@@ -27,6 +27,12 @@ pub fn apply(agent: &str, pid: u32, event: &Value) -> Result<()> {
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
+    // Prompts held for the chat are over once the harness moves on.
+    match name.as_str() {
+        "PostToolUse" | "PostToolUseFailure" => super::held::clear(pid, false),
+        "Stop" | "UserPromptSubmit" | "SessionEnd" => super::held::clear(pid, true),
+        _ => {}
+    }
     let session = event
         .get("session_id")
         .and_then(Value::as_str)
@@ -186,6 +192,77 @@ fn is_ours(h: &Value, command: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// The suffix of the synchronous hook that holds prompts for the chat (`held`).
+pub const HOLD_ARG: &str = "--hold";
+
+/// One of fleet's async (event-recording) handlers, not the holding one.
+fn is_ours_async(h: &Value, command: &str) -> bool {
+    is_ours(h, command)
+        && !h
+            .get("command")
+            .and_then(Value::as_str)
+            .is_some_and(|c| c.ends_with(HOLD_ARG))
+}
+
+/// Add the synchronous handler `<command> --hold` under each `(event, matcher)` in its own
+/// group (no `async`, a long timeout: it waits for the chat). Idempotent.
+pub fn merge_held_hooks(root: &mut Value, held: &[(&str, &str)], command: &str) {
+    let cmd = format!("{command} {HOLD_ARG}");
+    if !root.is_object() {
+        *root = json!({});
+    }
+    let hooks = root
+        .as_object_mut()
+        .unwrap()
+        .entry("hooks")
+        .or_insert_with(|| json!({}));
+    if !hooks.is_object() {
+        *hooks = json!({});
+    }
+    for (ev, matcher) in held {
+        let groups = hooks
+            .as_object_mut()
+            .unwrap()
+            .entry(*ev)
+            .or_insert_with(|| json!([]));
+        if !groups.is_array() {
+            *groups = json!([]);
+        }
+        let groups = groups.as_array_mut().unwrap();
+        let present = groups.iter().any(|g| {
+            g.get("hooks").and_then(Value::as_array).is_some_and(|hs| {
+                hs.iter()
+                    .any(|h| h.get("command").and_then(Value::as_str) == Some(cmd.as_str()))
+            })
+        });
+        if !present {
+            let mut g = json!({ "hooks": [ { "type": "command", "command": cmd,
+                "timeout": super::held::HOLD.as_secs() + 60 } ] });
+            if !matcher.is_empty() {
+                g["matcher"] = json!(matcher);
+            }
+            groups.push(g);
+        }
+    }
+}
+
+/// Are the holding handlers installed?
+pub fn held_installed(root: &Value, held: &[(&str, &str)], command: &str) -> bool {
+    let cmd = format!("{command} {HOLD_ARG}");
+    held.iter().all(|(ev, _)| {
+        root.pointer(&format!("/hooks/{ev}"))
+            .and_then(Value::as_array)
+            .is_some_and(|gs| {
+                gs.iter().any(|g| {
+                    g.get("hooks").and_then(Value::as_array).is_some_and(|hs| {
+                        hs.iter()
+                            .any(|h| h.get("command").and_then(Value::as_str) == Some(cmd.as_str()))
+                    })
+                })
+            })
+    })
+}
+
 /// Add `{"type":"command","command":"<command>","async":true}` under every event in
 /// `events`, inside a matcher-less group. Idempotent; other hooks are left untouched.
 pub fn merge_hooks(root: &mut Value, events: &[&str], command: &str) {
@@ -213,7 +290,7 @@ pub fn merge_hooks(root: &mut Value, events: &[&str], command: &str) {
         let present = groups.iter().any(|g| {
             g.get("hooks")
                 .and_then(Value::as_array)
-                .map(|hs| hs.iter().any(|h| is_ours(h, command)))
+                .map(|hs| hs.iter().any(|h| is_ours_async(h, command)))
                 .unwrap_or(false)
         });
         if !present {
@@ -280,7 +357,7 @@ pub fn hooks_installed(root: &Value, events: &[&str], command: &str) -> bool {
                 gs.iter().any(|g| {
                     g.get("hooks")
                         .and_then(Value::as_array)
-                        .map(|hs| hs.iter().any(|h| is_ours(h, command)))
+                        .map(|hs| hs.iter().any(|h| is_ours_async(h, command)))
                         .unwrap_or(false)
                 })
             })
@@ -291,6 +368,25 @@ pub fn hooks_installed(root: &Value, events: &[&str], command: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn held_hooks_sit_beside_the_async_ones() {
+        let mut v = json!({});
+        let held = [("PermissionRequest", ""), ("PreToolUse", "AskUserQuestion")];
+        merge_held_hooks(&mut v, &held, "fleet agent-hook claude");
+        merge_hooks(&mut v, EVENTS, "fleet agent-hook claude");
+        merge_held_hooks(&mut v, &held, "fleet agent-hook claude");
+        merge_hooks(&mut v, EVENTS, "fleet agent-hook claude");
+        assert!(hooks_installed(&v, EVENTS, "fleet agent-hook claude"));
+        assert!(held_installed(&v, &held, "fleet agent-hook claude"));
+        let pre = v["hooks"]["PreToolUse"].as_array().unwrap();
+        assert_eq!(pre.len(), 2, "one async group, one held group: {pre:?}");
+        assert!(pre
+            .iter()
+            .any(|g| g["matcher"] == "AskUserQuestion" && g["hooks"][0].get("async").is_none()));
+        assert!(unmerge_hooks(&mut v, "fleet agent-hook claude"));
+        assert!(!held_installed(&v, &held, "fleet agent-hook claude"));
+    }
 
     #[test]
     fn merge_is_idempotent_and_preserves_others() {

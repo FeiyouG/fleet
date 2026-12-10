@@ -6,6 +6,7 @@ use super::util;
 use anyhow::Result;
 use crossterm::event::{Event, EventStream, KeyEventKind};
 use crossterm::{execute, terminal};
+use fleet_core::address::Address;
 use fleet_core::agents::{Choices, SendMsg, CHOICES_TTL};
 use fleet_core::cmd;
 use fleet_core::model::Fleet;
@@ -33,11 +34,10 @@ pub struct App {
     pub popup: Option<Popup>,
     pub status_line: Option<(String, bool)>,
     pub show_detail: bool,
-    /// Group, sort, status filter and folds per view, plus project order and pins. Shared
-    /// with the desktop app through `<data dir>/views.json`.
+    /// Group, sort, status filter and folds per view: this TUI's own (spec: views,
+    /// "Client-owned view settings"), saved in `<state dir>/tui.json`. Project order and pins
+    /// are fleet state and come with the snapshot (`fleet.projects`).
     pub views: fleet_core::views::Views,
-    /// `views.json`'s mtime when last read: another frontend's write shows here within a tick.
-    views_seen: Option<std::time::SystemTime>,
     pub loading: bool,
     pub quit: bool,
     /// mtime of this process's binary at startup; the header warns when a newer one lands.
@@ -100,6 +100,8 @@ pub enum Msg {
     ClosePlan(Box<cmd::close::ClosePlan>),
     /// A gc plan computed in the background: open the gc popup.
     GcPlan(cmd::gc::GcPlan),
+    /// A `fleet close <address>` plan computed in the background.
+    AddrClosePlan(Box<cmd::close_addr::AddrPlan>),
     /// The link to the fleet server changed.
     Server(ServerLink),
 }
@@ -127,7 +129,8 @@ pub async fn run(cfg: Config, project: Option<String>, server_opt: ServerOpt) ->
         });
     }
 
-    let (views_loaded, views_error) = fleet_core::views::load();
+    let (client, views_error) =
+        fleet_core::views::load_client(&fleet_core::views::tui_path(), &fleet_core::views::path());
     let startup_popup = if cfg.warnings.is_empty() && keymap.overrides_errors.is_empty() {
         None
     } else {
@@ -141,10 +144,11 @@ pub async fn run(cfg: Config, project: Option<String>, server_opt: ServerOpt) ->
         engine,
         keymap,
         fleet: Fleet::default(),
-        tab: Tab::Agents,
+        tab: Tab::Tasks,
         tabs: {
             let mut t = tabs::TabStates {
-                project,
+                // `--project` wins over the remembered scope.
+                project: project.or(client.project.clone()),
                 ..Default::default()
             };
             t.unfold_providers();
@@ -155,8 +159,7 @@ pub async fn run(cfg: Config, project: Option<String>, server_opt: ServerOpt) ->
         popup: None,
         status_line: None,
         show_detail: true,
-        views: views_loaded,
-        views_seen: fleet_core::views::modified(),
+        views: client.views,
         loading: true,
         quit: false,
         started_exe: util::exe_mtime(),
@@ -193,10 +196,11 @@ pub async fn run(cfg: Config, project: Option<String>, server_opt: ServerOpt) ->
             }
             msg = rx.recv() => {
                 match msg {
-                    Some(Msg::Snapshot(f)) => { app.notifier.observe(&f); app.unfold_new_machines(&f); app.fleet = f; app.reload_views(); app.loading = false; }
+                    Some(Msg::Snapshot(f)) => { app.notifier.observe(&f); app.unfold_new_machines(&f); app.fleet = f; app.loading = false; }
                     Some(Msg::Status(s, err)) => app.set_status(s, err),
                     Some(Msg::ClosePlan(p)) => { app.status_line = None; app.popup = Some(Popup::close(p)); }
                     Some(Msg::GcPlan(p)) => { app.status_line = None; app.popup = Some(Popup::gc(p)); }
+                    Some(Msg::AddrClosePlan(p)) => { app.status_line = None; app.popup = Some(Popup::CloseAddr(p)); }
                     Some(Msg::Server(link)) => app.server = link,
                     Some(Msg::Choices(key, c)) => {
                         app.choices_loading.remove(&key);
@@ -414,42 +418,46 @@ impl App {
             .unwrap_or(&self.views.agents)
     }
 
-    /// Change the current tab's settings and save them (shared with the desktop app).
-    /// Change the current tab's settings. Only this change is written (`views::update`
-    /// re-reads the file first), so the desktop app's changes to the same file survive.
+    /// Change the current tab's settings. They are this TUI's own: saved in its state file,
+    /// never sent anywhere, so other clients are unaffected.
     pub fn update_prefs(&mut self, f: impl FnOnce(&mut ViewPrefs)) {
         let name = tabs::view_name(self.tab);
-        self.update_views(|v| {
-            if let Some(p) = v.view_mut(name) {
+        self.keep_selection(|app| {
+            if let Some(p) = app.views.view_mut(name) {
                 f(p);
             }
         });
+        self.save_client_state();
     }
 
-    /// Change the saved views (see [`App::update_prefs`]) and keep the cursor on its row.
-    pub fn update_views(&mut self, f: impl FnOnce(&mut fleet_core::views::Views)) {
-        self.keep_selection(|app| match fleet_core::views::update(f) {
-            Ok(v) => {
-                app.views = v;
-                app.views_seen = fleet_core::views::modified();
+    /// Save what this TUI remembers (views and project scope). Best effort: a failure is
+    /// shown, the screen keeps the change.
+    pub fn save_client_state(&mut self) {
+        let s = fleet_core::views::ClientState {
+            views: fleet_core::views::Views {
+                projects: Default::default(),
+                ..self.views.clone()
+            },
+            project: self.tabs.project.clone(),
+            machine: None,
+        };
+        if let Err(e) = fleet_core::views::save_client(&fleet_core::views::tui_path(), &s) {
+            self.set_status(format!("views: {e:#}"), true);
+        }
+    }
+
+    /// Change the project order or pins: fleet state, written to the registry and seen by
+    /// every client after the next tick. The cursor stays on its row.
+    pub fn update_projects(&mut self, f: impl FnOnce(&mut fleet_core::views::Projects)) {
+        self.keep_selection(|app| {
+            let mut p = app.fleet.projects.clone();
+            f(&mut p);
+            match fleet_core::registry::Registry::open().and_then(|mut r| r.set_project_order(&p)) {
+                Ok(()) => app.fleet.projects = p,
+                Err(e) => app.set_status(format!("project order: {e:#}"), true),
             }
-            Err(e) => app.set_status(format!("views: {e:#}"), true),
         });
-    }
-
-    /// Pick up another frontend's changes to `views.json` (one `stat` per snapshot).
-    fn reload_views(&mut self) {
-        let m = fleet_core::views::modified();
-        if m == self.views_seen {
-            return;
-        }
-        self.views_seen = m;
-        let (v, err) = fleet_core::views::load();
-        match err {
-            // Keep what we had; the file is reported, never overwritten.
-            Some(e) => self.set_status(e, true),
-            None => self.views = v,
-        }
+        self.request_refresh();
     }
 
     /// Run `f`, which may reorder, filter or fold the rows, then put the cursor back on the
@@ -575,6 +583,15 @@ impl App {
 
     async fn act_inner(&mut self, a: Action) -> Result<()> {
         use Action::*;
+        // On a task, workspace or tracked agent row the verbs mean what the CLI's do.
+        if let Some(addr) = tabs::selected(self).and_then(|n| n.address()) {
+            if self.act_on_address(&a, addr).await? {
+                return Ok(());
+            }
+        } else if matches!(a, TaskAddAgent | TaskRestart | TaskModel | TaskEdit) {
+            self.set_status("not a task row".into(), true);
+            return Ok(());
+        }
         let count = self.row_count();
         let st = self.tabs.state_mut(self.tab);
         match a {
@@ -615,9 +632,9 @@ impl App {
             Bottom => st.selected = count.saturating_sub(1),
             PageUp => st.up(10),
             PageDown => st.down(10, count),
-            Tab1 => self.tab = Tab::Agents,
-            Tab2 => self.tab = Tab::Machines,
-            Tab3 => self.tab = Tab::Worktrees,
+            Tab1 => self.tab = Tab::Tasks,
+            Tab2 => self.tab = Tab::Agents,
+            Tab3 => self.tab = Tab::Machines,
             Tab4 => self.tab = Tab::Reviews,
             NextTab => self.tab = self.tab.next(),
             PrevTab => self.tab = self.tab.prev(),
@@ -637,19 +654,15 @@ impl App {
                 let g = self.prefs(self.tab).group.label();
                 self.set_status(format!("group: {g}"), false);
             }
-            ViewStatus => {
-                self.update_prefs(|p| p.status = StatusFilter::cycle(p.status));
-                let s = self
-                    .prefs(self.tab)
-                    .status
-                    .map(|s| s.label())
-                    .unwrap_or("all");
-                self.set_status(format!("status: {s}"), false);
-            }
+            ViewStatus | StatusNext => self.cycle_status(1),
+            StatusPrev => self.cycle_status(-1),
+            TaskScopeNext => self.cycle_task(1),
+            TaskScopePrev => self.cycle_task(-1),
+            ViewPicker => self.popup = Some(Popup::scope(self)),
             ViewPin => match self.selected_project_name() {
                 Some(p) => {
                     let mut on = false;
-                    self.update_views(|v| on = v.projects.toggle_pin(&p));
+                    self.update_projects(|v| on = v.toggle_pin(&p));
                     let what = if on { "pinned" } else { "unpinned" };
                     self.set_status(format!("{what} {p}"), false);
                 }
@@ -660,7 +673,7 @@ impl App {
                     let names: Vec<String> =
                         self.cfg.projects.iter().map(|p| p.name.clone()).collect();
                     let d = if matches!(a, ViewProjectUp) { -1 } else { 1 };
-                    self.update_views(|v| v.projects.shift(&names, &p, d));
+                    self.update_projects(|v| v.shift(&names, &p, d));
                 }
                 None => self.set_status("no project on this row".into(), true),
             },
@@ -701,7 +714,7 @@ impl App {
             }
             GotoAgents | ReviewGotoAgents => self.goto(Tab::Agents),
             GotoMachines => self.goto(Tab::Machines),
-            GotoWorktree | ReviewGotoWorktrees => self.goto(Tab::Worktrees),
+            GotoWorktree | ReviewGotoWorktrees => self.goto(Tab::Tasks),
             GotoReview => self.goto(Tab::Reviews),
             AgentAttach => self.attach_selected().await?,
             AgentDiff => self.diff_selected(),
@@ -718,10 +731,12 @@ impl App {
                 None => self.set_status("no machine on this row".into(), true),
             },
             MachineShell | MachinePause | MachineResume | MachineKeep | MachineIdle
-            | MachineStopStart | MachineDelete => self.machine_action(a),
+            | MachineStopStart | MachineDelete | MachineCreds => self.machine_action(a),
             Task(name) => self.run_task(&name).await?,
             // Only the label of the view submenu in the leader menu.
             ViewMenu => {}
+            // Handled by `act_on_address` (a task row), else refused above.
+            TaskAddAgent | TaskRestart | TaskModel | TaskEdit => {}
             FindNext => self.find(1),
             FindPrev => self.find(-1),
             FilterProject => match self.selected_project_name() {
@@ -827,9 +842,87 @@ impl App {
     async fn run_popup_cmd(&mut self, c: popups::PopupCmd) -> Result<()> {
         use popups::PopupCmd::*;
         match c {
+            StopAddr(addr) => {
+                let engine = self.engine.clone();
+                self.spawn("stop", async move {
+                    cmd::task::stop(&engine, &Address::parse(&addr)?, &cmd::quiet()).await?;
+                    Ok(format!("stopped {addr}"))
+                });
+            }
+            RestartAddr(addr) => {
+                let engine = self.engine.clone();
+                self.spawn("restart", async move {
+                    cmd::task::restart(
+                        &engine,
+                        &Address::parse(&addr)?,
+                        None,
+                        None,
+                        true,
+                        &cmd::quiet(),
+                    )
+                    .await?;
+                    Ok(format!("restarted {addr}"))
+                });
+            }
+            AddAgent(task) => {
+                let engine = self.engine.clone();
+                self.spawn("agent", async move {
+                    let c = cmd::task::add_agent(
+                        &engine,
+                        cmd::task::AddAgentOpts {
+                            task,
+                            ..Default::default()
+                        },
+                        &cmd::quiet(),
+                    )
+                    .await?;
+                    Ok(format!("added {}", c.address))
+                });
+            }
+            SetModel { address, model } => {
+                let engine = self.engine.clone();
+                self.spawn("model", async move {
+                    cmd::task::set_model(
+                        &engine,
+                        &Address::parse(&address)?,
+                        &model,
+                        true,
+                        &cmd::quiet(),
+                    )
+                    .await?;
+                    Ok(format!("{address} now on {model}"))
+                });
+            }
+            SetContext { task, context } => {
+                self.spawn("edit", async move {
+                    cmd::task::edit(&task, None, Some(&context))?;
+                    Ok(format!("{task}: context saved"))
+                });
+            }
+            CloseAddr(plan) => {
+                let engine = self.engine.clone();
+                self.spawn("close", async move {
+                    cmd::close_addr::apply(&engine, &plan, &cmd::quiet()).await?;
+                    Ok(if plan.parks {
+                        format!("closed {} ({} is parked)", plan.address, plan.task.name)
+                    } else {
+                        format!("closed {}", plan.address)
+                    })
+                });
+            }
+            CloseAddrForce(addr) => {
+                let engine = self.engine.clone();
+                self.spawn("close", async move {
+                    let plan =
+                        cmd::close_addr::plan(&engine, &Address::parse(&addr)?, true).await?;
+                    cmd::close_addr::apply(&engine, &plan, &cmd::quiet()).await?;
+                    Ok(format!("closed {addr} (forced)"))
+                });
+            }
             SetFilter(s) => self.tabs.state_mut(self.tab).filter = s,
             SetProject(p) => self.set_project(p),
             StartReview { id, task, machine } => self.start_review_task(id, task, machine),
+            SetScope(kind, v) => self.set_scope(kind, v),
             RunCommand(line) => {
                 // `:project [name]` is handled in-process (it is TUI state, not a subcommand).
                 let words = shell_words::split(&line)?;
@@ -901,6 +994,15 @@ impl App {
                 let target = self.selected_send_target();
                 let engine = self.engine.clone();
                 let cfg = self.cfg.clone();
+                if let Some(addr) = tabs::selected(self).and_then(|n| n.address()) {
+                    self.spawn("send", async move {
+                        let msg = SendMsg { text, model, mode };
+                        cmd::task::send(&engine, &Address::parse(&addr)?, &msg, &cmd::quiet())
+                            .await?;
+                        Ok(format!("sent to {addr}"))
+                    });
+                    return Ok(());
+                }
                 match target {
                     Some(row) if row.machine.is_some() => self.spawn("send", async move {
                         let t = cmd::remote_task::find_by_pane(
@@ -967,7 +1069,7 @@ impl App {
                     if let Ok(reg) = fleet_core::registry::Registry::open() {
                         for t in reg.open_tasks().unwrap_or_default() {
                             if t.machine_id == r.id {
-                                reg.close(&t.slug).ok();
+                                reg.close(&t.workspace_id).ok();
                             }
                         }
                     }
@@ -1277,40 +1379,11 @@ impl App {
                 .project(&t.repo)
                 .map(|p| p.base.clone())
                 .unwrap_or_else(|| "main".into());
-            self.run_tty("diff", async move {
+            // Through the machine's process host (a `diff` window), then attached.
+            self.spawn("diff", async move {
                 let r = cmd::remote_task::reach(&cfg, t)?;
-                r.adapter.resume(&r.task.machine_id).await.ok();
-                let path = r.task.path.to_string_lossy().into_owned();
-                let c = format!(
-                    "nvim -c 'DiffviewOpen origin/{base}' || git diff origin/{base} | less -R"
-                );
-                r.on()
-                    .run(
-                        &[
-                            "tmux",
-                            "new-window",
-                            "-t",
-                            &r.task.tmux_session,
-                            "-n",
-                            "diff",
-                            "-c",
-                            &path,
-                            &c,
-                        ],
-                        None,
-                    )
-                    .await?;
-                r.adapter
-                    .tty_command(
-                        &r.task.machine_id,
-                        &[
-                            "tmux".into(),
-                            "attach".into(),
-                            "-t".into(),
-                            r.task.tmux_session.clone(),
-                        ],
-                    )
-                    .await
+                cmd::remote_task::diff(&r, &base).await?;
+                Ok("diff opened".into())
             });
             return;
         }
@@ -1342,6 +1415,26 @@ impl App {
                         vec![]
                     };
                     ad.tty_command(&r.id, &sh).await
+                });
+            }
+            Action::MachineCreds => {
+                if m.row.provider == "local" {
+                    self.set_status(
+                        format!("{name} is this computer; it already has its credentials"),
+                        true,
+                    );
+                    return;
+                }
+                self.spawn("credentials", async move {
+                    let r = cmd::creds::push(&cfg, Some(&name)).await?;
+                    let p = r
+                        .into_iter()
+                        .next()
+                        .ok_or_else(|| anyhow::anyhow!("no machine {name}"))?;
+                    match p.result {
+                        Ok(r) => Ok(format!("credentials on {}: {}", p.machine, r.label())),
+                        Err(e) => anyhow::bail!("credentials on {}: {e}", p.machine),
+                    }
                 });
             }
             Action::MachineDelete => {
@@ -1436,10 +1529,106 @@ impl App {
 
     pub fn set_machine_scope(&mut self, s: tabs::MachineScope) {
         self.tabs.machine = s;
+        if let Some(t) = &self.tabs.task {
+            if !self.scopable_tasks().contains(t) {
+                self.tabs.task = None;
+            }
+        }
         for t in Tab::ALL {
             self.tabs.state_mut(t).selected = 0;
         }
         self.set_status(format!("machine: {}", self.tabs.machine.label()), false);
+    }
+
+    /// `] s` / `[ s`: all → needs you → … → merged → all, on this tab.
+    fn cycle_status(&mut self, dir: i32) {
+        let mut all: Vec<Option<StatusFilter>> = vec![None];
+        all.extend(StatusFilter::ALL.iter().copied().map(Some));
+        let cur = all
+            .iter()
+            .position(|s| *s == self.prefs(self.tab).status)
+            .unwrap_or(0) as i32;
+        let next = all[(cur + dir).rem_euclid(all.len() as i32) as usize];
+        self.set_status_filter(next);
+    }
+
+    pub fn set_status_filter(&mut self, s: Option<StatusFilter>) {
+        self.update_prefs(|p| p.status = s);
+        let s = s.map(|s| s.label()).unwrap_or("all");
+        self.set_status(format!("status: {s}"), false);
+    }
+
+    /// The open fleet tasks the task scope cycles through: those in the project and machine
+    /// scopes, by name.
+    pub fn scopable_tasks(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .fleet
+            .task_views
+            .iter()
+            .filter(|t| !t.untracked)
+            .filter(|t| {
+                self.tabs
+                    .project
+                    .as_deref()
+                    .is_none_or(|p| t.project.as_deref() == Some(p))
+            })
+            .filter(|t| {
+                t.workspaces.is_empty()
+                    || t.workspaces.iter().any(|w| {
+                        tabs::in_machine_scope(self, w.remote.then_some(w.machine_name.as_str()))
+                    })
+            })
+            .map(|t| t.name.clone())
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    /// Apply a filter-picker choice.
+    pub fn set_scope(&mut self, kind: crate::tui::popups::ScopeKind, v: Option<String>) {
+        use crate::tui::popups::ScopeKind;
+        match kind {
+            ScopeKind::Project => self.set_project(v),
+            ScopeKind::Task => self.set_task_scope(v),
+            ScopeKind::Machine => self.set_machine_scope(match v {
+                None => tabs::MachineScope::All,
+                Some(p) => match p.strip_prefix("provider:") {
+                    Some(p) => tabs::MachineScope::Provider(p.to_string()),
+                    None => tabs::MachineScope::Machine(p),
+                },
+            }),
+            ScopeKind::Status => self.set_status_filter(
+                v.and_then(|s| serde_json::from_value(serde_json::Value::String(s)).ok()),
+            ),
+        }
+    }
+
+    /// `] t` / `[ t`: task1 → task2 → … → all.
+    fn cycle_task(&mut self, dir: i32) {
+        let mut all: Vec<Option<String>> = self.scopable_tasks().into_iter().map(Some).collect();
+        if all.is_empty() {
+            self.set_status("no open task in scope".into(), true);
+            return;
+        }
+        all.push(None);
+        let cur = all
+            .iter()
+            .position(|n| *n == self.tabs.task)
+            .unwrap_or(all.len() - 1) as i32;
+        let next = (cur + dir).rem_euclid(all.len() as i32) as usize;
+        self.set_task_scope(all[next].clone());
+    }
+
+    pub fn set_task_scope(&mut self, t: Option<String>) {
+        self.tabs.task = t;
+        for t in Tab::ALL {
+            self.tabs.state_mut(t).selected = 0;
+        }
+        self.set_status(
+            format!("task: {}", self.tabs.task.as_deref().unwrap_or("all")),
+            false,
+        );
     }
 
     /// `p` / `P`: project1 → project2 → … → all.
@@ -1473,7 +1662,14 @@ impl App {
         for t in Tab::ALL {
             self.tabs.state_mut(t).selected = 0;
         }
+        // A task scope outside the new project would show nothing: drop it.
+        if let Some(t) = &self.tabs.task {
+            if !self.scopable_tasks().contains(t) {
+                self.tabs.task = None;
+            }
+        }
         self.rebuild_keymap();
+        self.save_client_state();
         self.set_status(
             format!("project: {}", self.tabs.project.as_deref().unwrap_or("all")),
             false,
@@ -1488,6 +1684,13 @@ impl App {
             };
             match &n.data {
                 tabs::NodeData::Machine(_) => self.act(Action::MachineShell).await,
+                tabs::NodeData::Task(_) if n.has_children && !n.unfolded => {
+                    tabs::expand(self);
+                    Ok(())
+                }
+                tabs::NodeData::Task(_) | tabs::NodeData::Workspace { .. } => {
+                    self.act(Action::AgentAttach).await
+                }
                 tabs::NodeData::Project { .. } | tabs::NodeData::Provider { .. } => {
                     if n.unfolded {
                         tabs::collapse(self)
@@ -1542,19 +1745,20 @@ impl App {
         if let Some(n) = tabs::selected(self) {
             if let Some(t) = self.remote_task_of(&n) {
                 let cfg = self.cfg.clone();
-                let session = t.tmux_session.clone();
+                let at = fleet_core::hosts::HostRef::new(&t.tmux_session, t.layout);
+                let name = if t.agent_id.is_some() {
+                    fleet_core::hosts::AGENT
+                } else {
+                    "term-1"
+                };
                 let tx = self.tx.clone();
                 self.run_tty("attach", async move {
                     let r = cmd::remote_task::reach(&cfg, t)?;
                     if let Some(w) = cmd::remote_task::refresh_credentials(&r).await {
                         let _ = tx.send(Msg::Status(w, true));
                     }
-                    r.adapter
-                        .tty_command(
-                            &r.task.machine_id,
-                            &["tmux".into(), "attach".into(), "-t".into(), session],
-                        )
-                        .await
+                    let argv = fleet_core::hosts::attach_argv(&at, name, None);
+                    r.adapter.tty_command(&r.task.machine_id, &argv).await
                 });
                 return Ok(());
             }
@@ -1586,9 +1790,203 @@ impl App {
         self.selected_review().map(|r| r.url.clone())
     }
 
+    /// A task verb on a task, workspace or tracked agent row. `Ok(false)` = not a task verb:
+    /// the row's other meaning applies.
+    async fn act_on_address(&mut self, a: &Action, addr: String) -> Result<bool> {
+        use Action::*;
+        let n = tabs::selected(self);
+        let task = addr.split('/').next().unwrap_or(&addr).to_string();
+        match a {
+            AgentAttach => self.attach_address(addr),
+            AgentStop => {
+                self.popup = Some(Popup::confirm(
+                    format!(
+                        "Stop {addr}? Its records, checkout and conversation stay; fleet restart {addr} brings it back."
+                    ),
+                    popups::PopupCmd::StopAddr(addr),
+                ))
+            }
+            TaskRestart => {
+                self.popup = Some(Popup::confirm(
+                    format!("Restart {addr}? Agents continue their conversations."),
+                    popups::PopupCmd::RestartAddr(addr),
+                ))
+            }
+            TaskAddAgent => {
+                self.popup = Some(Popup::confirm(
+                    format!(
+                        "Add an agent ({}) to {task}, in its own workspace?",
+                        self.cfg.defaults.agent
+                    ),
+                    popups::PopupCmd::AddAgent(task),
+                ))
+            }
+            TaskModel => {
+                let current = n
+                    .as_ref()
+                    .and_then(|n| n.agents().first().and_then(|r| r.model.clone()))
+                    .unwrap_or_default();
+                self.popup = Some(Popup::Input {
+                    title: format!("model for {addr} (it resumes its conversation)"),
+                    value: current,
+                    kind: popups::InputKind::Model(addr),
+                });
+            }
+            TaskEdit => {
+                let current = self
+                    .fleet
+                    .task_views
+                    .iter()
+                    .find(|t| t.name == task)
+                    .and_then(|t| t.context.clone())
+                    .unwrap_or_default();
+                self.popup = Some(Popup::Input {
+                    title: format!("context of {task} (every agent's brief)"),
+                    value: current,
+                    kind: popups::InputKind::Context(task),
+                });
+            }
+            AgentRename => self.popup = Some(Popup::rename(task)),
+            WorktreeClose => self.plan_close_address(addr),
+            WorktreeShell => {
+                let engine = self.engine.clone();
+                let (tx, a2) = (self.tx.clone(), addr.clone());
+                tokio::spawn(async move {
+                    let r = cmd::task::add_terminal(
+                        &engine,
+                        &Address::parse(&a2).unwrap_or_else(|_| Address::parse("x").unwrap()),
+                        false,
+                        None,
+                        None,
+                        None,
+                        &cmd::quiet(),
+                    )
+                    .await;
+                    let _ = tx.send(match r {
+                        Ok(t) => Msg::Status(format!("opened {t}"), false),
+                        Err(e) => Msg::Status(format!("new terminal: {e:#}"), true),
+                    });
+                });
+            }
+            WorktreePush => {
+                let engine = self.engine.clone();
+                self.spawn("push", async move {
+                    cmd::task::push(&engine, &Address::parse(&addr)?, &cmd::quiet()).await
+                });
+            }
+            WorktreePull => {
+                let engine = self.engine.clone();
+                self.spawn("pull", async move {
+                    cmd::task::pull(&engine, &Address::parse(&addr)?, None, false, &cmd::quiet())
+                        .await?;
+                    Ok(format!("pulled into {addr}"))
+                });
+            }
+            AgentDiff => self.diff_address(addr),
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    /// View an address: inside tmux, switch this client to it; else suspend the TUI and
+    /// attach (a sandbox workspace through its machine's terminal command).
+    fn attach_address(&mut self, addr: String) {
+        let engine = self.engine.clone();
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let plan = match Address::parse(&addr) {
+                Ok(a) => cmd::task::attach_command(&engine, &a, None).await,
+                Err(e) => Err(e),
+            };
+            let plan = match plan {
+                Ok(p) => p,
+                Err(e) => {
+                    let _ = tx.send(Msg::Status(format!("attach: {e:#}"), true));
+                    return;
+                }
+            };
+            if tmux::inside_tmux() {
+                let r = match &plan.local_target {
+                    Some(t) => tmux::attach(t).await,
+                    None => fleet_core::machines::remote::open_tty(&plan.argv, &plan.title).await,
+                };
+                let _ = tx.send(match r {
+                    Ok(()) => Msg::Status(format!("attached {addr}"), false),
+                    Err(e) => Msg::Status(format!("attach: {e:#}"), true),
+                });
+                return;
+            }
+            let argv = plan.argv;
+            let _ = tx.send(Msg::Suspend(Box::new(move || {
+                let st = std::process::Command::new(&argv[0])
+                    .args(&argv[1..])
+                    .status()?;
+                if !st.success() {
+                    anyhow::bail!("{} exited with {st}", argv[0]);
+                }
+                Ok(())
+            })));
+        });
+    }
+
+    /// `Space d` on a workspace: nvim's diff against the base, in its checkout.
+    fn diff_address(&mut self, addr: String) {
+        let ws = self
+            .fleet
+            .task_views
+            .iter()
+            .flat_map(|t| t.workspaces.iter().map(move |w| (t, w)))
+            .find(|(t, w)| w.address == addr || (t.name == addr && t.workspaces.len() == 1));
+        let Some((t, w)) = ws else {
+            self.set_status(format!("{addr}: select one workspace to diff"), true);
+            return;
+        };
+        let base = t.base.clone().unwrap_or_else(|| "main".into());
+        if w.remote {
+            let cfg = self.cfg.clone();
+            let name = w.address.clone();
+            self.spawn("diff", async move {
+                let t = cmd::remote_task::find(&name)?
+                    .ok_or_else(|| anyhow::anyhow!("{name} is not an open remote workspace"))?;
+                let r = cmd::remote_task::reach(&cfg, t)?;
+                cmd::remote_task::diff(&r, &base).await?;
+                Ok(format!("diff of {name}"))
+            });
+            return;
+        }
+        let path = w.path.clone();
+        let _ = self.tx.send(Msg::Suspend(Box::new(move || {
+            let c =
+                format!("nvim -c 'DiffviewOpen origin/{base}' || git diff origin/{base} | less -R");
+            std::process::Command::new("sh")
+                .arg("-c")
+                .arg(c)
+                .current_dir(&path)
+                .status()?;
+            Ok(())
+        })));
+    }
+
+    /// `Space x` on a task row: plan `fleet close <address>` in the background, then show it.
+    fn plan_close_address(&mut self, addr: String) {
+        let (engine, tx) = (self.engine.clone(), self.tx.clone());
+        self.set_status(format!("close {addr}: planning…"), false);
+        tokio::spawn(async move {
+            let r = match Address::parse(&addr) {
+                Ok(a) => cmd::close_addr::plan(&engine, &a, false).await,
+                Err(e) => Err(e),
+            };
+            let _ = tx.send(match r {
+                Ok(p) => Msg::AddrClosePlan(Box::new(p)),
+                Err(e) => Msg::Status(format!("close: {e:#}"), true),
+            });
+        });
+    }
+
     /// What the leader menu is about: the selected row's kind.
     pub fn row_kind(&self) -> RowKind {
         match tabs::selected(self).map(|n| n.data) {
+            Some(tabs::NodeData::Task(_)) | Some(tabs::NodeData::Workspace { .. }) => RowKind::Task,
             Some(tabs::NodeData::Agent { .. }) => RowKind::Agent,
             Some(tabs::NodeData::Worktree(_)) => RowKind::Worktree,
             Some(tabs::NodeData::Review(_)) => RowKind::Review,

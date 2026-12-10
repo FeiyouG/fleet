@@ -133,6 +133,8 @@ mod tests {
             pending: vec![],
             control_url: None,
             control_token: None,
+            agent_id: None,
+            address: None,
         }
     }
     fn review(status: ReviewStatus, ci: Ci) -> ReviewRow {

@@ -21,6 +21,8 @@ pub enum PopupCmd {
         task: Option<String>,
         machine: Option<String>,
     },
+    /// Set one scope or filter from the filter picker (`None`: clear it).
+    SetScope(ScopeKind, Option<String>),
     RunCommand(String),
     Start {
         task: String,
@@ -56,6 +58,22 @@ pub enum PopupCmd {
     /// Close a task; `plan.force` says whether blockers were overridden.
     Close(Box<ClosePlan>),
     ApplyGc(GcPlan),
+    // ── task verbs, by address (spec: task-ui, "Create and steer from the UI") ──
+    StopAddr(String),
+    RestartAddr(String),
+    AddAgent(String),
+    SetModel {
+        address: String,
+        model: String,
+    },
+    SetContext {
+        task: String,
+        context: String,
+    },
+    /// `fleet close <address>` with the plan the user saw.
+    CloseAddr(Box<fleet_core::cmd::close_addr::AddrPlan>),
+    /// The same close again with `--force` (re-planned, then applied).
+    CloseAddrForce(String),
 }
 
 pub enum Popup {
@@ -74,6 +92,8 @@ pub enum Popup {
     Start(StartForm),
     /// Everything `w x` would remove, its blockers, and (once `F` is pressed) force.
     Close(Box<ClosePlan>),
+    /// `fleet close <address>`: its plan; `y` applies it, `F` forces a blocked one.
+    CloseAddr(Box<fleet_core::cmd::close_addr::AddrPlan>),
     Message(MessageForm),
     Gc {
         plan: GcPlan,
@@ -91,6 +111,56 @@ pub enum Popup {
         options: Vec<String>,
         selected: usize,
     },
+    /// The filter picker (`Space v f`): every project, task, machine and status, narrowed
+    /// as the user types.
+    ScopePick {
+        query: String,
+        options: Vec<ScopeOption>,
+        selected: usize,
+    },
+}
+
+/// What a filter-picker entry scopes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScopeKind {
+    Project,
+    Task,
+    Machine,
+    Status,
+}
+
+impl ScopeKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            ScopeKind::Project => "project",
+            ScopeKind::Task => "task",
+            ScopeKind::Machine => "machine",
+            ScopeKind::Status => "status",
+        }
+    }
+}
+
+/// One entry of the filter picker. `value` `None` clears that kind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScopeOption {
+    pub kind: ScopeKind,
+    pub value: Option<String>,
+    pub label: String,
+    /// It is the scope now.
+    pub current: bool,
+}
+
+/// The entries matching `query`: every word must appear in `kind label`.
+pub fn scope_matches<'a>(options: &'a [ScopeOption], query: &str) -> Vec<&'a ScopeOption> {
+    let q = query.to_lowercase();
+    let words: Vec<&str> = q.split_whitespace().collect();
+    options
+        .iter()
+        .filter(|o| {
+            let hay = format!("{} {}", o.kind.label(), o.label).to_lowercase();
+            words.iter().all(|w| hay.contains(w))
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone)]
@@ -99,6 +169,10 @@ pub enum InputKind {
     Command,
     Rename(String),
     TmuxRename(String),
+    /// A new model for the agent at this address.
+    Model(String),
+    /// A task's context.
+    Context(String),
 }
 
 pub struct StartForm {
@@ -364,6 +438,90 @@ impl Popup {
             selected: 0,
         }
     }
+    /// The filter picker, with what is scoped now marked.
+    pub fn scope(app: &App) -> Popup {
+        use fleet_core::views::StatusFilter;
+        let mut options = vec![];
+        let mut add = |kind, value: Option<String>, label: String, current: bool| {
+            options.push(ScopeOption {
+                kind,
+                value,
+                label,
+                current,
+            })
+        };
+        let t = &app.tabs;
+        add(
+            ScopeKind::Project,
+            None,
+            "all projects".into(),
+            t.project.is_none(),
+        );
+        for p in &app.cfg.projects {
+            let cur = t.project.as_deref() == Some(p.name.as_str());
+            add(
+                ScopeKind::Project,
+                Some(p.name.clone()),
+                p.name.clone(),
+                cur,
+            );
+        }
+        add(ScopeKind::Task, None, "all tasks".into(), t.task.is_none());
+        for n in app.scopable_tasks() {
+            let cur = t.task.as_deref() == Some(n.as_str());
+            add(ScopeKind::Task, Some(n.clone()), n, cur);
+        }
+        use super::tabs::MachineScope;
+        add(
+            ScopeKind::Machine,
+            None,
+            "all machines".into(),
+            t.machine == MachineScope::All,
+        );
+        let mut providers: Vec<String> = vec![];
+        for m in &app.fleet.machines {
+            if !providers.contains(&m.row.provider) {
+                providers.push(m.row.provider.clone());
+            }
+        }
+        for p in providers {
+            let cur = t.machine == MachineScope::Provider(p.clone());
+            add(
+                ScopeKind::Machine,
+                Some(format!("provider:{p}")),
+                format!("every {p} machine"),
+                cur,
+            );
+        }
+        for m in &app.fleet.machines {
+            let cur = t.machine == MachineScope::Machine(m.row.name.clone());
+            add(
+                ScopeKind::Machine,
+                Some(m.row.name.clone()),
+                m.row.name.clone(),
+                cur,
+            );
+        }
+        let status = app.prefs(app.tab).status;
+        add(
+            ScopeKind::Status,
+            None,
+            "all statuses".into(),
+            status.is_none(),
+        );
+        for s in StatusFilter::ALL {
+            let v = serde_json::to_value(s)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_string));
+            add(ScopeKind::Status, v, s.label().into(), status == Some(s));
+        }
+        Popup::ScopePick {
+            query: String::new(),
+            options,
+            selected: 0,
+        }
+    }
+
     pub fn project(cfg: &Config, current: Option<String>) -> Popup {
         let mut options: Vec<Option<String>> =
             cfg.projects.iter().map(|p| Some(p.name.clone())).collect();
@@ -496,6 +654,17 @@ pub fn handle(p: Popup, ev: &KeyEvent, app: &mut App) -> Outcome {
                                 Outcome::Submit(PopupCmd::TmuxRename { old, new: v })
                             }
                         }
+                        InputKind::Model(address) => {
+                            if v.is_empty() {
+                                Outcome::Close
+                            } else {
+                                Outcome::Submit(PopupCmd::SetModel { address, model: v })
+                            }
+                        }
+                        InputKind::Context(task) => Outcome::Submit(PopupCmd::SetContext {
+                            task,
+                            context: value,
+                        }),
                     }
                 }
                 KeyCode::Backspace => {
@@ -530,6 +699,16 @@ pub fn handle(p: Popup, ev: &KeyEvent, app: &mut App) -> Outcome {
                 Outcome::Close
             }
             _ => Outcome::Keep(Popup::Confirm { text, cmd }),
+        },
+        Popup::CloseAddr(plan) => match ev.code {
+            KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('q') => Outcome::Close,
+            KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter if !plan.blocked() => {
+                Outcome::Submit(PopupCmd::CloseAddr(plan))
+            }
+            KeyCode::Char('F') if plan.blocked() => {
+                Outcome::Submit(PopupCmd::CloseAddrForce(plan.address.clone()))
+            }
+            _ => Outcome::Keep(Popup::CloseAddr(plan)),
         },
         Popup::Close(plan) => {
             let (out, err) = close_keys(plan, ev.code);
@@ -655,6 +834,43 @@ pub fn handle(p: Popup, ev: &KeyEvent, app: &mut App) -> Outcome {
                 selected,
             }),
         },
+        Popup::ScopePick {
+            mut query,
+            options,
+            mut selected,
+        } => {
+            let ctrl = ev.modifiers.contains(KeyModifiers::CONTROL);
+            let n = scope_matches(&options, &query).len();
+            match ev.code {
+                KeyCode::Esc => return Outcome::Close,
+                KeyCode::Enter => {
+                    return match scope_matches(&options, &query).get(selected) {
+                        Some(o) => Outcome::Submit(PopupCmd::SetScope(o.kind, o.value.clone())),
+                        None => Outcome::Close,
+                    }
+                }
+                KeyCode::Down => selected = (selected + 1).min(n.saturating_sub(1)),
+                KeyCode::Char('n' | 'j') if ctrl => {
+                    selected = (selected + 1).min(n.saturating_sub(1))
+                }
+                KeyCode::Up => selected = selected.saturating_sub(1),
+                KeyCode::Char('p' | 'k') if ctrl => selected = selected.saturating_sub(1),
+                KeyCode::Backspace => {
+                    query.pop();
+                    selected = 0;
+                }
+                KeyCode::Char(c) if !ctrl => {
+                    query.push(c);
+                    selected = 0;
+                }
+                _ => {}
+            }
+            Outcome::Keep(Popup::ScopePick {
+                query,
+                options,
+                selected,
+            })
+        }
         Popup::Start(mut form) => {
             let ctrl = ev.modifiers.contains(KeyModifiers::CONTROL);
             let dir = form.repo_dir(&app.cfg);
@@ -1114,8 +1330,45 @@ pub fn draw(f: &mut Frame, area: Rect, p: &Popup, app: &App) {
                 rect,
             );
         }
+        Popup::CloseAddr(plan) => {
+            let mut lines: Vec<Line> = plan
+                .lines()
+                .into_iter()
+                .map(|l| {
+                    if l.trim_start().starts_with('✗') || l.starts_with("refused") {
+                        Line::from(Span::styled(l, Style::default().fg(Color::Red)))
+                    } else {
+                        Line::from(l)
+                    }
+                })
+                .collect();
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(
+                if plan.blocked() {
+                    "F = close anyway (the red items are lost) · Esc = cancel"
+                } else {
+                    "y / Enter = close · Esc = cancel"
+                },
+                dim(),
+            )));
+            let h = (lines.len() as u16 + 2).min(area.height.saturating_sub(2));
+            let rect = centered(area, 90, h);
+            f.render_widget(Clear, rect);
+            f.render_widget(
+                Paragraph::new(lines)
+                    .wrap(Wrap { trim: false })
+                    .block(frame_block("close")),
+                rect,
+            );
+        }
         Popup::Confirm { text, .. } => {
-            let rect = centered(area, 70, 5);
+            // Tall enough for the wrapped text, the blank line and the hint, plus borders.
+            let inner = 68usize;
+            let rows: usize = text
+                .lines()
+                .map(|l| l.chars().count().div_ceil(inner).max(1))
+                .sum();
+            let rect = centered(area, 70, rows as u16 + 4);
             f.render_widget(Clear, rect);
             f.render_widget(
                 Paragraph::new(vec![
@@ -1205,6 +1458,57 @@ pub fn draw(f: &mut Frame, area: Rect, p: &Popup, app: &App) {
                 ),
                 rect,
             );
+        }
+        Popup::ScopePick {
+            query,
+            options,
+            selected,
+        } => {
+            let shown = scope_matches(options, query);
+            let height = (shown.len() as u16).clamp(1, 18);
+            let rect = centered(area, 60, height + 4);
+            f.render_widget(Clear, rect);
+            let block = frame_block("filter · type to narrow · Enter set · Esc cancel");
+            let inner = block.inner(rect);
+            f.render_widget(block, rect);
+            let rows = Layout::vertical([Constraint::Length(2), Constraint::Min(1)]).split(inner);
+            f.render_widget(
+                Paragraph::new(Line::from(vec![
+                    Span::styled("› ", accent()),
+                    Span::raw(query.clone()),
+                    Span::styled("▏", dim()),
+                ])),
+                rows[0],
+            );
+            let first = selected.saturating_sub(height as usize - 1);
+            let items: Vec<ListItem> = shown
+                .iter()
+                .enumerate()
+                .skip(first)
+                .take(height as usize)
+                .map(|(i, o)| {
+                    let style = if i == *selected {
+                        Style::default().add_modifier(Modifier::REVERSED)
+                    } else {
+                        Style::default()
+                    };
+                    ListItem::new(Line::from(vec![
+                        Span::styled(format!(" {:<8}", o.kind.label()), dim().patch(style)),
+                        Span::styled(
+                            format!("{}{}", o.label, if o.current { "  •" } else { "" }),
+                            style,
+                        ),
+                    ]))
+                })
+                .collect();
+            if items.is_empty() {
+                f.render_widget(
+                    Paragraph::new(Span::styled(" nothing matches", dim())),
+                    rows[1],
+                );
+            } else {
+                f.render_widget(List::new(items), rows[1]);
+            }
         }
         Popup::ProjectPick { options, selected } => {
             let items: Vec<ListItem> = options
@@ -1536,6 +1840,33 @@ mod tests {
     use fleet_core::config::Project;
 
     #[test]
+    fn the_filter_picker_narrows_by_every_word() {
+        let o = |kind, label: &str| ScopeOption {
+            kind,
+            value: Some(label.into()),
+            label: label.into(),
+            current: false,
+        };
+        let all = vec![
+            o(ScopeKind::Project, "fleet"),
+            o(ScopeKind::Task, "fix-limit"),
+            o(ScopeKind::Machine, "laptop"),
+            o(ScopeKind::Status, "working"),
+        ];
+        assert_eq!(scope_matches(&all, "").len(), 4);
+        let m = scope_matches(&all, "lap");
+        assert_eq!(m.len(), 1);
+        assert_eq!(m[0].kind, ScopeKind::Machine);
+        // The kind is searchable too: "task fix" finds the task, not the project.
+        let t = scope_matches(&all, "TASK fix");
+        assert_eq!(
+            t.iter().map(|o| o.kind).collect::<Vec<_>>(),
+            vec![ScopeKind::Task]
+        );
+        assert!(scope_matches(&all, "nope").is_empty());
+    }
+
+    #[test]
     fn paste_normalises_line_endings_and_keeps_every_line() {
         assert_eq!(normalise_paste("a\r\nb\rc\n"), "a\nb\nc\n");
         let mut ta = TextArea::default();
@@ -1614,6 +1945,8 @@ mod tests {
                 pending: vec![],
                 control_url: None,
                 control_token: None,
+                agent_id: None,
+                address: None,
             },
         );
         let Popup::Message(f) = paste(m, "a\r\nb") else {

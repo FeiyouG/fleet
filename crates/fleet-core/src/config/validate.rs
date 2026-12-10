@@ -143,33 +143,61 @@ pub fn check(cfg: &Config) -> Issues {
                 "machines.{name}.credentials: not pushed to a `local` machine (this computer already has them)"
             ));
         }
-        // A pushed credential needs somewhere to go on the machine.
-        for c in &listed {
-            let no_target = cfg
-                .credentials
-                .get(c)
-                .and_then(|d| crate::credentials::adapters::resolve(c, d).ok())
-                .map(|r| r.credential.targets.is_empty())
-                .unwrap_or(false);
-            if no_target {
+        // Resolved targets of the listed credentials (definition errors are reported above).
+        let resolved: Vec<(String, crate::credentials::Targets)> = listed
+            .iter()
+            .filter_map(|c| {
+                let d = cfg.credentials.get(c)?;
+                let r = crate::credentials::adapters::resolve(c, d).ok()?;
+                Some((c.clone(), r.credential.targets))
+            })
+            .collect();
+        let files = m.files.clone().unwrap_or_default();
+        let secrets = m.secrets.clone().unwrap_or_default();
+        let mut paths: BTreeMap<String, String> = BTreeMap::new();
+        let mut envs: BTreeMap<String, String> = BTreeMap::new();
+        let mut hosts: BTreeMap<String, String> = BTreeMap::new();
+        for (c, t) in &resolved {
+            // A pushed credential needs somewhere to go on the machine.
+            if t.is_empty() {
                 i.fatal.push(format!(
-                    "machines.{name}.credentials: \"{c}\" has no target; give credentials.{c} env = \"VAR\" and/or path = \"home/relative/path\""
+                    "machines.{name}.credentials: \"{c}\" has no target; give credentials.{c} env = \"VAR\", path = \"home/relative/path\" and/or git = \"host\""
                 ));
             }
-        }
-        // A credential and an InstaBox file secret writing the same file: two sources for one
-        // file, and fleet would move the provider's mounted copy aside.
-        let files = m.files.clone().unwrap_or_default();
-        for c in &listed {
-            let path = cfg
-                .credentials
-                .get(c)
-                .and_then(|d| crate::credentials::adapters::resolve(c, d).ok())
-                .and_then(|r| r.credential.targets.path);
-            if let Some(p) = path.filter(|p| files.contains_key(p)) {
-                i.fatal.push(format!(
-                    "machines.{name}: credential \"{c}\" and files both write ~/{p}; remove one (credentials replaces files)"
-                ));
+            if let Some(p) = &t.path {
+                // A credential and an InstaBox file secret writing the same file: two sources
+                // for one file, and fleet would move the provider's mounted copy aside.
+                if files.contains_key(p) {
+                    i.fatal.push(format!(
+                        "machines.{name}: credential \"{c}\" and files both write ~/{p}; remove one (credentials replaces files)"
+                    ));
+                }
+                if let Some(other) = paths.insert(p.clone(), c.clone()) {
+                    i.fatal.push(format!(
+                        "machines.{name}.credentials: \"{other}\" and \"{c}\" both write ~/{p}"
+                    ));
+                }
+            }
+            if let Some(e) = &t.env {
+                // The pushed value would replace the proxy's placeholder in every shell, so
+                // the agent would see the real token the proxy secret exists to hide.
+                if secrets.contains(e) {
+                    i.fatal.push(format!(
+                        "machines.{name}: credential \"{c}\" exports ${e}, which is also a proxy secret in secrets; the pushed value would replace the placeholder, so remove one"
+                    ));
+                }
+                if let Some(other) = envs.insert(e.clone(), c.clone()) {
+                    i.fatal.push(format!(
+                        "machines.{name}.credentials: \"{other}\" and \"{c}\" both export ${e}"
+                    ));
+                }
+            }
+            for h in &t.git {
+                if let Some(other) = hosts.insert(h.clone(), c.clone()) {
+                    i.fatal.push(format!(
+                        "machines.{name}.credentials: \"{other}\" and \"{c}\" both answer git for {h}"
+                    ));
+                }
             }
         }
         if let Some(k) = &m.api_key {
@@ -181,6 +209,13 @@ pub fn check(cfg: &Config) -> Issues {
             if m.provider.as_deref() == Some("local") {
                 i.warnings.push(format!(
                     "machines.{name}.api_key: a `local` machine has no API"
+                ));
+            }
+            // fleet's own key reaches every machine of the provider account: an agent holding
+            // it could create, read and delete all of them.
+            if listed.contains(k) {
+                i.warnings.push(format!(
+                    "machines.{name}: \"{k}\" is both the api_key and pushed to the machines, so every agent holds the key to all of them; push a separate restricted key instead"
                 ));
             }
         }
@@ -227,6 +262,13 @@ pub fn check(cfg: &Config) -> Issues {
             Some(p) => format!(" (project {})", p.name),
         };
         let mut by_key: BTreeMap<String, String> = BTreeMap::new();
+        for (name, _) in cfg.tasks_for(scope) {
+            if RESERVED_PRESETS.contains(&name.as_str()) {
+                i.fatal.push(format!(
+                    "preset name \"{name}\" is reserved{where_} (it is a `fleet task` verb); rename it"
+                ));
+            }
+        }
         for (name, r) in cfg.tasks_for(scope) {
             match r {
                 Err(e) if cfg.agents.is_empty() => {
@@ -304,7 +346,7 @@ pub fn skill_name(path: &Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
-fn on_path(bin: &str) -> bool {
+pub fn on_path(bin: &str) -> bool {
     if bin.contains('/') {
         return Path::new(bin).exists();
     }
@@ -313,12 +355,16 @@ fn on_path(bin: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Preset names that would clash with `fleet task <verb>` while `fleet task <preset>` works.
+pub const RESERVED_PRESETS: &[&str] = &["edit", "rename", "reopen", "gc", "adopt"];
+
 // ───────────────────────── unknown keys ─────────────────────────
 
 const TOP: &[&str] = &[
     "defaults",
     "agents",
     "tasks",
+    "presets",
     "keys",
     "projects",
     "machines",
@@ -326,7 +372,16 @@ const TOP: &[&str] = &[
     "server",
     "agent_args",
 ];
-const CREDENTIAL: &[&str] = &["cmd", "file", "from_env", "env", "path", "strip_refresh"];
+const CREDENTIAL: &[&str] = &[
+    "cmd",
+    "file",
+    "from_env",
+    "env",
+    "path",
+    "git",
+    "git_user",
+    "strip_refresh",
+];
 const SERVER: &[&str] = &[
     "enabled",
     "auto_start",
@@ -334,12 +389,17 @@ const SERVER: &[&str] = &[
     "unattached_refresh_secs",
     "listen",
     "review_detail_cache",
+    "credentials_secs",
 ];
 const DEFAULTS: &[&str] = &[
     "agent",
     "machine",
     "mode",
     "left_pane",
+    "terminal",
+    "preset",
+    "brief",
+    "brief_review",
     "nvim_pane",
     "notify",
     "refresh_secs",
@@ -394,6 +454,7 @@ const PROJECT: &[&str] = &[
     "defaults",
     "agents",
     "tasks",
+    "presets",
     "keys",
 ];
 

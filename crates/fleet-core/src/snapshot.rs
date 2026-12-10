@@ -240,7 +240,8 @@ impl Engine {
         // Remote tasks become ordinary rows tagged with their machine.
         let rows: Vec<crate::machines::MachineRow> =
             machines.iter().map(|m| m.row.clone()).collect();
-        let (r_agents, r_worktrees) = crate::machines::state::remote_rows(&remote_tasks, &rows);
+        let (r_agents, r_worktrees, remote_ws) =
+            crate::machines::state::remote_rows(&remote_tasks, &rows);
         agents.extend(r_agents);
         worktrees.extend(r_worktrees);
         warnings.extend(rm_errs);
@@ -292,20 +293,21 @@ impl Engine {
         });
         fleet.reviews_fetched_at = fetched_at;
         fleet.machines = machines;
-        fleet.tasks = Registry::open()
-            .and_then(|r| r.open_tasks())
-            .unwrap_or_default()
-            .into_iter()
-            .map(|t| crate::model::TaskBrief {
-                slug: t.slug,
-                preset: t.task,
-                machine: t.machine,
-                machine_id: t.machine_id,
-                path: t.path,
-                tmux_session: t.tmux_session,
-                created_at: Some(t.created_at),
-            })
-            .collect();
+        fleet.remote_ws = remote_ws;
+        match Registry::open() {
+            Ok(reg) => {
+                let rec = crate::taskview::Records::load(&reg);
+                for (agent, conv) in crate::taskview::build(&mut fleet, &rec) {
+                    reg.set_conversation(&agent, &conv).ok();
+                }
+                fleet.tasks = briefs(&fleet.task_views);
+                match reg.project_order() {
+                    Ok(p) => fleet.projects = p,
+                    Err(e) => warnings.push(format!("project order: {e:#}")),
+                }
+            }
+            Err(e) => warnings.push(format!("registry: {e:#}")),
+        }
         fleet.warnings = warnings;
         fleet
     }
@@ -512,6 +514,27 @@ impl Engine {
         self.merged.lock().await.clear();
         self.fetch_reviews().await;
     }
+}
+
+/// One [`TaskBrief`](crate::model::TaskBrief) per fleet workspace (the older views' list).
+pub fn briefs(views: &[crate::model::TaskView]) -> Vec<crate::model::TaskBrief> {
+    views
+        .iter()
+        .filter(|t| !t.untracked)
+        .flat_map(|t| {
+            t.workspaces.iter().map(move |w| crate::model::TaskBrief {
+                slug: t.name.clone(),
+                preset: t.preset.clone(),
+                machine: w.machine.clone(),
+                machine_id: w.machine_id.clone(),
+                path: w.path.clone(),
+                tmux_session: w.host.clone(),
+                created_at: t.created_at,
+                workspace: w.name.clone(),
+                address: w.address.clone(),
+            })
+        })
+        .collect()
 }
 
 /// `pid -> pane title` for every agent process whose ancestor is a tmux pane shell.

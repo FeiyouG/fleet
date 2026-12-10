@@ -25,15 +25,28 @@ export const activityTone = (a: Activity): Tone =>
 
 export type Tone = "warn" | "info" | "muted" | "dim" | "bad" | "good" | "merged" | "paused";
 
+// "warn" is the signal colour: it means "this needs you", the one thing the app shouts about.
 export const toneClass: Record<Tone, string> = {
-  warn: "text-amber-400",
-  info: "text-cyan-400",
-  muted: "text-zinc-400",
-  dim: "text-zinc-600",
-  bad: "text-red-400",
-  good: "text-emerald-400",
-  merged: "text-violet-400",
-  paused: "text-sky-400",
+  warn: "text-signal",
+  info: "text-scan",
+  muted: "text-ink-2",
+  dim: "text-ink-3",
+  bad: "text-bad",
+  good: "text-ok",
+  merged: "text-merged",
+  paused: "text-ink-2",
+};
+
+/** The same tones as a background tint, for status lights and chips. */
+export const toneBg: Record<Tone, string> = {
+  warn: "bg-signal",
+  info: "bg-scan",
+  muted: "bg-ink-2",
+  dim: "bg-ink-3",
+  bad: "bg-bad",
+  good: "bg-ok",
+  merged: "bg-merged",
+  paused: "bg-ink-2",
 };
 
 export const overallInfo: Record<Overall, { glyph: string; label: string; tone: Tone }> = {
@@ -92,4 +105,26 @@ export function ago(iso: string | null | undefined, now = Date.now()): string {
   if (s < 3600) return `${Math.floor(s / 60)}m`;
   if (s < 86400) return `${Math.floor(s / 3600)}h`;
   return `${Math.floor(s / 86400)}d`;
+}
+
+/** A task's rolled-up state (crates/fleet-core/src/model.rs `TaskState`). */
+export const taskStateInfo: Record<
+  import("@/api/types").TaskState,
+  { glyph: string; label: string; tone: Tone }
+> = {
+  needs_you: { glyph: "◆", label: "Needs you", tone: "warn" },
+  failed: { glyph: "✕", label: "Failed", tone: "bad" },
+  ready: { glyph: "✓", label: "Ready", tone: "good" },
+  merged: { glyph: "⌁", label: "Merged", tone: "merged" },
+  working: { glyph: "●", label: "Working", tone: "info" },
+  idle: { glyph: "○", label: "Idle", tone: "muted" },
+  parked: { glyph: "▫", label: "Parked", tone: "dim" },
+  stopped: { glyph: "■", label: "Stopped", tone: "dim" },
+};
+
+/** An agent record's state in words: its stop reason, else its activity. */
+export function agentStateLabel(a: { stopped: string | null; activity: Activity; paused?: boolean }): string {
+  if (a.stopped) return a.stopped;
+  if (a.paused) return `paused (${activityLabel[a.activity]})`;
+  return activityLabel[a.activity];
 }

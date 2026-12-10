@@ -68,6 +68,15 @@ describe("organise", () => {
     ]);
   });
 
+  it("titles statuses in sentence case and keeps machine and project names as they are", () => {
+    const titles = (g: "status" | "machine" | "project", rs = rows) =>
+      organise(rs, { ...defaultPrefs(), group: g }, projects, "laptop").map((x) => x.title);
+    expect(titles("status")).toEqual(["Needs you", "Working", "Merged"]);
+    const named = [row("b1", "fleet", "idle", "MacBook"), row("b2", null, "idle", "instabox-signup")];
+    expect(titles("machine", named)).toEqual(["instabox-signup", "MacBook"]);
+    expect(titles("project", named)).toEqual(["monid", "fleet", "Outside projects"]);
+  });
+
   it("filters by status and sorts by created, newest first", () => {
     const p = { ...defaultPrefs(), group: "none" as const, sort: "created" as const };
     expect(shape(organise(rows, p, projects, "laptop"))[0][1]).toEqual(["a2", "a4", "a1", "a3"]);

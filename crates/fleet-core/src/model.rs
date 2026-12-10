@@ -9,7 +9,7 @@ use std::path::PathBuf;
 // ───────────────────────── collector rows ─────────────────────────
 
 /// One tmux pane. `pid` is the pane's shell pid (ancestor of whatever runs in it).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct PaneRow {
     /// The machine it is on; `None` = this computer.
     #[serde(default)]
@@ -32,7 +32,19 @@ impl PaneRow {
 }
 
 /// What an agent is doing right now, as far as we can tell.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Serialize,
+    Deserialize,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Activity {
     /// A Plannotator server is up inside the agent process: a plan awaits you.
@@ -86,7 +98,7 @@ impl Activity {
 }
 
 /// One running agent process (opencode today).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct AgentRow {
     /// The machine it runs on; `None` = this computer.
     #[serde(default)]
@@ -122,9 +134,15 @@ pub struct AgentRow {
     /// Bearer token for `control_url`. Never serialised (`fleet status --json` is public).
     #[serde(skip)]
     pub control_token: Option<String>,
+    /// The agent record this process runs (fleet-started), filled by the task layer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    /// Its address (`task/workspace`), when fleet started it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Ci {
     Passed,
@@ -144,7 +162,7 @@ impl Ci {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ReviewStatus {
     Draft,
@@ -175,7 +193,7 @@ impl ReviewStatus {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct Threads {
     pub total: u32,
     pub resolved: u32,
@@ -183,7 +201,7 @@ pub struct Threads {
 }
 
 /// One review (MR on GitLab, PR on GitHub).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct ReviewRow {
     /// `gitlab:group/project`
     pub source: String,
@@ -205,7 +223,7 @@ pub struct ReviewRow {
     pub updated_at: Option<DateTime<Utc>>,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Sync {
     Synced,
@@ -218,7 +236,7 @@ pub enum Sync {
 }
 
 /// One git worktree (the main clone included).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct WorktreeRow {
     /// The machine it is on; `None` = this computer.
     #[serde(default)]
@@ -274,7 +292,19 @@ impl WorktreeRow {
 
 // ───────────────────────── joined rows ─────────────────────────
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Serialize,
+    Deserialize,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Overall {
     NeedsYou,
@@ -301,7 +331,7 @@ impl Overall {
 }
 
 /// One Overview row: a worktree with everything joined onto it.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct OverviewRow {
     pub overall: Overall,
     /// `None` for the "outside repos" group (an agent in a directory that is no worktree).
@@ -338,7 +368,7 @@ impl OverviewRow {
 }
 
 /// Joined pane: the pane plus what we know runs inside it.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct PaneView {
     pub pane: PaneRow,
     pub worktree: Option<WorktreeRow>,
@@ -346,7 +376,7 @@ pub struct PaneView {
 }
 
 /// Joined review: the review plus local worktrees/agents on its branch.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ReviewView {
     pub review: ReviewRow,
     pub worktrees: Vec<WorktreeRow>,
@@ -354,7 +384,7 @@ pub struct ReviewView {
 }
 
 /// Joined worktree: the worktree plus its agents and review.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct WorktreeView {
     pub worktree: WorktreeRow,
     pub overall: Overall,
@@ -364,7 +394,7 @@ pub struct WorktreeView {
     pub gc: GcVerdict,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case", tag = "verdict", content = "reason")]
 pub enum GcVerdict {
     Yes(String),
@@ -380,8 +410,218 @@ impl GcVerdict {
     }
 }
 
+// ───────────────────────── tasks (spec: tasks, agents) ─────────────────────────
+
+/// A task's state, rolled up from its agents with the review's verdict on top.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Serialize,
+    Deserialize,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskState {
+    NeedsYou,
+    Failed,
+    Ready,
+    Merged,
+    Working,
+    Idle,
+    Parked,
+    Stopped,
+}
+
+impl TaskState {
+    pub fn label(self) -> &'static str {
+        match self {
+            TaskState::NeedsYou => "NEEDS YOU",
+            TaskState::Failed => "FAILED",
+            TaskState::Ready => "READY",
+            TaskState::Merged => "MERGED",
+            TaskState::Working => "WORKING",
+            TaskState::Idle => "IDLE",
+            TaskState::Parked => "PARKED",
+            TaskState::Stopped => "STOPPED",
+        }
+    }
+    pub fn glyph(self) -> &'static str {
+        match self {
+            TaskState::NeedsYou => "◆",
+            TaskState::Failed => "✕",
+            TaskState::Ready | TaskState::Merged => "✓",
+            TaskState::Working => "●",
+            TaskState::Idle => "○",
+            TaskState::Parked => "▫",
+            TaskState::Stopped => "■",
+        }
+    }
+    /// The `Overall` the older views use for the same meaning.
+    pub fn overall(self) -> Overall {
+        match self {
+            TaskState::NeedsYou => Overall::NeedsYou,
+            TaskState::Failed => Overall::Failed,
+            TaskState::Ready => Overall::Ready,
+            TaskState::Merged => Overall::Merged,
+            TaskState::Working => Overall::Working,
+            TaskState::Idle => Overall::Idle,
+            TaskState::Parked | TaskState::Stopped => Overall::Dead,
+        }
+    }
+}
+
+/// An agent: a conversation on one harness, with its live run if any.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, schemars::JsonSchema)]
+pub struct AgentView {
+    /// The record id; empty for an agent fleet did not start.
+    pub id: String,
+    pub name: String,
+    pub address: String,
+    pub harness: String,
+    pub profile: String,
+    /// The model it was started or last restarted on; the run may report another.
+    pub model: Option<String>,
+    pub mode: Option<String>,
+    pub conversation_id: Option<String>,
+    /// What it does now; `None` when there is no run.
+    pub activity: Activity,
+    /// No run: `stopped` (by you) or `crashed`.
+    pub stopped: Option<String>,
+    /// Its machine is paused (the state is the last one known).
+    #[serde(default)]
+    pub paused: bool,
+    pub untracked: bool,
+    /// The live process (key `agent:<id>` in `/v1/agents`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<AgentRow>,
+}
+
+impl AgentView {
+    pub fn glyph(&self) -> &'static str {
+        if self.paused {
+            "⏸"
+        } else {
+            self.activity.glyph()
+        }
+    }
+    /// The model the run reports, else the recorded one.
+    pub fn model_now(&self) -> Option<&str> {
+        self.run
+            .as_ref()
+            .and_then(|r| r.model.as_deref())
+            .or(self.model.as_deref())
+    }
+    pub fn state_label(&self) -> String {
+        match &self.stopped {
+            Some(r) => r.clone(),
+            None if self.paused => format!("paused ({})", self.activity.label().to_lowercase()),
+            None => match self.activity {
+                Activity::WaitPlan => "plan waits".into(),
+                Activity::WaitQuestion => "question".into(),
+                Activity::WaitPermission => "permission".into(),
+                Activity::Working => "working".into(),
+                Activity::Idle => "idle".into(),
+                Activity::None => "unknown".into(),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
+pub struct TerminalView {
+    pub id: String,
+    pub name: String,
+    pub address: String,
+    pub command: Option<String>,
+    /// The program is still running (else the shell is back, or the window is gone).
+    pub running: bool,
+}
+
+/// One checkout of the task's branch on one machine, with its agent and terminals.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, schemars::JsonSchema)]
+pub struct WorkspaceView {
+    pub id: String,
+    pub task_id: String,
+    pub name: String,
+    pub address: String,
+    /// Machine profile, the machine's id and its display name.
+    pub machine: String,
+    pub machine_id: String,
+    pub machine_name: String,
+    pub remote: bool,
+    pub path: PathBuf,
+    pub local_branch: Option<String>,
+    /// The checkout as git sees it (dirty, ahead, behind), when known.
+    pub worktree: Option<WorktreeRow>,
+    pub agent: Option<AgentView>,
+    pub terminals: Vec<TerminalView>,
+    /// Steps waiting for an unreachable machine (`rename`, `close`).
+    #[serde(default)]
+    pub pending: Vec<String>,
+    /// The last line on the agent's screen, as a sandbox published it (local workspaces are
+    /// asked when a client shows them).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen_line: Option<String>,
+    /// The host session (for clients that attach: the TUI, the desktop terminal).
+    pub host: String,
+    /// `windows` | `panes`.
+    pub layout: crate::registry::Layout,
+}
+
+/// A task with everything joined onto it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, schemars::JsonSchema)]
+pub struct TaskView {
+    /// The record id; `<machine>:<path>` for an untracked task.
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub old_names: Vec<String>,
+    pub project: Option<String>,
+    /// `start` | `review` | `untracked`
+    pub kind: String,
+    pub branch: Option<String>,
+    pub base: Option<String>,
+    pub title: Option<String>,
+    pub prompt: Option<String>,
+    pub context: Option<String>,
+    pub preset: Option<String>,
+    pub machine: Option<String>,
+    pub review: Option<ReviewRow>,
+    pub state: TaskState,
+    pub untracked: bool,
+    pub created_at: Option<DateTime<Utc>>,
+    pub last_activity: Option<DateTime<Utc>>,
+    pub workspaces: Vec<WorkspaceView>,
+}
+
+impl TaskView {
+    pub fn agents(&self) -> impl Iterator<Item = &AgentView> {
+        self.workspaces.iter().filter_map(|w| w.agent.as_ref())
+    }
+    pub fn agent_count(&self) -> usize {
+        self.agents().count()
+    }
+    /// The workspace whose agent decides the state (needs you first, then working, …).
+    pub fn most_urgent(&self) -> Option<&WorkspaceView> {
+        self.workspaces
+            .iter()
+            .filter(|w| w.agent.is_some())
+            .min_by_key(|w| {
+                let a = w.agent.as_ref().unwrap();
+                (a.stopped.is_some(), a.activity)
+            })
+            .or_else(|| self.workspaces.first())
+    }
+}
+
 /// A registry task, as the views need it.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct TaskBrief {
     pub slug: String,
     /// The task preset it was started with (`start`, `review`, …).
@@ -394,10 +634,15 @@ pub struct TaskBrief {
     /// When fleet created the task (sort by created). Absent from older servers.
     #[serde(default)]
     pub created_at: Option<DateTime<Utc>>,
+    /// The workspace's name and address (`task/workspace`).
+    #[serde(default)]
+    pub workspace: String,
+    #[serde(default)]
+    pub address: String,
 }
 
 /// A machine with the profile that reaches it and the open tasks on it.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct MachineView {
     pub profile: String,
     #[serde(flatten)]
@@ -407,7 +652,7 @@ pub struct MachineView {
 }
 
 /// The whole snapshot.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, schemars::JsonSchema)]
 pub struct Fleet {
     pub taken_at: Option<DateTime<Utc>>,
     pub reviews_fetched_at: Option<DateTime<Utc>>,
@@ -418,11 +663,22 @@ pub struct Fleet {
     /// Every machine of every machine profile (the laptop first).
     #[serde(default)]
     pub machines: Vec<MachineView>,
-    /// Open fleet tasks (registry), for the task preset and machine of each agent.
+    /// Open fleet workspaces (registry), for the task preset and machine of each agent.
     #[serde(default)]
     pub tasks: Vec<TaskBrief>,
+    /// Every task (fleet's and untracked ones) with its workspaces, agents and terminals.
+    #[serde(default)]
+    pub task_views: Vec<TaskView>,
+    /// Project pins and the user's project order (registry; spec: views, "Project order is
+    /// fleet state").
+    #[serde(default)]
+    pub projects: crate::views::Projects,
     /// Non-fatal collector problems, shown in the status line.
     pub warnings: Vec<String>,
+    /// What sandboxes published per workspace (screen line, terminals, a requested rename),
+    /// by workspace id. Folded into `task_views`; not sent.
+    #[serde(skip)]
+    pub remote_ws: std::collections::HashMap<String, crate::machines::state::WsPublished>,
 }
 
 impl Fleet {
@@ -463,7 +719,7 @@ impl Fleet {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, schemars::JsonSchema)]
 pub struct Counts {
     pub agents: usize,
     pub worktrees: usize,

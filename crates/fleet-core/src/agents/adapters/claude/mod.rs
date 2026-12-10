@@ -12,6 +12,8 @@ use anyhow::Result;
 use async_trait::async_trait;
 use std::path::{Path, PathBuf};
 
+pub mod chat;
+
 pub struct Claude {
     pub cfg: AgentConfig,
 }
@@ -121,9 +123,14 @@ impl AgentAdapter for Claude {
         if let Some(m) = spec.model.as_ref().or(self.cfg.model.as_ref()) {
             parts.extend(["--model".to_string(), m.clone()]);
         }
+        if let Some(id) = &spec.resume {
+            parts.extend(["--resume".to_string(), id.clone()]);
+        }
         parts.extend(self.cfg.args.iter().cloned());
-        parts.push("--".into());
-        parts.push(spec.prompt.clone());
+        if spec.resume.is_none() || !spec.prompt.trim().is_empty() {
+            parts.push("--".into());
+            parts.push(spec.prompt.clone());
+        }
         shell_line(parts)
     }
 
@@ -141,6 +148,8 @@ impl AgentAdapter for Claude {
             path: settings_path(),
             events: crate::agents::interfaces::hooks::EVENTS,
             command: "fleet agent-hook claude".into(),
+            // Permission prompts and questions wait for the chat (plans stay with Plannotator).
+            held: &[("PermissionRequest", ""), ("PreToolUse", "AskUserQuestion")],
         })
     }
 }
@@ -166,6 +175,8 @@ mod tests {
             system: String::new(),
             prompt: "do \"it\"".into(),
             port: 0,
+            resume: None,
+            agent_id: None,
         });
         assert_eq!(
             s,
@@ -178,6 +189,8 @@ mod tests {
             system: String::new(),
             prompt: "x".into(),
             port: 0,
+            resume: None,
+            agent_id: None,
         });
         assert_eq!(
             s,
@@ -190,6 +203,8 @@ mod tests {
             system: String::new(),
             prompt: "x".into(),
             port: 0,
+            resume: None,
+            agent_id: None,
         });
         assert!(
             s.starts_with("claude --permission-mode bypassPermissions"),

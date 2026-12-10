@@ -43,6 +43,9 @@ pub fn parse_panes(s: &str) -> Vec<PaneRow> {
             if f.len() < 9 {
                 return None;
             }
+            if crate::hosts::is_viewer_session(f[1]) {
+                return None;
+            }
             Some(PaneRow {
                 machine: None,
                 pid: f[0].parse().ok()?,
@@ -153,6 +156,11 @@ pub async fn send_keys(target: &str, text: &str) -> Result<()> {
     run(&["send-keys", "-t", target, "Enter"]).await.map(|_| ())
 }
 
+/// Press one named key (`Escape`, `Enter`, `C-c`) in a pane.
+pub async fn press(target: &str, key: &str) -> Result<()> {
+    run(&["send-keys", "-t", target, key]).await.map(|_| ())
+}
+
 pub async fn rename_session(old: &str, new: &str) -> Result<()> {
     run(&["rename-session", "-t", &session_target(old), new])
         .await
@@ -200,6 +208,50 @@ pub async fn new_window(session: &str, cwd: &Path) -> Result<()> {
     ])
     .await
     .map(|_| ())
+}
+
+/// A new window of the tmux this process runs in, running `cmdline` (`open_tty`).
+pub async fn open_window(title: &str, cmdline: &str) -> Result<()> {
+    run(&["new-window", "-n", title, cmdline]).await.map(|_| ())
+}
+
+/// A window `name` in `session` at `cwd` running `cmdline` (the legacy `agent diff`).
+pub async fn new_window_cmd(session: &str, name: &str, cwd: &Path, cmdline: &str) -> Result<()> {
+    run(&[
+        "new-window",
+        "-t",
+        &session_target(session),
+        "-n",
+        name,
+        "-c",
+        &cwd.to_string_lossy(),
+        cmdline,
+    ])
+    .await
+    .map(|_| ())
+}
+
+/// The argv of a new client attached to a pane target (`session:window.pane`): the session
+/// is pointed at the pane first (the desktop app's terminal for a pane fleet did not start).
+pub fn attach_argv(target: &str) -> Vec<String> {
+    let session = target.split(':').next().unwrap_or(target);
+    [
+        "tmux",
+        "attach",
+        "-t",
+        &session_target(session),
+        ";",
+        "select-window",
+        "-t",
+        target,
+        ";",
+        "select-pane",
+        "-t",
+        target,
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
 }
 
 #[cfg(test)]

@@ -242,9 +242,13 @@ mod tests {
     fn shipped_tree_evaluates() {
         let v = eval(&Tree::Embedded(super::super::shipped::FILES), "mod.lua").unwrap();
         assert!(v["defaults"]["agent"].is_null());
-        assert!(v["defaults"]["system"].as_str().unwrap().contains("{slug}"));
+        assert!(v["defaults"]["system"]
+            .as_str()
+            .unwrap()
+            .contains("{agent}"));
+        assert!(v["defaults"]["brief"].as_str().unwrap().contains("{slug}"));
         assert!(v["agents"].as_object().unwrap().is_empty());
-        assert!(v["tasks"]["review"]["instructions"]
+        assert!(v["presets"]["review"]["instructions"]
             .as_str()
             .unwrap()
             .contains("root cause"));

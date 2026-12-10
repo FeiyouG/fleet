@@ -36,46 +36,6 @@ impl On<'_> {
         self.run(&["bash", "-lc", script], None).await
     }
 
-    // ── tmux (same arguments as `crate::tmux`) ──
-
-    pub async fn has_session(&self, name: &str) -> bool {
-        self.exec(&["tmux", "has-session", "-t", &format!("={name}")], None)
-            .await
-            .map(|o| o.success())
-            .unwrap_or(false)
-    }
-
-    pub async fn new_session(&self, name: &str, cwd: &Path) -> Result<()> {
-        let c = cwd.to_string_lossy();
-        self.run(&["tmux", "new-session", "-d", "-s", name, "-c", &c], None)
-            .await
-            .map(|_| ())
-    }
-
-    pub async fn split_window(&self, target: &str, cwd: &Path) -> Result<()> {
-        let c = cwd.to_string_lossy();
-        self.run(
-            &["tmux", "split-window", "-h", "-t", target, "-c", &c],
-            None,
-        )
-        .await
-        .map(|_| ())
-    }
-
-    pub async fn send_keys(&self, target: &str, text: &str) -> Result<()> {
-        self.run(&["tmux", "send-keys", "-t", target, "-l", text], None)
-            .await?;
-        self.run(&["tmux", "send-keys", "-t", target, "Enter"], None)
-            .await
-            .map(|_| ())
-    }
-
-    pub async fn select_pane(&self, target: &str) -> Result<()> {
-        self.run(&["tmux", "select-pane", "-t", target], None)
-            .await
-            .map(|_| ())
-    }
-
     // ── git (same arguments as `crate::worktrees::git`) ──
 
     pub async fn fetch(&self, repo: &Path, remote: &str, refspec: &str) -> Result<()> {
@@ -178,11 +138,12 @@ pub async fn deliver_credentials(
     Ok(())
 }
 
-/// Shell text that loads fleet-pushed credentials, for git credential helpers (which run
-/// outside login shells): a rotated token reaches running agents on their next git call.
+/// Shell text that loads fleet-pushed credentials, for the variable-based git credential
+/// helpers below (which run outside login shells): a rotated token reaches running agents on
+/// their next git call. A host with a credential's own `git` target keeps that helper.
 const LOAD_CREDS: &str = "[ -r /dev/shm/fleet/creds/env.sh ] && . /dev/shm/fleet/creds/env.sh";
 
-/// One-time, idempotent machine setup for a project: tmux (window base-index 1), git
+/// One-time, idempotent machine setup for a project: tmux (window base-index 1), lsof (the publisher finds a waiting plan by its port), git
 /// credentials that read the pushed or proxied tokens, and the main clone.
 pub async fn prepare(on: &On<'_>, layout: &Layout, origin: &str) -> Result<()> {
     let url = https_url(origin);
@@ -190,14 +151,19 @@ pub async fn prepare(on: &On<'_>, layout: &Layout, origin: &str) -> Result<()> {
     let script = format!(
         r#"set -e
 {load}
-command -v tmux >/dev/null 2>&1 || {{ sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq tmux >/dev/null; }}
+missing=""
+command -v tmux >/dev/null 2>&1 || missing="$missing tmux"
+command -v lsof >/dev/null 2>&1 || missing="$missing lsof"
+[ -z "$missing" ] || {{ sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $missing >/dev/null; }}
 [ -f ~/.tmux.conf ] || printf "set -g base-index 1\n" > ~/.tmux.conf
-if [ -n "$GITLAB_TOKEN" ]; then git config --global credential.https://gitlab.com.helper '!f() {{ {load}; echo username=oauth2; echo "password=$GITLAB_TOKEN"; }}; f'; fi
-if [ -n "${{GITHUB_TOKEN:-$GH_TOKEN}}" ]; then git config --global credential.https://github.com.helper '!f() {{ {load}; echo username=x-access-token; echo "password=${{GITHUB_TOKEN:-$GH_TOKEN}}"; }}; f'; fi
+fleet_git() {{ git config --global --get-all "credential.https://$1.helper" 2>/dev/null | grep -q {mark}; }}
+if [ -n "$GITLAB_TOKEN" ] && ! fleet_git gitlab.com; then git config --global credential.https://gitlab.com.helper '!f() {{ {load}; echo username=oauth2; echo "password=$GITLAB_TOKEN"; }}; f'; fi
+if [ -n "${{GITHUB_TOKEN:-$GH_TOKEN}}" ] && ! fleet_git github.com; then git config --global credential.https://github.com.helper '!f() {{ {load}; echo username=x-access-token; echo "password=${{GITHUB_TOKEN:-$GH_TOKEN}}"; }}; f'; fi
 mkdir -p {wt}
 [ -d {repo}/.git ] || git clone --quiet {url} {repo}
 "#,
         load = LOAD_CREDS,
+        mark = crate::credentials::layout::GIT_MARK,
         wt = q(&layout.workdir.join("wt")),
         repo = q(&layout.repo),
         url = shell_words::quote(&url),
@@ -277,11 +243,8 @@ printf %s {machine_json} > "$d/machine.json"
 first=$(ls "$d/agents" | head -1 | sed 's/\.lua$//')
 {{ echo "return {{"; echo "  agents = {{"; cat "$d"/agents/*.lua; echo "  }},";
    echo "  defaults = {{ agent = \"$first\" }},"; echo "  projects = {{"; cat "$d"/projects/*.lua; echo "  }},"; echo "}}"; }} > "$d/init.lua"
-if command -v fleet >/dev/null 2>&1 && [ -n "${{{key_env}:-}}" ]; then
-  pgrep -f 'fleet machine publish' >/dev/null 2>&1 || {{ mkdir -p ~/.local/share/fleet; nohup fleet machine publish >~/.local/share/fleet/publish.log 2>&1 </dev/null & }}
-  echo publishing
-fi
-"#,
+{start}"#,
+        start = publisher_start(&key_env),
         agent_line = q(&agent_line),
         project_line = q(&project_line),
         machine_json = q(&serde_json::to_string(&mf)?),
@@ -300,10 +263,219 @@ fi
     Ok(out.contains("publishing"))
 }
 
+/// A name no other fleet process uses right now (temporary files).
+fn unique() -> String {
+    let n = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("{}-{n}", std::process::id())
+}
+
+/// A gzipped tar of the folder `dir` (archived under its own name), symlinks resolved: a
+/// skill linked from elsewhere on this computer arrives as plain files. `excludes` are tar
+/// patterns.
+pub async fn tar_folder(dir: &Path, excludes: &[&str]) -> Result<Vec<u8>> {
+    let dir = dir
+        .canonicalize()
+        .with_context(|| format!("{} does not exist", dir.display()))?;
+    let parent = dir.parent().context("no parent folder")?;
+    let base = dir.file_name().context("no folder name")?.to_string_lossy();
+    let tgz = std::env::temp_dir().join(format!("fleet-{}.tgz", unique()));
+    let mut cmd = tokio::process::Command::new("tar");
+    cmd.arg("czhf").arg(&tgz);
+    for e in excludes {
+        cmd.args(["--exclude", e]);
+    }
+    cmd.arg("-C").arg(parent).arg(&*base);
+    let st = cmd.status().await.context("running tar")?;
+    let bytes = std::fs::read(&tgz);
+    std::fs::remove_file(&tgz).ok();
+    if !st.success() {
+        bail!("tar of {} failed", dir.display());
+    }
+    Ok(bytes?)
+}
+
+/// Unpack a [`tar_folder`] archive of folder `src_name` to `$HOME/<dest_rel>` on the machine,
+/// replacing what was there. (Renaming happens on the machine: bsdtar and GNU tar spell
+/// "store under another name" differently.)
+pub async fn unpack_folder(
+    on: &On<'_>,
+    bytes: Vec<u8>,
+    src_name: &str,
+    dest_rel: &str,
+) -> Result<()> {
+    let tmp = format!("/tmp/fleet-upload-{}.tgz", unique());
+    on.adapter.write_file(&on.id, &tmp, bytes).await?;
+    let q = |s: &str| shell_words::quote(s).into_owned();
+    let script = format!(
+        r#"set -e
+dest="$HOME"/{dest}
+x=$(mktemp -d)
+tar xzf {tmp} -C "$x"
+rm -f {tmp}
+rm -rf "$dest"
+mkdir -p "$(dirname "$dest")"
+mv "$x"/{src} "$dest"
+rm -rf "$x"
+"#,
+        dest = q(dest_rel),
+        tmp = q(&tmp),
+        src = q(src_name),
+    );
+    on.bash(&script).await.map(|_| ())
+}
+
+/// Copy each skill (an absolute `SKILL.md` path on this computer) into `skills_rel` (a skill
+/// folder of the harness, relative to the machine's home) as `<name>/`, symlinks resolved.
+/// Returns the names the agent loads them by; a skill that fails to copy is logged and left
+/// out (as on the laptop, where a skill that can't be linked is not loaded).
+pub async fn ship_skills(
+    on: &On<'_>,
+    skills: &[PathBuf],
+    skills_rel: &str,
+    log: &crate::cmd::Progress,
+) -> Vec<String> {
+    let mut names = vec![];
+    for sk in skills {
+        let name = crate::config::validate::skill_name(sk);
+        let r = async {
+            let folder = sk.parent().context("the skill has no folder")?;
+            let src = folder
+                .canonicalize()
+                .with_context(|| format!("{} does not exist", folder.display()))?;
+            let src_name = src
+                .file_name()
+                .context("no folder name")?
+                .to_string_lossy()
+                .into_owned();
+            let bytes = tar_folder(&src, &[".git", "node_modules"]).await?;
+            unpack_folder(on, bytes, &src_name, &format!("{skills_rel}/{name}")).await
+        }
+        .await;
+        match r {
+            Ok(()) => names.push(name),
+            Err(e) => log(&format!("skill {}: {e:#}; not loaded", sk.display())),
+        }
+    }
+    names
+}
+
+/// `dir` (a harness skill folder on this computer) relative to this computer's home, which
+/// is where the same folder is on a machine; `None` when it is outside home.
+pub fn home_relative(dir: &Path) -> Option<String> {
+    dir.strip_prefix(crate::config::home())
+        .ok()
+        .map(|p| p.to_string_lossy().into_owned())
+        .filter(|s| !s.is_empty())
+}
+
+/// The `provider/model` names `opencode models` lists on the machine, from `cwd` (a repo's
+/// `opencode.json` can add providers).
+pub async fn opencode_models(on: &On<'_>, bin: &str, cwd: &Path) -> Result<Vec<String>> {
+    let out = on
+        .run(
+            &[
+                "bash",
+                "-lc",
+                &format!("{} models", shell_words::quote(bin)),
+            ],
+            Some(cwd),
+        )
+        .await?;
+    Ok(out
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.contains('/') && !l.contains(' '))
+        .map(String::from)
+        .collect())
+}
+
+/// Why `model` can't run on `machine`, or `None` when `models` lists it. opencode does not
+/// refuse an unknown `--model`: it falls back to any provider it has a login for (a pushed
+/// `GITLAB_TOKEN` is enough for GitLab Duo), so fleet checks first.
+pub fn missing_model(model: &str, models: &[String], machine: &str) -> Option<String> {
+    if models.iter().any(|m| m == model) {
+        return None;
+    }
+    let provider = model.split('/').next().unwrap_or(model);
+    let mut providers: Vec<&str> = models.iter().filter_map(|m| m.split('/').next()).collect();
+    providers.dedup();
+    providers.sort_unstable();
+    providers.dedup();
+    let offers = if providers.is_empty() {
+        "no model at all".to_string()
+    } else {
+        format!("models of {}", providers.join(", "))
+    };
+    Some(format!(
+        "opencode on {machine} can't use {model} (it offers {offers}). Give the machine the \
+         `{provider}` login and the plugin that provides it: list the login file in \
+         `credentials` (e.g. opencode = {{ file = \"~/.local/share/opencode/auth.json\" }}) and \
+         build the profile's snapshot with `fleet machine snapshot` (it copies your opencode \
+         config and plugins)"
+    ))
+}
+
+/// Your opencode config made fit for a machine: plugins given as a path on this computer are
+/// dropped (they don't exist there), and MCP servers the machine's own config defines (e.g. a
+/// template's) are kept when yours doesn't name them. Returns the config and the dropped
+/// plugins; `None` when your config is not plain JSON (then it is copied as is).
+pub fn machine_opencode_config(
+    laptop: &str,
+    machine: Option<&str>,
+) -> Option<(String, Vec<String>)> {
+    let mut cfg: serde_json::Value = serde_json::from_str(laptop).ok()?;
+    let mut dropped = vec![];
+    if let Some(list) = cfg.get_mut("plugin").and_then(|p| p.as_array_mut()) {
+        list.retain(|p| match p.as_str() {
+            Some(s) if s.starts_with('/') || s.starts_with("~/") || s.starts_with("file:") => {
+                dropped.push(s.to_string());
+                false
+            }
+            _ => true,
+        });
+    }
+    let theirs = machine
+        .and_then(|m| serde_json::from_str::<serde_json::Value>(m).ok())
+        .and_then(|m| m.get("mcp").and_then(|x| x.as_object()).cloned());
+    if let (Some(theirs), Some(obj)) = (theirs, cfg.as_object_mut()) {
+        let mcp = obj.entry("mcp").or_insert_with(|| serde_json::json!({}));
+        if let Some(mcp) = mcp.as_object_mut() {
+            for (k, v) in theirs {
+                mcp.entry(k).or_insert(v);
+            }
+        }
+    }
+    Some((serde_json::to_string_pretty(&cfg).ok()?, dropped))
+}
+
+/// Shell text that starts `fleet machine publish` once (when fleet is installed and the
+/// provider key variable is set) and prints `publishing`. A pid file says whether it runs, not
+/// `pgrep -f`: the script's own command line holds the words pgrep would look for, so it
+/// always matched itself and the publisher never started.
+pub fn publisher_start(key_env: &str) -> String {
+    format!(
+        r#"if command -v fleet >/dev/null 2>&1 && [ -n "${{{key_env}:-}}" ]; then
+  pf="$HOME/.local/share/fleet/publish.pid"
+  if ! {{ [ -f "$pf" ] && kill -0 "$(cat "$pf")" 2>/dev/null; }}; then
+    mkdir -p "$HOME/.local/share/fleet"
+    nohup fleet machine publish >"$HOME/.local/share/fleet/publish.log" 2>&1 </dev/null &
+    echo $! > "$pf"
+  fi
+  echo publishing
+fi
+"#
+    )
+}
+
 /// What `fleet machine doctor` checks: (tool, present).
 pub async fn doctor(on: &On<'_>, harness: &str) -> Result<Vec<(String, bool)>> {
     let mut out = vec![];
-    for tool in ["tmux", "git", harness] {
+    // doctor checks these are installed; it never runs tmux.
+    let tools = ["tmux", "git", harness]; // host-adapter: ok
+    for tool in tools {
         let ok = on
             .exec(&["bash", "-lc", &format!("command -v {tool}")], None)
             .await?
@@ -320,15 +492,7 @@ pub async fn open_tty(cmd: &[String], title: &str) -> Result<()> {
         bail!("empty terminal command");
     }
     if crate::tmux::inside_tmux() {
-        let st = tokio::process::Command::new("tmux")
-            .args(["new-window", "-n", title, &shell_words::join(cmd)])
-            .status()
-            .await
-            .context("tmux new-window")?;
-        if !st.success() {
-            bail!("tmux new-window failed");
-        }
-        return Ok(());
+        return crate::tmux::open_window(title, &shell_words::join(cmd)).await;
     }
     let st = std::process::Command::new(&cmd[0])
         .args(&cmd[1..])
@@ -372,26 +536,44 @@ pub fn spec_for(cfg: &MachineConfig, name: &str) -> MachineSpec {
     }
 }
 
-/// The machine a new agent `slug` runs on (spec: machines, "Machine lifecycle per profile"):
-/// a new `<profile>-<slug>` for `per_task`, else a live machine of the profile (woken when
-/// paused) or a new `<profile>-<n>`.
+/// Metadata key a per-task sandbox carries: the task's record id (spec: tasks, "Cloud
+/// sandboxes per task"). The sandbox is found by it, never by its name.
+pub const TASK_TAG: &str = "fleet.task";
+
+/// The machine for a new workspace of task `task_id` (named `task_name` now): for `per_task`,
+/// the sandbox tagged with the task (woken when paused), else a new one named after the task
+/// and tagged; otherwise a live machine of the profile (woken when paused) or a new
+/// `<profile>-<n>`.
 pub async fn acquire(
     cfg: &MachineConfig,
     adapter: &dyn MachineAdapter,
-    slug: &str,
+    task_id: &str,
+    task_name: &str,
     log: &crate::cmd::Progress,
 ) -> Result<MachineRow> {
     let existing = adapter.list().await?;
     if cfg.per_task {
-        let name = machine_name(&cfg.name, slug);
-        if let Some(m) = existing.iter().find(|m| m.name == name) {
-            bail!(
-                "machine {name} already exists ({}); remove it first: fleet machine rm {name}",
-                m.state.label()
-            );
+        let mine = existing.iter().find(|m| {
+            m.metadata.get(TASK_TAG).map(String::as_str) == Some(task_id)
+                && !matches!(m.state, MachineState::Gone)
+        });
+        if let Some(m) = mine {
+            if !m.state.is_running() {
+                log(&format!("resume machine {} (task {task_name})", m.name));
+                adapter.resume(&m.id).await?;
+            }
+            return adapter.get(&m.id).await;
+        }
+        // Fixed at creation: a later rename of the task does not rename the sandbox.
+        let mut name = machine_name(&cfg.name, task_name);
+        if existing.iter().any(|m| m.name == name) {
+            // Another task once had this name: keep both apart.
+            name = machine_name(&cfg.name, &format!("{task_name}-{}", short_hash(task_id)));
         }
         log(&format!("create machine {name} ({})", cfg.provider));
-        return adapter.create(&spec_for(cfg, &name)).await;
+        let mut spec = spec_for(cfg, &name);
+        spec.metadata.insert(TASK_TAG.into(), task_id.into());
+        return adapter.create(&spec).await;
     }
     let live = existing.iter().find(|m| {
         m.profile() == Some(cfg.name.as_str())
@@ -412,16 +594,123 @@ pub async fn acquire(
     adapter.create(&spec_for(cfg, &name)).await
 }
 
-/// The machine name for a per-task machine: `<profile>-<slug>`, cut to InstaBox's 63 chars.
-pub fn machine_name(profile: &str, slug: &str) -> String {
-    let mut n = format!("{profile}-{slug}");
-    n.truncate(63);
-    n.trim_end_matches('-').to_string()
+/// Longest machine name a provider takes (InstaBox: 63).
+pub const NAME_MAX: usize = 63;
+
+fn short_hash(s: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    s.hash(&mut h);
+    format!("{:06x}", h.finish() & 0xff_ffff)
+}
+
+/// A machine name: `<profile>-<name>`; when that is too long, cut and ended with a short
+/// hash of the whole, so two long names never cut to the same one.
+pub fn machine_name(profile: &str, name: &str) -> String {
+    let full = format!("{profile}-{name}");
+    if full.len() <= NAME_MAX {
+        return full;
+    }
+    let hash = short_hash(&full);
+    let mut cut: String = full.chars().take(NAME_MAX - hash.len() - 1).collect();
+    while cut.ends_with('-') {
+        cut.pop();
+    }
+    format!("{cut}-{hash}")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::machines::ExecOut;
+    use std::sync::Mutex;
+
+    /// A provider that keeps machines in memory.
+    #[derive(Default)]
+    struct Fake {
+        machines: Mutex<Vec<MachineRow>>,
+    }
+
+    #[async_trait::async_trait]
+    impl MachineAdapter for Fake {
+        fn provider(&self) -> &'static str {
+            "fake"
+        }
+        async fn list(&self) -> Result<Vec<MachineRow>> {
+            Ok(self.machines.lock().unwrap().clone())
+        }
+        async fn get(&self, id: &str) -> Result<MachineRow> {
+            Ok(self.list().await?.into_iter().find(|m| m.id == id).unwrap())
+        }
+        async fn create(&self, spec: &MachineSpec) -> Result<MachineRow> {
+            let mut v = self.machines.lock().unwrap();
+            let m = MachineRow {
+                provider: "fake".into(),
+                id: format!("box_{}", v.len()),
+                name: spec.name.clone(),
+                state: MachineState::Running,
+                size: None,
+                idle_after: None,
+                max_run: None,
+                oom_kills: None,
+                cost_usd: None,
+                metadata: spec.metadata.clone(),
+                created_at: None,
+            };
+            v.push(m.clone());
+            Ok(m)
+        }
+        async fn destroy(&self, _id: &str) -> Result<()> {
+            Ok(())
+        }
+        async fn exec(&self, _id: &str, _argv: &[String], _cwd: Option<&Path>) -> Result<ExecOut> {
+            Ok(ExecOut::default())
+        }
+        async fn tty_command(&self, _id: &str, argv: &[String]) -> Result<Vec<String>> {
+            Ok(argv.to_vec())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_task_keeps_its_sandbox_found_by_its_id() {
+        let cfg = crate::config::MachineConfig {
+            name: "instabox".into(),
+            provider: "fake".into(),
+            api_key: None,
+            api_key_env: None,
+            api_url: None,
+            template: None,
+            snapshot: None,
+            size: None,
+            per_task: true,
+            idle_min: None,
+            max_run_min: None,
+            secrets: vec![],
+            files: Default::default(),
+            env: Default::default(),
+            workdir: None,
+            mosh: false,
+            publish_key: None,
+            publish_secs: 30,
+            fleet_source: String::new(),
+            fleet_ref: String::new(),
+            setup: vec![],
+            credentials: vec![],
+        };
+        let f = Fake::default();
+        let q = crate::cmd::quiet();
+        let a = acquire(&cfg, &f, "t_1", "fix-a", &q).await.unwrap();
+        assert_eq!(a.name, "instabox-fix-a");
+        assert_eq!(a.metadata.get(TASK_TAG).map(String::as_str), Some("t_1"));
+        // A second workspace of the task, after a rename: the same sandbox, by its id.
+        let b = acquire(&cfg, &f, "t_1", "fix-limit", &q).await.unwrap();
+        assert_eq!(b.id, a.id);
+        assert_eq!(b.name, "instabox-fix-a", "the name is fixed at creation");
+        // Another task that reuses the name gets its own sandbox.
+        let c = acquire(&cfg, &f, "t_2", "fix-a", &q).await.unwrap();
+        assert_ne!(c.id, a.id);
+        assert!(c.name.starts_with("instabox-fix-a-"), "{}", c.name);
+    }
 
     #[test]
     fn origin_to_https() {
@@ -446,7 +735,14 @@ mod tests {
     #[test]
     fn names_and_layout() {
         assert_eq!(machine_name("ibx", "fix-a"), "ibx-fix-a");
-        assert!(machine_name("ibx", &"x".repeat(80)).len() <= 63);
+        let long = machine_name("ibx", &"x".repeat(80));
+        assert!(long.len() <= 63, "{long}");
+        assert_ne!(
+            long,
+            machine_name("ibx", &format!("{}y", "x".repeat(80))),
+            "cut with a hash"
+        );
+        assert_eq!(machine_name("instabox", "fix-a"), "instabox-fix-a");
         let cfg = crate::config::MachineConfig {
             name: "ibx".into(),
             provider: "instabox".into(),
@@ -477,5 +773,114 @@ mod tests {
             l.worktree("fix-a"),
             PathBuf::from("/data/home/src/wt/fix-a")
         );
+    }
+
+    /// The publisher starts once, even though the script names it (the old `pgrep -f` matched
+    /// the script's own shell, so it never started).
+    #[test]
+    fn the_publisher_starts_once() {
+        let t = tempfile::tempdir().unwrap();
+        let bin = t.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let fake = bin.join("fleet");
+        std::fs::write(&fake, "#!/bin/sh\necho run >> \"$HOME/runs\"\nsleep 30\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let script = publisher_start("FLEET_TEST_KEY");
+        let run = || {
+            let o = std::process::Command::new("bash")
+                .args(["-c", &script])
+                .env("HOME", t.path())
+                .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+                .env("FLEET_TEST_KEY", "k")
+                .output()
+                .unwrap();
+            assert!(o.status.success());
+            String::from_utf8_lossy(&o.stdout).to_string()
+        };
+        assert!(run().contains("publishing"));
+        std::thread::sleep(Duration::from_millis(500));
+        run();
+        std::thread::sleep(Duration::from_millis(500));
+        let runs = std::fs::read_to_string(t.path().join("runs")).unwrap();
+        assert_eq!(runs.lines().count(), 1, "started once: {runs}");
+        let pid = std::fs::read_to_string(t.path().join(".local/share/fleet/publish.pid")).unwrap();
+        std::process::Command::new("kill")
+            .arg(pid.trim())
+            .status()
+            .unwrap();
+    }
+
+    #[test]
+    fn a_model_the_machine_lacks_is_refused_with_what_it_offers() {
+        let models = vec![
+            "gitlab/duo-chat-gpt-5-6-terra".to_string(),
+            "gitlab/duo-chat-haiku-5-5".to_string(),
+            "openai/gpt-5.6".to_string(),
+        ];
+        let why = missing_model("anthropic/claude-opus-5-5", &models, "instabox-1").unwrap();
+        assert!(why.contains("can't use anthropic/claude-opus-5-5"), "{why}");
+        assert!(why.contains("models of gitlab, openai"), "{why}");
+        assert!(why.contains("`anthropic` login"), "{why}");
+        assert_eq!(missing_model("openai/gpt-5.6", &models, "m"), None);
+        assert!(missing_model("a/b", &[], "m")
+            .unwrap()
+            .contains("no model at all"));
+    }
+
+    #[test]
+    fn machine_config_drops_local_plugins_and_keeps_the_machines_mcp() {
+        let mine = r#"{"model":"anthropic/x","plugin":["@plannotator/opencode@1","/Users/me/meridian.ts","@ex/auth@1"],
+            "mcp":{"notion":{"type":"remote","url":"https://n"},"instabox":{"type":"remote","url":"mine"}}}"#;
+        let theirs = r#"{"mcp":{"instabox":{"type":"local","command":["x"]},"computer-use":{"type":"local","command":["y"]}}}"#;
+        let (text, dropped) = machine_opencode_config(mine, Some(theirs)).unwrap();
+        assert_eq!(dropped, vec!["/Users/me/meridian.ts"]);
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            v["plugin"],
+            serde_json::json!(["@plannotator/opencode@1", "@ex/auth@1"])
+        );
+        assert_eq!(v["mcp"]["instabox"]["url"], "mine", "yours wins on a clash");
+        assert_eq!(v["mcp"]["computer-use"]["command"][0], "y");
+        assert_eq!(v["model"], "anthropic/x");
+        assert!(machine_opencode_config("{ // jsonc\n}", None).is_none());
+    }
+
+    #[test]
+    fn harness_folders_are_found_again_under_the_machines_home() {
+        let h = crate::config::home();
+        assert_eq!(
+            home_relative(&h.join(".config/opencode/skills")).as_deref(),
+            Some(".config/opencode/skills")
+        );
+        assert_eq!(home_relative(Path::new("/opt/skills")), None);
+        assert_eq!(home_relative(&h), None);
+    }
+
+    #[tokio::test]
+    async fn a_linked_skill_is_archived_as_files() {
+        let t = tempfile::tempdir().unwrap();
+        let real = t.path().join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::write(real.join("SKILL.md"), "---\nname: s\n---\n").unwrap();
+        let skills = t.path().join("skills");
+        std::fs::create_dir_all(&skills).unwrap();
+        std::os::unix::fs::symlink(&real, skills.join("s")).unwrap();
+        let bytes = tar_folder(&skills, &[".git"]).await.unwrap();
+        let out = t.path().join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(out.join("a.tgz"), bytes).unwrap();
+        let st = std::process::Command::new("tar")
+            .args(["xzf", "a.tgz"])
+            .current_dir(&out)
+            .status()
+            .unwrap();
+        assert!(st.success());
+        let got = out.join("skills/s/SKILL.md");
+        assert!(got.is_file());
+        assert!(!std::fs::symlink_metadata(out.join("skills/s"))
+            .unwrap()
+            .file_type()
+            .is_symlink());
     }
 }

@@ -16,6 +16,8 @@ pub struct Listed {
     pub used_by: Vec<String>,
     /// `None` = it resolves now; else why not.
     pub error: Option<String>,
+    /// When the value read now stops working (an OAuth login's expiry), when known.
+    pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 /// Every credential, with the profiles using it and whether it resolves now (each source is
@@ -44,17 +46,23 @@ pub async fn list(cfg: &Config) -> Vec<Listed> {
                 }
             })
             .collect();
-        let error = store.read(&c.name).await.err().map(|e| {
-            // Drop the `credentials.<name>: ` prefix; the row already names it.
-            let s = format!("{e:#}");
-            s.strip_prefix(&format!("credentials.{}: ", c.name))
-                .map(String::from)
-                .unwrap_or(s)
-        });
+        let (error, expires_at) = match store.read(&c.name).await {
+            Ok(lease) => (None, lease.expires_at),
+            Err(e) => {
+                // Drop the `credentials.<name>: ` prefix; the row already names it.
+                let s = format!("{e:#}");
+                let s = s
+                    .strip_prefix(&format!("credentials.{}: ", c.name))
+                    .map(String::from)
+                    .unwrap_or(s);
+                (Some(s), None)
+            }
+        };
         out.push(Listed {
             credential: c,
             used_by,
             error,
+            expires_at,
         });
     }
     out
@@ -125,4 +133,93 @@ pub async fn push(cfg: &Config, target: Option<&str>) -> Result<Vec<MachinePush>
         });
     }
     Ok(out)
+}
+
+/// What the server's refresh loop pushed last, per machine id: the digest of the values.
+pub type LastPushed = std::collections::HashMap<String, String>;
+
+/// One pass of the server's refresh loop: read the credentials of every running cloud
+/// machine whose profile lists some, check each machine (one command; nothing is written
+/// when it holds these values intact) and deliver where it differs, including when another
+/// fleet process overwrote them. Only writes, errors and a machine's first check are
+/// returned. Paused machines are never woken: their next attach or start pushes. Sources are
+/// read once per profile per pass.
+pub async fn refresh(cfg: &Config, last: &mut LastPushed) -> Vec<MachinePush> {
+    if !cfg
+        .machine_profiles()
+        .iter()
+        .any(|p| p.provider != "local" && !p.credentials.is_empty())
+    {
+        return vec![];
+    }
+    let (rows, _warnings) = super::machine::list(cfg).await;
+    refresh_rows(cfg, rows, last).await
+}
+
+/// [`refresh`] on a machine list already fetched.
+pub async fn refresh_rows(
+    cfg: &Config,
+    rows: Vec<crate::model::MachineView>,
+    last: &mut LastPushed,
+) -> Vec<MachinePush> {
+    let running: std::collections::HashSet<String> = rows
+        .iter()
+        .filter(|v| v.row.state == MachineState::Running)
+        .map(|v| v.row.id.clone())
+        .collect();
+    // Machines gone or no longer running are forgotten: a wake re-checks them.
+    last.retain(|id, _| running.contains(id));
+    let mut read: std::collections::HashMap<String, Result<credentials::Values, String>> =
+        Default::default();
+    let mut out = vec![];
+    for v in rows {
+        if v.row.state != MachineState::Running {
+            continue;
+        }
+        let Some(profile) = v.row.profile().and_then(|p| cfg.machine(p)) else {
+            continue;
+        };
+        if profile.provider == "local" || profile.credentials.is_empty() {
+            continue;
+        }
+        if !read.contains_key(&profile.name) {
+            let r = credentials::read_for_profile(cfg, &profile)
+                .await
+                .map_err(|e| format!("{e:#}"));
+            read.insert(profile.name.clone(), r);
+        }
+        let items = match &read[&profile.name] {
+            Ok(items) => items,
+            Err(e) => {
+                out.push(MachinePush {
+                    machine: v.row.name.clone(),
+                    result: Err(e.clone()),
+                });
+                continue;
+            }
+        };
+        // Always ask the machine (one check, nothing written when it matches): another
+        // fleet process, e.g. an older build of the app or TUI, may have overwritten what
+        // this loop pushed, and the next pass must repair that.
+        let want = credentials::delivery::digest(items);
+        let seen = last.get(&v.row.id) == Some(&want);
+        let result = match adapter_for(&profile) {
+            Ok(a) => credentials::deliver(a.as_ref(), &v.row.id, items)
+                .await
+                .map_err(|e| format!("{e:#}")),
+            Err(e) => Err(format!("{e:#}")),
+        };
+        if result.is_ok() {
+            last.insert(v.row.id.clone(), want);
+        }
+        // Reported: a write, an error, or the first look at a machine; not a quiet check.
+        if seen && result == Ok(credentials::Pushed::Unchanged) {
+            continue;
+        }
+        out.push(MachinePush {
+            machine: v.row.name.clone(),
+            result,
+        });
+    }
+    out
 }

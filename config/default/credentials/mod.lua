@@ -12,17 +12,28 @@
 --   env      = "VAR"            exported in every shell
 --   path     = "rel/to/home"    a file in the machine's home (a `file` source under ~
 --                               defaults to the same path)
+--   git      = "host"           git over HTTPS to this host (or a list) uses the token;
+--                               git_user = "…" sets the user name (default: x-access-token on
+--                               GitHub, x-token-auth on Bitbucket, oauth2 elsewhere)
 -- A credential with no target can still be a profile's provider key:
 --   machines.<name>.api_key = "<credential>".
--- Sources run on this computer only when fleet pushes (start, review, attach, creds push|ls)
--- and, for an api_key, once per fleet process; the machine never calls back.
+-- Sources run on this computer only: when fleet pushes (start, review, attach, `creds push|ls`,
+-- and every server.credentials_secs while the fleet server runs, pushing only what changed),
+-- and, for an api_key, once per fleet process. The machine never calls back. A `cmd` has 30 s
+-- and must not wait for a prompt.
 -- strip_refresh = true removes OAuth refresh tokens from a JSON value, so only this
 -- computer refreshes the login (and a machine can never sign it out).
 --
+-- Never push the api_key itself: it controls every machine of the account. Machines that
+-- publish their agents' state get a separate restricted key (instabox_publish below).
+--
 --   credentials = {
 --     instabox  = { cmd = "security find-generic-password -s fleet-instabox -w" },  -- api_key
---     gitlab    = { cmd = "security find-generic-password -s fleet-gitlab -w", env = "GITLAB_TOKEN" },
---     github    = { cmd = "gh auth token", env = "GITHUB_TOKEN" },
+--     instabox_publish = { cmd = "security find-generic-password -s fleet-instabox-publish -w",
+--                          env = "INSTABOX_API_KEY" },                               -- restricted key
+--     gitlab    = { cmd = "security find-generic-password -s fleet-gitlab -w", env = "GITLAB_TOKEN",
+--                   git = "gitlab.com" },
+--     github    = { cmd = "gh auth token", env = "GITHUB_TOKEN", git = "github.com" },
 --     anthropic = { from_env = "ANTHROPIC_API_KEY", env = "ANTHROPIC_API_KEY" },
 --     opencode  = { file = "~/.local/share/opencode/auth.json", strip_refresh = true },
 --   },

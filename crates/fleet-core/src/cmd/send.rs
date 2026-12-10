@@ -109,22 +109,7 @@ pub async fn diff(cfg: &crate::config::Config, name: &str) -> Result<()> {
         return super::remote_task::diff(&r, &base).await;
     }
     let cmd = format!("nvim -c 'DiffviewOpen origin/{base}' || git diff origin/{base} | less -R");
-    let st = tokio::process::Command::new("tmux")
-        .args([
-            "new-window",
-            "-t",
-            &task.tmux_session,
-            "-n",
-            "diff",
-            "-c",
-            &task.path.to_string_lossy(),
-            &cmd,
-        ])
-        .status()
-        .await?;
-    if !st.success() {
-        anyhow::bail!("tmux new-window in {} failed", task.tmux_session);
-    }
+    tmux::new_window_cmd(&task.tmux_session, "diff", &task.path, &cmd).await?;
     tmux::attach(&task.tmux_session).await
 }
 

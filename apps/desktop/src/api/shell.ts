@@ -19,6 +19,12 @@ export interface ListBody {
   body: string;
 }
 
+/** A server answer: its status and body text (a problem document when it failed). */
+export interface Answer {
+  status: number;
+  body: string;
+}
+
 export function inTauri(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
@@ -30,6 +36,8 @@ const tauri = {
     invoke<ListBody>("fetch_list", { name, etag: etag ?? null }),
   fetchReview: (key: string) => invoke<string>("fetch_review", { key }),
   refresh: (reviews = false, machines = false) => invoke<void>("refresh", { reviews, machines }),
+  request: (method: string, path: string, body?: unknown, idempotencyKey?: string) =>
+    invoke<Answer>("request", { method, path, body: body ?? null, idempotencyKey: idempotencyKey ?? null }),
   onChanged: (f: (names: ListName[]) => void): Promise<UnlistenFn> =>
     listen<ListName[]>("fleet://changed", (e) => f(e.payload)),
   onLink: (f: (state: string) => void): Promise<UnlistenFn> =>
@@ -64,6 +72,13 @@ const browser: typeof tauri = {
   },
   refresh: async (reviews = false, machines = false) => {
     await fetch("/v1/refresh", { method: "POST", body: JSON.stringify({ reviews, machines }) });
+  },
+  request: async (method, path, body, idempotencyKey) => {
+    const headers: Record<string, string> = {};
+    if (body !== undefined) headers["content-type"] = "application/json";
+    if (idempotencyKey) headers["idempotency-key"] = idempotencyKey;
+    const r = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    return { status: r.status, body: await r.text() };
   },
   onChanged: async (f) => {
     const es = new EventSource("/v1/events");

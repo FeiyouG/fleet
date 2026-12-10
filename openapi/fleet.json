@@ -1,0 +1,5565 @@
+{
+  "components": {
+    "responses": {
+      "Problem": {
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        },
+        "description": "An error"
+      }
+    },
+    "schemas": {
+      "Activity": {
+        "description": "What an agent is doing right now, as far as we can tell.",
+        "oneOf": [
+          {
+            "const": "wait_plan",
+            "description": "A Plannotator server is up inside the agent process: a plan awaits you.",
+            "type": "string"
+          },
+          {
+            "const": "wait_question",
+            "description": "The agent called the `question` tool and is blocked on your answer.",
+            "type": "string"
+          },
+          {
+            "const": "wait_permission",
+            "description": "A permission prompt is pending (fleet-started agents only, via HTTP).",
+            "type": "string"
+          },
+          {
+            "const": "working",
+            "description": "Last assistant message not completed: the model or a tool is running.",
+            "type": "string"
+          },
+          {
+            "const": "idle",
+            "description": "Last assistant message completed: waiting for your next message.",
+            "type": "string"
+          },
+          {
+            "const": "none",
+            "description": "No process.",
+            "type": "string"
+          }
+        ]
+      },
+      "AddrClosePlan": {
+        "description": "`fleet close <address>`'s plan; apply it with `POST /v1/plans/{id}/apply`.",
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "blocked": {
+            "type": "boolean"
+          },
+          "blockers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "id": {
+            "type": "string"
+          },
+          "lines": {
+            "description": "The plan as `fleet close` prints it.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "parks": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "address",
+          "lines",
+          "blockers",
+          "blocked",
+          "parks"
+        ],
+        "type": "object"
+      },
+      "AddressRef": {
+        "properties": {
+          "address": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "address"
+        ],
+        "type": "object"
+      },
+      "AgentAdd": {
+        "properties": {
+          "agent": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "machine": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "prompt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "AgentItem": {
+        "description": "One running agent process (opencode today).",
+        "properties": {
+          "activity": {
+            "$ref": "#/components/schemas/Activity"
+          },
+          "adapter": {
+            "type": "string"
+          },
+          "address": {
+            "description": "Its address (`task/workspace`), when fleet started it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "agent_id": {
+            "description": "The agent record this process runs (fleet-started), filled by the task layer.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "control_url": {
+            "default": null,
+            "description": "The fleet plugin's control endpoint in this process (messages, model switches).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cwd": {
+            "description": "Canonicalised working directory of the process.",
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "last_activity": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "machine": {
+            "default": null,
+            "description": "The machine it runs on; `None` = this computer.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mode": {
+            "description": "`plan` / `build` for opencode.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "default": null,
+            "description": "`provider/model` the session last used.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pane_key": {
+            "description": "The tmux pane hosting it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pane_target": {
+            "default": null,
+            "description": "tmux target (`sess:w.p`) of the pane hosting this process, filled by the joiner.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pending": {
+            "default": [],
+            "description": "Pending permission prompts (titles), from the fleet opencode plugin.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "pid": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "plan_title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "plan_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "port": {
+            "description": "HTTP port when started by fleet (`--port`).",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "running_tool": {
+            "description": "The tool currently running, when `activity == Working`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "session_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "worktree_key": {
+            "description": "The worktree it works in; `None` = outside every configured repo.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "key",
+          "worktree_key",
+          "pane_key",
+          "machine",
+          "adapter",
+          "pid",
+          "cwd",
+          "session_id",
+          "title",
+          "mode",
+          "model",
+          "activity",
+          "running_tool",
+          "plan_url",
+          "plan_title",
+          "port",
+          "last_activity",
+          "pane_target",
+          "pending",
+          "control_url"
+        ],
+        "type": "object"
+      },
+      "AgentItemList": {
+        "description": "One list as served: `{\"items\": [...]}` (an object, so fields can be added later).",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AgentItem"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "AgentRow": {
+        "description": "One running agent process (opencode today).",
+        "properties": {
+          "activity": {
+            "$ref": "#/components/schemas/Activity"
+          },
+          "adapter": {
+            "type": "string"
+          },
+          "address": {
+            "description": "Its address (`task/workspace`), when fleet started it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "agent_id": {
+            "description": "The agent record this process runs (fleet-started), filled by the task layer.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "control_url": {
+            "default": null,
+            "description": "The fleet plugin's control endpoint in this process (messages, model switches).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cwd": {
+            "description": "Canonicalised working directory of the process.",
+            "type": "string"
+          },
+          "last_activity": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "machine": {
+            "default": null,
+            "description": "The machine it runs on; `None` = this computer.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mode": {
+            "description": "`plan` / `build` for opencode.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "default": null,
+            "description": "`provider/model` the session last used.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pane_target": {
+            "default": null,
+            "description": "tmux target (`sess:w.p`) of the pane hosting this process, filled by the joiner.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pending": {
+            "default": [],
+            "description": "Pending permission prompts (titles), from the fleet opencode plugin.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "pid": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "plan_title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "plan_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "port": {
+            "description": "HTTP port when started by fleet (`--port`).",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "running_tool": {
+            "description": "The tool currently running, when `activity == Working`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "session_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "machine",
+          "adapter",
+          "pid",
+          "cwd",
+          "session_id",
+          "title",
+          "mode",
+          "model",
+          "activity",
+          "running_tool",
+          "plan_url",
+          "plan_title",
+          "port",
+          "last_activity",
+          "pane_target",
+          "pending",
+          "control_url"
+        ],
+        "type": "object"
+      },
+      "AgentView": {
+        "description": "An agent: a conversation on one harness, with its live run if any.",
+        "properties": {
+          "activity": {
+            "$ref": "#/components/schemas/Activity",
+            "description": "What it does now; `None` when there is no run."
+          },
+          "address": {
+            "type": "string"
+          },
+          "conversation_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "harness": {
+            "type": "string"
+          },
+          "id": {
+            "description": "The record id; empty for an agent fleet did not start.",
+            "type": "string"
+          },
+          "mode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "description": "The model it was started or last restarted on; the run may report another.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "paused": {
+            "default": false,
+            "description": "Its machine is paused (the state is the last one known).",
+            "type": "boolean"
+          },
+          "profile": {
+            "type": "string"
+          },
+          "run": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentRow"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The live process (key `agent:<id>` in `/v1/agents`)."
+          },
+          "stopped": {
+            "description": "No run: `stopped` (by you) or `crashed`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "untracked": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "address",
+          "harness",
+          "profile",
+          "model",
+          "mode",
+          "conversation_id",
+          "activity",
+          "stopped",
+          "paused",
+          "untracked"
+        ],
+        "type": "object"
+      },
+      "Capabilities": {
+        "description": "What a harness lets the chat do. The app hides what is off.",
+        "properties": {
+          "interrupt": {
+            "type": "boolean"
+          },
+          "live_text": {
+            "description": "Text arrives while the agent writes it (else per finished message).",
+            "type": "boolean"
+          },
+          "permissions": {
+            "type": "boolean"
+          },
+          "questions": {
+            "type": "boolean"
+          },
+          "send": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "send",
+          "interrupt",
+          "permissions",
+          "questions",
+          "live_text"
+        ],
+        "type": "object"
+      },
+      "ChatItem": {
+        "oneOf": [
+          {
+            "properties": {
+              "kind": {
+                "const": "user",
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "text"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "assistant",
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "text"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "reasoning",
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "text"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "input": {
+                "description": "The call's input, as the harness gave it."
+              },
+              "kind": {
+                "const": "tool",
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "output": {
+                "default": "",
+                "type": "string"
+              },
+              "status": {
+                "$ref": "#/components/schemas/ToolStatus"
+              },
+              "title": {
+                "description": "One line saying what it did (`ls -la`, `src/main.rs`).",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "name",
+              "title",
+              "status",
+              "input",
+              "output"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "detail": {
+                "default": "",
+                "type": "string"
+              },
+              "kind": {
+                "const": "permission",
+                "type": "string"
+              },
+              "options": {
+                "items": {
+                  "$ref": "#/components/schemas/PromptOption"
+                },
+                "type": "array"
+              },
+              "request": {
+                "description": "The harness's id for the request.",
+                "type": "string"
+              },
+              "state": {
+                "$ref": "#/components/schemas/PromptState"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "request",
+              "title",
+              "detail",
+              "options",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "question",
+                "type": "string"
+              },
+              "questions": {
+                "items": {
+                  "$ref": "#/components/schemas/Question"
+                },
+                "type": "array"
+              },
+              "request": {
+                "type": "string"
+              },
+              "state": {
+                "$ref": "#/components/schemas/PromptState"
+              }
+            },
+            "required": [
+              "kind",
+              "request",
+              "questions",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "items": {
+                "items": {
+                  "$ref": "#/components/schemas/TodoItem"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "const": "todo",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "items"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "notice",
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "text"
+            ],
+            "type": "object"
+          }
+        ],
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "at"
+        ],
+        "type": "object"
+      },
+      "ChatStatus": {
+        "oneOf": [
+          {
+            "enum": [
+              "idle",
+              "working"
+            ],
+            "type": "string"
+          },
+          {
+            "const": "waiting",
+            "description": "A permission prompt or a question waits for you.",
+            "type": "string"
+          },
+          {
+            "const": "stopped",
+            "description": "No run: the agent is stopped (restart it to talk to it).",
+            "type": "string"
+          }
+        ]
+      },
+      "ChatUpdate": {
+        "description": "A change to a conversation, as the server streams it.",
+        "oneOf": [
+          {
+            "properties": {
+              "conversation": {
+                "$ref": "#/components/schemas/Conversation"
+              },
+              "type": {
+                "const": "reset",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "conversation"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "item": {
+                "$ref": "#/components/schemas/ChatItem"
+              },
+              "type": {
+                "const": "upsert",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "item"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "type": {
+                "const": "remove",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "id"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "status": {
+                "$ref": "#/components/schemas/ChatStatus"
+              },
+              "type": {
+                "const": "status",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "status"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "Ci": {
+        "enum": [
+          "passed",
+          "failed",
+          "running",
+          "none"
+        ],
+        "type": "string"
+      },
+      "ClosePlanView": {
+        "description": "Closing a worktree or cloud task.",
+        "properties": {
+          "blocked": {
+            "type": "boolean"
+          },
+          "blockers": {
+            "description": "What would be lost; non-empty and not forced = refused.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "id": {
+            "type": "string"
+          },
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "refusal": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "steps": {
+            "description": "`(what, how to undo)` per step.",
+            "items": {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            "type": "array"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "steps",
+          "notes",
+          "blockers",
+          "blocked",
+          "refusal"
+        ],
+        "type": "object"
+      },
+      "CloseTarget": {
+        "properties": {
+          "force": {
+            "type": "boolean"
+          },
+          "target": {
+            "default": "",
+            "description": "A worktree's path, or a cloud task's name.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "type": "object"
+      },
+      "Comment": {
+        "properties": {
+          "author": {
+            "type": "string"
+          },
+          "body": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "author",
+          "body",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "ConfigInfo": {
+        "description": "`GET /v1/config`: what the dialogs offer.",
+        "properties": {
+          "agents": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "default_agent": {
+            "type": "string"
+          },
+          "default_machine": {
+            "type": "string"
+          },
+          "default_mode": {
+            "type": "string"
+          },
+          "default_preset": {
+            "description": "`defaults.preset`.",
+            "type": "string"
+          },
+          "machines": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "projects": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectInfo"
+            },
+            "type": "array"
+          },
+          "tasks": {
+            "items": {
+              "$ref": "#/components/schemas/PresetInfo"
+            },
+            "type": "array"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "projects",
+          "agents",
+          "default_agent",
+          "default_mode",
+          "machines",
+          "default_machine",
+          "tasks",
+          "default_preset",
+          "warnings"
+        ],
+        "type": "object"
+      },
+      "Conversation": {
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "capabilities": {
+            "$ref": "#/components/schemas/Capabilities"
+          },
+          "harness": {
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ChatItem"
+            },
+            "type": "array"
+          },
+          "session_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/ChatStatus"
+          }
+        },
+        "required": [
+          "address",
+          "harness",
+          "session_id",
+          "status",
+          "capabilities",
+          "items"
+        ],
+        "type": "object"
+      },
+      "Created": {
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "rereviewed": {
+            "type": "boolean"
+          },
+          "task": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "task",
+          "address",
+          "machine",
+          "rereviewed"
+        ],
+        "type": "object"
+      },
+      "Duration": {
+        "properties": {
+          "nanos": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "secs": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "secs",
+          "nanos"
+        ],
+        "type": "object"
+      },
+      "FileChange": {
+        "properties": {
+          "added": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "diff": {
+            "description": "Unified diff hunks (no file header).",
+            "type": "string"
+          },
+          "old_path": {
+            "description": "The path before a rename.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "type": "string"
+          },
+          "removed": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "status": {
+            "description": "`added`, `modified`, `removed`, `renamed`.",
+            "type": "string"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "path",
+          "old_path",
+          "status",
+          "added",
+          "removed",
+          "diff",
+          "truncated"
+        ],
+        "type": "object"
+      },
+      "FileDiff": {
+        "description": "One changed file of a workspace (the shape the review screens already render).",
+        "properties": {
+          "added": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "diff": {
+            "type": "string"
+          },
+          "old_path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "type": "string"
+          },
+          "removed": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "status": {
+            "description": "`added` | `deleted` | `renamed` | `modified`.",
+            "type": "string"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "path",
+          "old_path",
+          "status",
+          "added",
+          "removed",
+          "diff",
+          "truncated"
+        ],
+        "type": "object"
+      },
+      "Force": {
+        "properties": {
+          "force": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "GcPlanView": {
+        "properties": {
+          "blocked": {
+            "items": {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            "type": "array"
+          },
+          "id": {
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "items",
+          "blocked"
+        ],
+        "type": "object"
+      },
+      "GcVerdict": {
+        "oneOf": [
+          {
+            "properties": {
+              "reason": {
+                "type": "string"
+              },
+              "verdict": {
+                "const": "yes",
+                "type": "string"
+              }
+            },
+            "required": [
+              "verdict",
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "reason": {
+                "type": "string"
+              },
+              "verdict": {
+                "const": "no",
+                "type": "string"
+              }
+            },
+            "required": [
+              "verdict",
+              "reason"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "Health": {
+        "description": "`GET /v1/health`.",
+        "properties": {
+          "attached": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "build": {
+            "default": "",
+            "description": "[`build_id`] of the server binary. Empty from a server older than this field.",
+            "type": "string"
+          },
+          "config_error": {
+            "default": null,
+            "description": "The last reload failed: the server keeps the config it had, this says why.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "config_loaded_at": {
+            "description": "When the running config was (re)loaded.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "config_path": {
+            "default": null,
+            "description": "The config file the server reads, so a client using another one can tell.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "exit_unattached_secs": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "last_snapshot_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_snapshot_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "persist": {
+            "type": "boolean"
+          },
+          "pid": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "refresh_secs": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "served_requests": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "started_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "started_by": {
+            "$ref": "#/components/schemas/StartedBy"
+          },
+          "unattached_refresh_secs": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "url": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "build",
+          "pid",
+          "url",
+          "started_at",
+          "started_by",
+          "exit_unattached_secs",
+          "persist",
+          "config_path",
+          "config_loaded_at",
+          "config_error",
+          "last_snapshot_at",
+          "last_snapshot_ms",
+          "refresh_secs",
+          "unattached_refresh_secs",
+          "attached",
+          "served_requests"
+        ],
+        "type": "object"
+      },
+      "Job": {
+        "description": "One CI job (GitLab) or check run (GitHub).",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "stage": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "description": "`success`, `failed`, `running`, `pending`, `skipped`, `canceled`, `manual`.",
+            "type": "string"
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "name",
+          "stage",
+          "status",
+          "url"
+        ],
+        "type": "object"
+      },
+      "Layout": {
+        "description": "How a workspace's processes are laid out in its host session.",
+        "oneOf": [
+          {
+            "const": "windows",
+            "description": "One window per process (`agent`, `term-1`, …). Everything made since 0.4.",
+            "type": "string"
+          },
+          {
+            "const": "panes",
+            "description": "Made before 0.4: one window with two panes, `.0` = `term-1`, `.1` = the agent.",
+            "type": "string"
+          }
+        ]
+      },
+      "MachineItem": {
+        "description": "One machine as fleet sees it.",
+        "properties": {
+          "cost_usd": {
+            "default": null,
+            "description": "Compute cost this month (list price, USD), when the provider reports it.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "The provider's id (`laptop` for the local machine, `ibx_…` on InstaBox).",
+            "type": "string"
+          },
+          "idle_after": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Duration"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Pauses after this much idle time; `None` = never (or not applicable)."
+          },
+          "key": {
+            "type": "string"
+          },
+          "max_run": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Duration"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Pauses after this much continuous running; `None` = unlimited."
+          },
+          "metadata": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "String labels kept by the provider (fleet stores the profile and agent state here).",
+            "type": "object"
+          },
+          "name": {
+            "description": "The name shown everywhere (`laptop`, `instabox-fix-a`).",
+            "type": "string"
+          },
+          "oom_kills": {
+            "description": "Out-of-memory kills since creation, when the provider reports them.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "profile": {
+            "type": "string"
+          },
+          "provider": {
+            "description": "`local` | `instabox`.",
+            "type": "string"
+          },
+          "size": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Size"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/MachineState"
+          },
+          "tasks": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "key",
+          "profile",
+          "tasks",
+          "provider",
+          "id",
+          "name",
+          "state",
+          "size",
+          "idle_after",
+          "max_run",
+          "oom_kills",
+          "cost_usd",
+          "metadata",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "MachineItemList": {
+        "description": "One list as served: `{\"items\": [...]}` (an object, so fields can be added later).",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/MachineItem"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "MachineState": {
+        "description": "A machine's state (spec: machines, \"Machine states\").",
+        "oneOf": [
+          {
+            "description": "Up and billing compute.",
+            "properties": {
+              "state": {
+                "const": "running",
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Creating, starting or resuming.",
+            "properties": {
+              "state": {
+                "const": "starting",
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Frozen with memory kept; disk-only billing. Attaching wakes it.",
+            "properties": {
+              "by": {
+                "$ref": "#/components/schemas/PausedBy"
+              },
+              "state": {
+                "const": "paused",
+                "type": "string"
+              }
+            },
+            "required": [
+              "state",
+              "by"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Processes ended, disk kept; needs `start`.",
+            "properties": {
+              "state": {
+                "const": "stopped",
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Can't wake until `until` (after a run-cap pause).",
+            "properties": {
+              "state": {
+                "const": "cooldown",
+                "type": "string"
+              },
+              "until": {
+                "format": "date-time",
+                "type": "string"
+              }
+            },
+            "required": [
+              "state",
+              "until"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The provider reports a failure.",
+            "properties": {
+              "reason": {
+                "type": "string"
+              },
+              "state": {
+                "const": "error",
+                "type": "string"
+              }
+            },
+            "required": [
+              "state",
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Being deleted or deleted.",
+            "properties": {
+              "state": {
+                "const": "gone",
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "Message": {
+        "properties": {
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "message"
+        ],
+        "type": "object"
+      },
+      "Meta": {
+        "description": "`GET /v1/meta`: when the snapshot was taken and what went wrong collecting it.",
+        "properties": {
+          "reviews_fetched_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "taken_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "taken_at",
+          "reviews_fetched_at",
+          "warnings"
+        ],
+        "type": "object"
+      },
+      "ModelSet": {
+        "properties": {
+          "model": {
+            "default": "",
+            "type": "string"
+          }
+        },
+        "required": [
+          "model"
+        ],
+        "type": "object"
+      },
+      "NewTask": {
+        "description": "`POST /v1/tasks`: `fleet new`.",
+        "properties": {
+          "agent": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "context": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "machine": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "preset": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project": {
+            "default": "",
+            "type": "string"
+          },
+          "prompt": {
+            "default": "",
+            "type": "string"
+          },
+          "review": {
+            "description": "A review preset's MR/PR id or URL.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "project",
+          "prompt"
+        ],
+        "type": "object"
+      },
+      "Overall": {
+        "enum": [
+          "needs_you",
+          "failed",
+          "ready",
+          "merged",
+          "working",
+          "idle",
+          "dead"
+        ],
+        "type": "string"
+      },
+      "PaneItem": {
+        "description": "One tmux pane. `pid` is the pane's shell pid (ancestor of whatever runs in it).",
+        "properties": {
+          "agent_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "attached": {
+            "type": "boolean"
+          },
+          "command": {
+            "type": "string"
+          },
+          "cwd": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "machine": {
+            "default": null,
+            "description": "The machine it is on; `None` = this computer.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pane": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "pid": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "session": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "window": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "window_name": {
+            "type": "string"
+          },
+          "worktree_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "key",
+          "worktree_key",
+          "agent_key",
+          "machine",
+          "session",
+          "window",
+          "window_name",
+          "pane",
+          "pid",
+          "cwd",
+          "command",
+          "title",
+          "attached"
+        ],
+        "type": "object"
+      },
+      "PaneItemList": {
+        "description": "One list as served: `{\"items\": [...]}` (an object, so fields can be added later).",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/PaneItem"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "PausedBy": {
+        "description": "Who paused a machine.",
+        "oneOf": [
+          {
+            "const": "idle",
+            "description": "The provider's idle rule.",
+            "type": "string"
+          },
+          {
+            "const": "max_run",
+            "description": "The provider's run cap (`max_run`).",
+            "type": "string"
+          },
+          {
+            "const": "user",
+            "description": "You (or fleet on your behalf).",
+            "type": "string"
+          }
+        ]
+      },
+      "PermissionAnswer": {
+        "properties": {
+          "option": {
+            "description": "One of the permission item's option ids.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "option"
+        ],
+        "type": "object"
+      },
+      "PresetInfo": {
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "on": {
+            "description": "`project` or `review`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "label",
+          "on"
+        ],
+        "type": "object"
+      },
+      "Problem": {
+        "description": "An error (RFC 9457).",
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "error": {
+            "description": "Same as detail (clients of 0.4).",
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "title": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "title",
+          "status",
+          "detail"
+        ],
+        "type": "object"
+      },
+      "ProjectInfo": {
+        "properties": {
+          "base": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "reviews": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "name",
+          "reviews",
+          "base"
+        ],
+        "type": "object"
+      },
+      "ProjectItem": {
+        "description": "`GET /v1/projects`: a project's pin and place in the user's order (spec: views, \"Project\norder is fleet state\"). Every project with a pin or a place is listed, configured or not.",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "pinned": {
+            "type": "boolean"
+          },
+          "position": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "key",
+          "name",
+          "pinned",
+          "position"
+        ],
+        "type": "object"
+      },
+      "ProjectItemList": {
+        "description": "One list as served: `{\"items\": [...]}` (an object, so fields can be added later).",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectItem"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "ProjectPatch": {
+        "description": "`PATCH /v1/projects/{name}`.",
+        "properties": {
+          "pinned": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "position": {
+            "description": "Its place in the order, 0 first.",
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "Projects": {
+        "properties": {
+          "order": {
+            "default": [],
+            "description": "Project names in the order you put them; projects not listed follow in config order.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "pinned": {
+            "default": [],
+            "description": "Pinned projects come first.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "order",
+          "pinned"
+        ],
+        "type": "object"
+      },
+      "PromptOption": {
+        "properties": {
+          "id": {
+            "description": "What to send back to answer with this option.",
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label"
+        ],
+        "type": "object"
+      },
+      "PromptState": {
+        "description": "Where a prompt stands.",
+        "oneOf": [
+          {
+            "enum": [
+              "answered"
+            ],
+            "type": "string"
+          },
+          {
+            "const": "open",
+            "description": "Waiting for an answer here.",
+            "type": "string"
+          },
+          {
+            "const": "elsewhere",
+            "description": "To be answered in the harness's own TUI (released to it, or this chat cannot).",
+            "type": "string"
+          }
+        ]
+      },
+      "Pull": {
+        "properties": {
+          "from": {
+            "description": "The workspace to take commits from (same machine), else the task branch.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "Question": {
+        "properties": {
+          "header": {
+            "default": "",
+            "type": "string"
+          },
+          "multiple": {
+            "default": false,
+            "type": "boolean"
+          },
+          "options": {
+            "items": {
+              "$ref": "#/components/schemas/QuestionOption"
+            },
+            "type": "array"
+          },
+          "question": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "header",
+          "question",
+          "options",
+          "multiple"
+        ],
+        "type": "object"
+      },
+      "QuestionAnswer": {
+        "properties": {
+          "answers": {
+            "description": "Per question, in order, the chosen labels (a free answer is a label too).",
+            "items": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "answers"
+        ],
+        "type": "object"
+      },
+      "QuestionOption": {
+        "properties": {
+          "description": {
+            "default": "",
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "description"
+        ],
+        "type": "object"
+      },
+      "Refresh": {
+        "description": "`POST /v1/refresh`: which caches to drop before the tick it triggers.",
+        "properties": {
+          "machines": {
+            "default": false,
+            "description": "List the machines again (after a machine action).",
+            "type": "boolean"
+          },
+          "reviews": {
+            "default": false,
+            "description": "Ask the forge again (the TUI's `R`).",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "reviews",
+          "machines"
+        ],
+        "type": "object"
+      },
+      "Restart": {
+        "properties": {
+          "mode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "ReviewDetail": {
+        "description": "One MR/PR with what a review screen shows, the same shape for every forge.",
+        "properties": {
+          "description": {
+            "description": "Markdown, as written on the forge.",
+            "type": "string"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/FileChange"
+            },
+            "type": "array"
+          },
+          "pipeline": {
+            "items": {
+              "$ref": "#/components/schemas/Job"
+            },
+            "type": "array"
+          },
+          "review": {
+            "$ref": "#/components/schemas/ReviewRow"
+          },
+          "threads": {
+            "items": {
+              "$ref": "#/components/schemas/Thread"
+            },
+            "type": "array"
+          },
+          "truncated": {
+            "default": false,
+            "description": "More files or threads exist than were read ([`DETAIL_PAGES`] pages of each).",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "review",
+          "description",
+          "pipeline",
+          "threads",
+          "files",
+          "truncated"
+        ],
+        "type": "object"
+      },
+      "ReviewItem": {
+        "description": "One review (MR on GitLab, PR on GitHub).",
+        "properties": {
+          "agent_keys": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "approvals": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "author": {
+            "type": "string"
+          },
+          "ci": {
+            "$ref": "#/components/schemas/Ci"
+          },
+          "display_id": {
+            "description": "`!514` or `#12`",
+            "type": "string"
+          },
+          "draft": {
+            "type": "boolean"
+          },
+          "head_sha": {
+            "type": "string"
+          },
+          "id": {
+            "description": "The forge's own id (iid on GitLab).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "key": {
+            "type": "string"
+          },
+          "source": {
+            "description": "`gitlab:group/project`",
+            "type": "string"
+          },
+          "source_branch": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ReviewStatus"
+          },
+          "target_branch": {
+            "type": "string"
+          },
+          "threads": {
+            "$ref": "#/components/schemas/Threads"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "url": {
+            "type": "string"
+          },
+          "worktree_keys": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "key",
+          "worktree_keys",
+          "agent_keys",
+          "source",
+          "id",
+          "display_id",
+          "title",
+          "author",
+          "source_branch",
+          "target_branch",
+          "draft",
+          "ci",
+          "approvals",
+          "threads",
+          "status",
+          "head_sha",
+          "url",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "ReviewItemList": {
+        "description": "One list as served: `{\"items\": [...]}` (an object, so fields can be added later).",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewItem"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "ReviewRow": {
+        "description": "One review (MR on GitLab, PR on GitHub).",
+        "properties": {
+          "approvals": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "author": {
+            "type": "string"
+          },
+          "ci": {
+            "$ref": "#/components/schemas/Ci"
+          },
+          "display_id": {
+            "description": "`!514` or `#12`",
+            "type": "string"
+          },
+          "draft": {
+            "type": "boolean"
+          },
+          "head_sha": {
+            "type": "string"
+          },
+          "id": {
+            "description": "The forge's own id (iid on GitLab).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "source": {
+            "description": "`gitlab:group/project`",
+            "type": "string"
+          },
+          "source_branch": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ReviewStatus"
+          },
+          "target_branch": {
+            "type": "string"
+          },
+          "threads": {
+            "$ref": "#/components/schemas/Threads"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "id",
+          "display_id",
+          "title",
+          "author",
+          "source_branch",
+          "target_branch",
+          "draft",
+          "ci",
+          "approvals",
+          "threads",
+          "status",
+          "head_sha",
+          "url",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "ReviewStart": {
+        "properties": {
+          "project": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "review": {
+            "default": "",
+            "description": "The MR/PR's id or URL.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "review"
+        ],
+        "type": "object"
+      },
+      "ReviewStatus": {
+        "enum": [
+          "draft",
+          "open",
+          "approved",
+          "mergeable",
+          "conflicts",
+          "ci_failed",
+          "merged",
+          "closed"
+        ],
+        "type": "string"
+      },
+      "Send": {
+        "properties": {
+          "mode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "text": {
+            "default": "",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "type": "object"
+      },
+      "Size": {
+        "description": "vCPUs and memory.",
+        "properties": {
+          "mem_mib": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "vcpus": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "vcpus",
+          "mem_mib"
+        ],
+        "type": "object"
+      },
+      "StartedBy": {
+        "description": "Who started the server: a person (`fleet server start`) or a TUI that found none.",
+        "oneOf": [
+          {
+            "enum": [
+              "hand"
+            ],
+            "type": "string"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "tui": {
+                "properties": {
+                  "pid": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "pid"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "tui"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "TaskItem": {
+        "description": "`GET /v1/tasks`: a task with its rolled-up state; its workspaces are in `/v1/workspaces`.",
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "agent_keys": {
+            "description": "Its agents' runs in `/v1/agents`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "base": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "branch": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "context": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "The record id; `<machine>:<path>` for an untracked task.",
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "kind": {
+            "description": "`start` | `review` | `untracked`",
+            "type": "string"
+          },
+          "last_activity": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "machine": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "old_names": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "preset": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "prompt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "review": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReviewRow"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "review_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/TaskState"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "untracked": {
+            "type": "boolean"
+          },
+          "workspace_keys": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "workspaces": {
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "key",
+          "address",
+          "workspace_keys",
+          "agent_keys",
+          "review_key",
+          "id",
+          "name",
+          "old_names",
+          "project",
+          "kind",
+          "branch",
+          "base",
+          "title",
+          "prompt",
+          "context",
+          "preset",
+          "machine",
+          "review",
+          "state",
+          "untracked",
+          "created_at",
+          "last_activity",
+          "workspaces"
+        ],
+        "type": "object"
+      },
+      "TaskItemList": {
+        "description": "One list as served: `{\"items\": [...]}` (an object, so fields can be added later).",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/TaskItem"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "TaskPatch": {
+        "description": "`PATCH /v1/tasks/{name}`: any of a new name, title or context.",
+        "properties": {
+          "context": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "TaskRef": {
+        "properties": {
+          "task": {
+            "description": "The task's name after the change.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task"
+        ],
+        "type": "object"
+      },
+      "TaskState": {
+        "description": "A task's state, rolled up from its agents with the review's verdict on top.",
+        "enum": [
+          "needs_you",
+          "failed",
+          "ready",
+          "merged",
+          "working",
+          "idle",
+          "parked",
+          "stopped"
+        ],
+        "type": "string"
+      },
+      "TermAdd": {
+        "properties": {
+          "command": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "machine": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mine": {
+            "description": "A terminal of your own workspace (`me`) on the task instead of the address's.",
+            "type": "boolean"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "TerminalItem": {
+        "description": "`GET /v1/terminals`.",
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "command": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "running": {
+            "description": "The program is still running (else the shell is back, or the window is gone).",
+            "type": "boolean"
+          },
+          "workspace_key": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "workspace_key",
+          "id",
+          "name",
+          "address",
+          "command",
+          "running"
+        ],
+        "type": "object"
+      },
+      "TerminalItemList": {
+        "description": "One list as served: `{\"items\": [...]}` (an object, so fields can be added later).",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/TerminalItem"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "TerminalView": {
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "command": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "running": {
+            "description": "The program is still running (else the shell is back, or the window is gone).",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "address",
+          "command",
+          "running"
+        ],
+        "type": "object"
+      },
+      "Thread": {
+        "properties": {
+          "comments": {
+            "items": {
+              "$ref": "#/components/schemas/Comment"
+            },
+            "type": "array"
+          },
+          "line": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "path": {
+            "description": "File and line it is attached to, for a code comment.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "resolvable": {
+            "type": "boolean"
+          },
+          "resolved": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "resolved",
+          "resolvable",
+          "path",
+          "line",
+          "comments"
+        ],
+        "type": "object"
+      },
+      "Threads": {
+        "properties": {
+          "resolved": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "total": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unresolved": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total",
+          "resolved",
+          "unresolved"
+        ],
+        "type": "object"
+      },
+      "TodoItem": {
+        "properties": {
+          "status": {
+            "description": "`pending`, `in_progress`, `completed`, `cancelled`.",
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "status"
+        ],
+        "type": "object"
+      },
+      "ToolStatus": {
+        "enum": [
+          "pending",
+          "running",
+          "done",
+          "error"
+        ],
+        "type": "string"
+      },
+      "WorkspaceItem": {
+        "description": "`GET /v1/workspaces`: one checkout on one machine, its agent record (with `run_key`\npointing at its live run) and its terminals.",
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "agent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "host": {
+            "description": "The host session (for clients that attach: the TUI, the desktop terminal).",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "layout": {
+            "$ref": "#/components/schemas/Layout",
+            "description": "`windows` | `panes`."
+          },
+          "local_branch": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "machine": {
+            "description": "Machine profile, the machine's id and its display name.",
+            "type": "string"
+          },
+          "machine_id": {
+            "type": "string"
+          },
+          "machine_name": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "pending": {
+            "default": [],
+            "description": "Steps waiting for an unreachable machine (`rename`, `close`).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "remote": {
+            "type": "boolean"
+          },
+          "run_key": {
+            "description": "The agent's live run in `/v1/agents`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "screen_line": {
+            "description": "The last line on the agent's screen, as a sandbox published it (local workspaces are\nasked when a client shows them).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "task_id": {
+            "type": "string"
+          },
+          "task_key": {
+            "type": "string"
+          },
+          "terminal_keys": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "terminals": {
+            "items": {
+              "$ref": "#/components/schemas/TerminalView"
+            },
+            "type": "array"
+          },
+          "worktree": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorktreeRow"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The checkout as git sees it (dirty, ahead, behind), when known."
+          },
+          "worktree_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "key",
+          "task_key",
+          "worktree_key",
+          "run_key",
+          "terminal_keys",
+          "id",
+          "task_id",
+          "name",
+          "address",
+          "machine",
+          "machine_id",
+          "machine_name",
+          "remote",
+          "path",
+          "local_branch",
+          "worktree",
+          "agent",
+          "terminals",
+          "pending",
+          "host",
+          "layout"
+        ],
+        "type": "object"
+      },
+      "WorkspaceItemList": {
+        "description": "One list as served: `{\"items\": [...]}` (an object, so fields can be added later).",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceItem"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "WorkspaceView": {
+        "description": "One checkout of the task's branch on one machine, with its agent and terminals.",
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "agent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "host": {
+            "description": "The host session (for clients that attach: the TUI, the desktop terminal).",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "layout": {
+            "$ref": "#/components/schemas/Layout",
+            "description": "`windows` | `panes`."
+          },
+          "local_branch": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "machine": {
+            "description": "Machine profile, the machine's id and its display name.",
+            "type": "string"
+          },
+          "machine_id": {
+            "type": "string"
+          },
+          "machine_name": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "pending": {
+            "default": [],
+            "description": "Steps waiting for an unreachable machine (`rename`, `close`).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "remote": {
+            "type": "boolean"
+          },
+          "screen_line": {
+            "description": "The last line on the agent's screen, as a sandbox published it (local workspaces are\nasked when a client shows them).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "task_id": {
+            "type": "string"
+          },
+          "terminals": {
+            "items": {
+              "$ref": "#/components/schemas/TerminalView"
+            },
+            "type": "array"
+          },
+          "worktree": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorktreeRow"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The checkout as git sees it (dirty, ahead, behind), when known."
+          }
+        },
+        "required": [
+          "id",
+          "task_id",
+          "name",
+          "address",
+          "machine",
+          "machine_id",
+          "machine_name",
+          "remote",
+          "path",
+          "local_branch",
+          "worktree",
+          "agent",
+          "terminals",
+          "pending",
+          "host",
+          "layout"
+        ],
+        "type": "object"
+      },
+      "WorktreeItem": {
+        "description": "One git worktree (the main clone included).",
+        "properties": {
+          "agent_keys": {
+            "description": "Its agents, needs-you first (the order the tabs show).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "ahead": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "behind": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "branch": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "detached": {
+            "type": "boolean"
+          },
+          "dirty": {
+            "type": "boolean"
+          },
+          "gc": {
+            "$ref": "#/components/schemas/GcVerdict"
+          },
+          "head": {
+            "type": "string"
+          },
+          "in_base": {
+            "default": false,
+            "description": "The branch tip is in the project's base branch (local or remote-tracking): merged with\na merge commit, fast-forwarded, or no commits of its own yet.",
+            "type": "boolean"
+          },
+          "is_main": {
+            "type": "boolean"
+          },
+          "key": {
+            "type": "string"
+          },
+          "last_activity": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "machine": {
+            "default": null,
+            "description": "The machine it is on; `None` = this computer.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "merged_reviews": {
+            "default": [],
+            "description": "When no open review is on its branch: the merged one(s) the forge reports for it.\nThey are not open reviews, so `/v1/reviews` does not list them.",
+            "items": {
+              "$ref": "#/components/schemas/ReviewRow"
+            },
+            "type": "array"
+          },
+          "missing": {
+            "type": "boolean"
+          },
+          "name": {
+            "description": "Folder name.",
+            "type": "string"
+          },
+          "overall": {
+            "$ref": "#/components/schemas/Overall"
+          },
+          "pane_keys": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "path": {
+            "type": "string"
+          },
+          "repo": {
+            "type": "string"
+          },
+          "review_key": {
+            "description": "The one review that decides its status: the first open one, else the first. Points\ninto `/v1/reviews` when it is open; a merged one is in `merged_reviews`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "review_keys": {
+            "description": "The open reviews matched to it (rows of `/v1/reviews`).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "upstream": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "key",
+          "overall",
+          "gc",
+          "agent_keys",
+          "pane_keys",
+          "review_keys",
+          "review_key",
+          "merged_reviews",
+          "last_activity",
+          "machine",
+          "repo",
+          "path",
+          "name",
+          "branch",
+          "head",
+          "upstream",
+          "ahead",
+          "behind",
+          "dirty",
+          "detached",
+          "is_main",
+          "missing",
+          "in_base"
+        ],
+        "type": "object"
+      },
+      "WorktreeItemList": {
+        "description": "One list as served: `{\"items\": [...]}` (an object, so fields can be added later).",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/WorktreeItem"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "WorktreeRow": {
+        "description": "One git worktree (the main clone included).",
+        "properties": {
+          "ahead": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "behind": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "branch": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "detached": {
+            "type": "boolean"
+          },
+          "dirty": {
+            "type": "boolean"
+          },
+          "head": {
+            "type": "string"
+          },
+          "in_base": {
+            "default": false,
+            "description": "The branch tip is in the project's base branch (local or remote-tracking): merged with\na merge commit, fast-forwarded, or no commits of its own yet.",
+            "type": "boolean"
+          },
+          "is_main": {
+            "type": "boolean"
+          },
+          "machine": {
+            "default": null,
+            "description": "The machine it is on; `None` = this computer.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "missing": {
+            "type": "boolean"
+          },
+          "name": {
+            "description": "Folder name.",
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "repo": {
+            "type": "string"
+          },
+          "upstream": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "machine",
+          "repo",
+          "path",
+          "name",
+          "branch",
+          "head",
+          "upstream",
+          "ahead",
+          "behind",
+          "dirty",
+          "detached",
+          "is_main",
+          "missing",
+          "in_base"
+        ],
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "bearer": {
+        "description": "The content of <data dir>/server.token.",
+        "scheme": "bearer",
+        "type": "http"
+      }
+    }
+  },
+  "info": {
+    "description": "The fleet server: lists of the last snapshot, filtered by query; writes as resources and actions. Client view state never reaches it.",
+    "title": "fleet",
+    "version": "0.4.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/v1/addresses/{address}/changes": {
+      "get": {
+        "operationId": "changes",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "address",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/FileDiff"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "Files the workspace changed"
+      }
+    },
+    "/v1/addresses/{address}/chat": {
+      "get": {
+        "operationId": "chat",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "address",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Conversation"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "The agent's conversation, whatever its harness"
+      }
+    },
+    "/v1/addresses/{address}/chat/events": {
+      "get": {
+        "operationId": "chat_events",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "address",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatUpdate"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "Server-Sent Events `chat`, each a ChatUpdate (a reset first)"
+      }
+    },
+    "/v1/addresses/{address}/close-plans": {
+      "post": {
+        "operationId": "close_address_plan",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "address",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Force"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AddrClosePlan"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "Plan `fleet close <address>`"
+      }
+    },
+    "/v1/addresses/{address}/interrupt": {
+      "post": {
+        "operationId": "interrupt",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "address",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "Stop the agent's current turn"
+      }
+    },
+    "/v1/addresses/{address}/messages": {
+      "post": {
+        "operationId": "send",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "address",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Send"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "Send a message to the agent(s) at the address"
+      }
+    },
+    "/v1/addresses/{address}/model": {
+      "put": {
+        "operationId": "set_model",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "address",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ModelSet"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "Continue the conversation on another model"
+      }
+    },
+    "/v1/addresses/{address}/models": {
+      "get": {
+        "operationId": "models",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "address",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "Models the agent can switch to"
+      }
+    },
+    "/v1/addresses/{address}/permissions/{id}": {
+      "post": {
+        "operationId": "answer_permission",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "address",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PermissionAnswer"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "Answer a permission prompt with one of its options"
+      }
+    },
+    "/v1/addresses/{address}/pull": {
+      "post": {
+        "operationId": "pull",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "address",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Pull"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "Pull into the workspace"
+      }
+    },
+    "/v1/addresses/{address}/push": {
+      "post": {
+        "operationId": "push",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "address",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "Push the workspace"
+      }
+    },
+    "/v1/addresses/{address}/questions/{id}": {
+      "post": {
+        "operationId": "answer_question",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "address",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QuestionAnswer"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "Answer a question: the chosen labels per question"
+      }
+    },
+    "/v1/addresses/{address}/release": {
+      "post": {
+        "operationId": "release",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "address",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "Hand prompts held for the chat to the harness's own TUI"
+      }
+    },
+    "/v1/addresses/{address}/restart": {
+      "post": {
+        "operationId": "restart",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "address",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Restart"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "Restart, continuing the conversation"
+      }
+    },
+    "/v1/addresses/{address}/stop": {
+      "post": {
+        "operationId": "stop",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "address",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "Stop: keeps everything"
+      }
+    },
+    "/v1/addresses/{address}/terminals": {
+      "post": {
+        "operationId": "add_terminal",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "address",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "A repeat within 10 minutes gets the first response.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TermAdd"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AddressRef"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "Add a terminal (the address may contain `/`)"
+      }
+    },
+    "/v1/agents": {
+      "get": {
+        "operationId": "list_agents",
+        "parameters": [
+          {
+            "description": "Rows of this project; `-` for rows outside every project.",
+            "in": "query",
+            "name": "project",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "needs_you, working, idle, ready, failed or merged.",
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "A machine name, or `provider:<name>`.",
+            "in": "query",
+            "name": "machine",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Rows of this task (old names work too).",
+            "in": "query",
+            "name": "task",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Case-insensitive text in the row's name, title or branch.",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentItemList"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "The agents list of the last snapshot (ETag; 304 on If-None-Match)"
+      }
+    },
+    "/v1/choices": {
+      "get": {
+        "operationId": "choices",
+        "parameters": [
+          {
+            "description": "Project name.",
+            "in": "query",
+            "name": "project",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Agent profile.",
+            "in": "query",
+            "name": "agent",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "Modes and models of an agent in a project"
+      }
+    },
+    "/v1/close-plans": {
+      "post": {
+        "operationId": "close_plan",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CloseTarget"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClosePlanView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "Plan closing a worktree (by path) or cloud task"
+      }
+    },
+    "/v1/config": {
+      "get": {
+        "operationId": "config",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigInfo"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "What the dialogs offer"
+      }
+    },
+    "/v1/events": {
+      "get": {
+        "operationId": "events",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "Server-Sent Events: `changed` with the lists whose ETag changed"
+      }
+    },
+    "/v1/gc-plans": {
+      "post": {
+        "operationId": "gc_plan",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GcPlanView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "Plan gc"
+      }
+    },
+    "/v1/health": {
+      "get": {
+        "operationId": "health",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "Server health"
+      }
+    },
+    "/v1/machines": {
+      "get": {
+        "operationId": "list_machines",
+        "parameters": [
+          {
+            "description": "Rows of this project; `-` for rows outside every project.",
+            "in": "query",
+            "name": "project",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "needs_you, working, idle, ready, failed or merged.",
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "A machine name, or `provider:<name>`.",
+            "in": "query",
+            "name": "machine",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Rows of this task (old names work too).",
+            "in": "query",
+            "name": "task",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Case-insensitive text in the row's name, title or branch.",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MachineItemList"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "The machines list of the last snapshot (ETag; 304 on If-None-Match)"
+      }
+    },
+    "/v1/machines/{name}/{verb}": {
+      "post": {
+        "operationId": "machine_action",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "verb",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "pause, resume, keep, idle, stop, start or delete a machine, or push its credentials"
+      }
+    },
+    "/v1/meta": {
+      "get": {
+        "operationId": "list_meta",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Meta"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "The meta list of the last snapshot (ETag; 304 on If-None-Match)"
+      }
+    },
+    "/v1/openapi.json": {
+      "get": {
+        "operationId": "openapi",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "This document (no token)"
+      }
+    },
+    "/v1/panes": {
+      "get": {
+        "operationId": "list_panes",
+        "parameters": [
+          {
+            "description": "Rows of this project; `-` for rows outside every project.",
+            "in": "query",
+            "name": "project",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "needs_you, working, idle, ready, failed or merged.",
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "A machine name, or `provider:<name>`.",
+            "in": "query",
+            "name": "machine",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Rows of this task (old names work too).",
+            "in": "query",
+            "name": "task",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Case-insensitive text in the row's name, title or branch.",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaneItemList"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "The panes list of the last snapshot (ETag; 304 on If-None-Match)"
+      }
+    },
+    "/v1/persist": {
+      "post": {
+        "operationId": "persist",
+        "responses": {
+          "204": {
+            "description": "OK"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "Keep the server running after its last client leaves"
+      }
+    },
+    "/v1/plans/{id}/apply": {
+      "post": {
+        "operationId": "apply_plan",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "Apply a plan exactly as shown, once"
+      }
+    },
+    "/v1/projects": {
+      "get": {
+        "operationId": "list_projects",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectItemList"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "The projects list of the last snapshot (ETag; 304 on If-None-Match)"
+      },
+      "put": {
+        "operationId": "set_projects",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Projects"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "Replace the project order and pins"
+      }
+    },
+    "/v1/projects/{name}": {
+      "patch": {
+        "operationId": "patch_project",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProjectPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "Pin a project or move it"
+      }
+    },
+    "/v1/refresh": {
+      "post": {
+        "operationId": "refresh",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Refresh"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "OK"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "Drop caches and tick now"
+      }
+    },
+    "/v1/review-agents": {
+      "post": {
+        "operationId": "review_start",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewStart"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "Start a review agent on an MR/PR, or re-review"
+      }
+    },
+    "/v1/reviews": {
+      "get": {
+        "operationId": "list_reviews",
+        "parameters": [
+          {
+            "description": "Rows of this project; `-` for rows outside every project.",
+            "in": "query",
+            "name": "project",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "needs_you, working, idle, ready, failed or merged.",
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "A machine name, or `provider:<name>`.",
+            "in": "query",
+            "name": "machine",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Rows of this task (old names work too).",
+            "in": "query",
+            "name": "task",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Case-insensitive text in the row's name, title or branch.",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewItemList"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "The reviews list of the last snapshot (ETag; 304 on If-None-Match)"
+      }
+    },
+    "/v1/reviews/{key}": {
+      "get": {
+        "operationId": "review_detail",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewDetail"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "502": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "One MR/PR in detail, from the forge"
+      }
+    },
+    "/v1/tasks": {
+      "get": {
+        "operationId": "list_tasks",
+        "parameters": [
+          {
+            "description": "Rows of this project; `-` for rows outside every project.",
+            "in": "query",
+            "name": "project",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "needs_you, working, idle, ready, failed or merged.",
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "A machine name, or `provider:<name>`.",
+            "in": "query",
+            "name": "machine",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Rows of this task (old names work too).",
+            "in": "query",
+            "name": "task",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Case-insensitive text in the row's name, title or branch.",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskItemList"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "The tasks list of the last snapshot (ETag; 304 on If-None-Match)"
+      },
+      "post": {
+        "operationId": "new_task",
+        "parameters": [
+          {
+            "description": "A repeat within 10 minutes gets the first response.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewTask"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Created"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "Create a task with its first agent (`fleet new`)"
+      }
+    },
+    "/v1/tasks/{name}": {
+      "patch": {
+        "operationId": "patch_task",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskRef"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "Rename a task, or change its title or context"
+      }
+    },
+    "/v1/tasks/{name}/agents": {
+      "post": {
+        "operationId": "add_agent",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "A repeat within 10 minutes gets the first response.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentAdd"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AddressRef"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "Add an agent in a new workspace of the task"
+      }
+    },
+    "/v1/terminals": {
+      "get": {
+        "operationId": "list_terminals",
+        "parameters": [
+          {
+            "description": "Rows of this project; `-` for rows outside every project.",
+            "in": "query",
+            "name": "project",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "needs_you, working, idle, ready, failed or merged.",
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "A machine name, or `provider:<name>`.",
+            "in": "query",
+            "name": "machine",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Rows of this task (old names work too).",
+            "in": "query",
+            "name": "task",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Case-insensitive text in the row's name, title or branch.",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TerminalItemList"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "The terminals list of the last snapshot (ETag; 304 on If-None-Match)"
+      }
+    },
+    "/v1/workspaces": {
+      "get": {
+        "operationId": "list_workspaces",
+        "parameters": [
+          {
+            "description": "Rows of this project; `-` for rows outside every project.",
+            "in": "query",
+            "name": "project",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "needs_you, working, idle, ready, failed or merged.",
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "A machine name, or `provider:<name>`.",
+            "in": "query",
+            "name": "machine",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Rows of this task (old names work too).",
+            "in": "query",
+            "name": "task",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Case-insensitive text in the row's name, title or branch.",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceItemList"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "The workspaces list of the last snapshot (ETag; 304 on If-None-Match)"
+      }
+    },
+    "/v1/worktrees": {
+      "get": {
+        "operationId": "list_worktrees",
+        "parameters": [
+          {
+            "description": "Rows of this project; `-` for rows outside every project.",
+            "in": "query",
+            "name": "project",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "needs_you, working, idle, ready, failed or merged.",
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "A machine name, or `provider:<name>`.",
+            "in": "query",
+            "name": "machine",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Rows of this task (old names work too).",
+            "in": "query",
+            "name": "task",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Case-insensitive text in the row's name, title or branch.",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorktreeItemList"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "The worktrees list of the last snapshot (ETag; 304 on If-None-Match)"
+      }
+    }
+  },
+  "security": [
+    {
+      "bearer": []
+    }
+  ],
+  "servers": [
+    {
+      "url": "http://127.0.0.1:7788"
+    }
+  ]
+}
