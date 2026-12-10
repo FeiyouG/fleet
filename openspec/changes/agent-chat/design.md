@@ -26,7 +26,8 @@ kind = user {text}
                  multiple}], state}
      | todo {items[{text, status}]}
      | notice {text}
-ChatUpdate = upsert {item} | remove {id} | status {status} | reset {conversation}
+ChatUpdate = upsert {item} | append {id, text} | remove {id} | status {status} | reset {conversation}
+(`append` carries one streamed delta, so a long reply costs its length, not its length squared)
 ```
 
 Items are keyed by a stable id and replaced whole on change, so every harness, whether it

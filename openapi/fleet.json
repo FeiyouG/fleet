@@ -845,6 +845,27 @@
             "type": "object"
           },
           {
+            "description": "Text added to an item that exists: a message's or reasoning's `text`, a tool's\n`output`. Streaming sends these instead of the whole item for every token.",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              },
+              "type": {
+                "const": "append",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "id",
+              "text"
+            ],
+            "type": "object"
+          },
+          {
             "properties": {
               "id": {
                 "type": "string"

@@ -21,7 +21,7 @@ session.
 ### Requirement: Chat over the API
 The server SHALL serve an agent's conversation at `GET /v1/addresses/{addr}/chat`, a
 `text/event-stream` of its changes at `GET /v1/addresses/{addr}/chat/events` (a `reset` with
-the whole conversation first, then `upsert`, `remove` and `status` updates), and accept
+the whole conversation first, then `upsert`, `append` (streamed text added to an item), `remove` and `status` updates), and accept
 `POST /v1/addresses/{addr}/interrupt`, `POST /v1/addresses/{addr}/permissions/{id}` with
 `{option}`, `POST /v1/addresses/{addr}/questions/{id}` with `{answers}` and
 `POST /v1/addresses/{addr}/release`. Messages use the existing `…/messages`. An action the

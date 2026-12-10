@@ -535,13 +535,9 @@ impl ChatAdapter for OpenCodeChat {
                     }
                     Hint::Delta(id, d) => {
                         if let Some(it) = cur.items.iter_mut().find(|i| i.id == id) {
-                            if let ChatKind::Assistant { text }
-                            | ChatKind::Reasoning { text }
-                            | ChatKind::User { text } = &mut it.kind
-                            {
-                                text.push_str(&d);
-                                let item = it.clone();
-                                if tx.send(ChatUpdate::Upsert { item }).await.is_err() {
+                            if !matches!(it.kind, ChatKind::Tool { .. }) && it.kind.append(&d) {
+                                let u = ChatUpdate::Append { id, text: d };
+                                if tx.send(u).await.is_err() {
                                     return Ok(());
                                 }
                             }
