@@ -136,7 +136,18 @@ has_session() { t has-session -t "=$1" 2>/dev/null; }
 host() { printf '%s+opencode' "$1"; }
 task_open() { [ "$(sqlite3 "$FLEET_DATA_DIR/fleet.db" "select count(*) from tasks where name='$1' and closed_at is null")" = 1 ]; }
 out_has() { grep -q -- "$1" "$T/out"; }
-agent_pid() { pgrep -f "opencode --port .*$1" | head -1 || true; }
+# The agent of task `$1`: an `opencode --port` process working in its scratch worktree. Only
+# this scratch dir counts: a real agent elsewhere whose prompt happens to contain the task name
+# ("Agent37" has "t3") must never be taken for the stub.
+agent_pid() {
+  local want p cwd
+  want=$(cd -P "$WT/$1" 2>/dev/null && pwd) || return 0
+  for p in $(pgrep -f "opencode --port" || true); do
+    cwd=$(lsof -a -p "$p" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p')
+    [ -n "$cwd" ] && [ "$(cd -P "$cwd" 2>/dev/null && pwd)" = "$want" ] && { echo "$p"; return 0; }
+  done
+  return 0
+}
 start() {
   f agent start "$1" -m "e2e $1" --repo demo --no-left-pane --no-attach || die "start $1"
   sleep 1
