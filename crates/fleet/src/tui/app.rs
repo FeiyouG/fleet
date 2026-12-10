@@ -813,7 +813,7 @@ impl App {
             }
             ReviewStart => {
                 if let Some(r) = self.selected_review() {
-                    self.start_review(r.display_id.clone());
+                    self.ask_review_machine(r.display_id.clone(), None);
                 }
             }
             ReviewFilter => {
@@ -921,8 +921,8 @@ impl App {
             }
             SetFilter(s) => self.tabs.state_mut(self.tab).filter = s,
             SetProject(p) => self.set_project(p),
+            StartReview { id, task, machine } => self.start_review_task(id, task, machine),
             SetScope(kind, v) => self.set_scope(kind, v),
-            StartReview(id) => self.start_review(id),
             RunCommand(line) => {
                 // `:project [name]` is handled in-process (it is TUI state, not a subcommand).
                 let words = shell_words::split(&line)?;
@@ -956,6 +956,7 @@ impl App {
                 agent,
                 mode,
                 model,
+                machine,
             } => {
                 let engine = self.engine.clone();
                 self.spawn("start", async move {
@@ -972,15 +973,15 @@ impl App {
                             skills: None,
                             base: None,
                             left_pane: None,
-                            machine: None,
+                            machine,
                             attach: false,
                         },
                         &cmd::quiet(),
                     )
                     .await?;
                     Ok(format!(
-                        "started {} on {} (tmux {})",
-                        out.slug, out.branch, out.tmux_session
+                        "started {} on {} (tmux {}, machine {})",
+                        out.slug, out.branch, out.tmux_session, out.machine
                     ))
                 });
             }
@@ -1211,12 +1212,38 @@ impl App {
         }
     }
 
-    /// Start (or re-run) a review agent for a review id like `!514` / `#12`.
-    pub fn start_review(&mut self, id: String) {
-        self.start_review_task(id, None)
+    /// Start a review task on review `id`: with more than one machine profile, first ask
+    /// which machine (the task's own preselected); else start at once.
+    pub fn ask_review_machine(&mut self, id: String, task: Option<String>) {
+        let options: Vec<String> = self
+            .cfg
+            .machine_profiles()
+            .into_iter()
+            .map(|m| m.name)
+            .collect();
+        if options.len() < 2 {
+            return self.start_review_task(id, task, None);
+        }
+        let project = self
+            .selected_project_name()
+            .or_else(|| self.tabs.project.clone())
+            .and_then(|p| self.cfg.project(&p).cloned());
+        let own = self
+            .cfg
+            .task(task.as_deref().unwrap_or("review"), project.as_ref())
+            .map(|t| t.machine.name)
+            .unwrap_or_else(|_| self.cfg.defaults.machine.clone());
+        let selected = options.iter().position(|m| *m == own).unwrap_or(0);
+        self.popup = Some(Popup::ReviewMachine {
+            id,
+            task,
+            options,
+            selected,
+        });
     }
 
-    pub fn start_review_task(&mut self, id: String, task: Option<String>) {
+    /// Start (or re-run) a review agent for a review id like `!514` / `#12`.
+    pub fn start_review_task(&mut self, id: String, task: Option<String>, machine: Option<String>) {
         let num: String = id.trim_start_matches(['!', '#']).to_string();
         let source = self.selected_review().map(|r| r.source).or_else(|| {
             self.fleet
@@ -1233,6 +1260,7 @@ impl App {
                 .map(|x| x.name.clone())
         });
         let engine = self.engine.clone();
+        let on = machine.clone();
         self.spawn("review", async move {
             let out = cmd::review::start(
                 &engine,
@@ -1242,14 +1270,17 @@ impl App {
                     repo,
                     agent: None,
                     skills: None,
-                    machine: None,
+                    machine,
                     attach: false,
                 },
                 &cmd::quiet(),
             )
             .await?;
             Ok(match out {
-                cmd::review::ReviewOutcome::Started { slug, .. } => format!("started {slug}"),
+                cmd::review::ReviewOutcome::Started { slug, .. } => match on {
+                    Some(m) => format!("started {slug} on {m}"),
+                    None => format!("started {slug}"),
+                },
                 cmd::review::ReviewOutcome::ReReviewed { slug, .. } => {
                     format!("re-review sent to {slug}")
                 }
@@ -1688,12 +1719,21 @@ impl App {
                         Ok(())
                     } else {
                         let id = v.review.display_id.clone();
-                        self.popup = Some(Popup::confirm(
-                            format!(
-                                "Start a review agent for {id}? (detached worktree + tmux session)"
-                            ),
-                            popups::PopupCmd::StartReview(id),
-                        ));
+                        if self.cfg.machine_profiles().len() > 1 {
+                            // The machine picker is the confirmation.
+                            self.ask_review_machine(id, None);
+                        } else {
+                            self.popup = Some(Popup::confirm(
+                                format!(
+                                    "Start a review agent for {id}? (detached worktree + tmux session)"
+                                ),
+                                popups::PopupCmd::StartReview {
+                                    id,
+                                    task: None,
+                                    machine: None,
+                                },
+                            ));
+                        }
                         Ok(())
                     }
                 }
@@ -2039,7 +2079,7 @@ impl App {
         };
         match task.on {
             fleet_core::config::On::Review => match self.selected_review() {
-                Some(r) => self.start_review_task(r.display_id.clone(), Some(name.to_string())),
+                Some(r) => self.ask_review_machine(r.display_id.clone(), Some(name.to_string())),
                 None => self.set_status(
                     format!("task {name} runs on a review: select an MR/PR first"),
                     true,
