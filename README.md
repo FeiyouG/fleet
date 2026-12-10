@@ -795,7 +795,10 @@ reads the same lists and makes its changes through the write routes
 `server::openapi` / `openapi_ts` produce the contract and its TypeScript types. Status rules live in `status.rs` and are unit-tested on
 fixtures captured from a real machine.
 
-See `DESIGN.md` for the approved design (screens, state model, sequence diagrams).
+For the whole architecture in pictures (the parts, a state diagram for every lifecycle, and
+sequence diagrams of the main flows), with no code knowledge needed, see
+[`docs/architecture.md`](docs/architecture.md). `DESIGN.md` holds the original design (screens,
+state model, sequence diagrams).
 
 ## Status
 
