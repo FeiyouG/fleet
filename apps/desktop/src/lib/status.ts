@@ -23,6 +23,15 @@ export const activityLabel: Record<Activity, string> = {
 export const activityTone = (a: Activity): Tone =>
   a.startsWith("wait") ? "warn" : a === "working" ? "info" : a === "idle" ? "muted" : "dim";
 
+/** An agent's mode (opencode's agent: `build`, `plan`, or a custom one) as a coloured chip:
+ * plan reads violet, build green, anything else neutral. */
+export const modeChip = (mode: string): string =>
+  mode === "plan"
+    ? "text-merged bg-[color-mix(in_srgb,var(--merged)_12%,transparent)] shadow-[0_0_0_1px_color-mix(in_srgb,var(--merged)_35%,transparent)]"
+    : mode === "build"
+      ? "text-ok bg-[color-mix(in_srgb,var(--ok)_12%,transparent)] shadow-[0_0_0_1px_color-mix(in_srgb,var(--ok)_35%,transparent)]"
+      : "text-ink-2 bg-raised shadow-[0_0_0_1px_var(--line)]";
+
 export type Tone = "warn" | "info" | "muted" | "dim" | "bad" | "good" | "merged" | "paused";
 
 // "warn" is the signal colour: it means "this needs you", the one thing the app shouts about.

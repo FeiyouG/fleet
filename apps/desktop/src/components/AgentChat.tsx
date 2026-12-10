@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { chatActions, type ChatItem, type Conversation } from "@/api/chat";
 import { cn } from "@/lib/cn";
+import { modeChip } from "@/lib/status";
 import { useApp } from "@/state";
 import { Markdown } from "./Markdown";
 import { Button } from "./ui/button";
@@ -45,16 +46,32 @@ export function rows(items: ChatItem[]): Row[] {
   );
 }
 
+/** The agent's mode (build, plan, a custom agent) as a coloured chip. */
+export function ModeBadge({ mode }: { mode: string | null | undefined }) {
+  if (!mode) return null;
+  return (
+    <span
+      title={`Mode: ${mode}`}
+      className={cn("rounded-full px-2 py-px font-mono text-[12px] capitalize leading-[18px]", modeChip(mode))}
+    >
+      {mode}
+    </span>
+  );
+}
+
 /** Harnesses fleet has a chat for (crates/fleet-core/src/agents/chat.rs `adapter_for`). */
 export const CHAT_HARNESSES = ["opencode", "claude", "codex"];
 
 export function AgentChat({
   chat,
   error,
+  mode,
   onOpenHarness,
 }: {
   chat: Conversation | null;
   error: string | null;
+  /** The agent's current mode (from its run), shown next to the status. */
+  mode?: string | null;
   onOpenHarness: () => void;
 }) {
   const app = useApp();
@@ -103,6 +120,7 @@ export function AgentChat({
         </div>
       </div>
       <div className="flex items-center gap-2 border-t border-line px-4 py-2 text-[12.5px] text-ink-3">
+        <ModeBadge mode={mode} />
         <StatusDot status={chat.status} />
         <span>
           {

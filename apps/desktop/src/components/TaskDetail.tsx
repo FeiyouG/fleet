@@ -51,7 +51,7 @@ import {
 } from "@/lib/status";
 import { useApp, type TaskTab } from "@/state";
 import { Scope } from "./Mark";
-import { AgentChat, CHAT_HARNESSES } from "./AgentChat";
+import { AgentChat, CHAT_HARNESSES, ModeBadge } from "./AgentChat";
 import { PlanView } from "./PlanView";
 import { FileDiff, ReviewScreen } from "./ReviewScreen";
 import { Glyph } from "./Sidebar";
@@ -546,6 +546,7 @@ function WorkspaceLine({
         <span className="text-ink-2">{a ? a.harness : "your workspace"}</span>
         <MachineLabel w={w} lists={lists} />
         {a && <span className="text-ink-3">{(run?.model ?? a.model ?? "default model").split("/").pop()}</span>}
+        {a && <ModeBadge mode={run?.mode ?? a.mode} />}
         {a && (
           <span className={toneClass[a.stopped ? (a.stopped.startsWith("crashed") ? "bad" : "dim") : activityTone(run?.activity ?? a.activity)]}>
             {agentStateLabel({ stopped: a.stopped, activity: run?.activity ?? a.activity, paused: a.paused })}
@@ -710,6 +711,7 @@ function AgentsTab({ task, ix, lists, wss }: { task: TaskItem; ix: Index; lists:
                   })}
                 </span>
               )}
+              <ModeBadge mode={run?.mode ?? a.mode} />
               <Button
                 variant="ghost"
                 title="Change the model (⌘M): it resumes its conversation"
@@ -791,7 +793,7 @@ function AgentsTab({ task, ix, lists, wss }: { task: TaskItem; ix: Index; lists:
         ) : harnessOpen ? (
           <ProcessView address={cur.address} w={cur} lists={lists} label={`${cur.address} · ${a.harness}`} />
         ) : (
-          <AgentChat chat={chat} error={error} onOpenHarness={openHarness} />
+          <AgentChat chat={chat} error={error} mode={run?.mode ?? a.mode} onOpenHarness={openHarness} />
         )}
         {!untracked && term && (
           <div className="flex w-[44%] min-w-[320px] flex-col gap-2">
