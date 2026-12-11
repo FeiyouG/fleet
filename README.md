@@ -518,8 +518,13 @@ What it needs: an opencode agent started by fleet (it listens on its `--port`); 
 once for Claude (it installs the hooks that hold prompts for the chat); for Codex, a `codex` on
 your `PATH` recent enough for `app-server` and `--remote`: fleet starts each Codex agent's TUI on
 its own app-server, which the chat shares (an older `codex` starts its plain TUI, without the
-chat). An agent started before this release (or on a cloud
-machine) shows its harness; restart it through fleet to chat with it.
+chat). An agent started before this release shows its harness; restart it through fleet to
+chat with it.
+
+On a cloud machine, an opencode agent's chat works too: the server reaches its port through
+the machine's private link (InstaBox: the same kind of link `fleet machine url` prints, kept
+and reused; opening the chat wakes a paused machine). Claude Code and Codex agents on cloud
+machines still show their harness.
 
 Any client can do the same over the API: `GET /v1/addresses/{address}/chat` and its event
 stream `…/chat/events`, `POST …/interrupt`, `…/permissions/{id}`, `…/questions/{id}`, and

@@ -19,23 +19,32 @@ struct Api {
     dir: String,
     session: Option<String>,
     http: reqwest::Client,
+    /// Bearer token of a cloud machine's private link to the port.
+    token: Option<String>,
 }
 
 impl Api {
     fn of(run: &AgentRow) -> Result<Self> {
-        if run.machine.is_some() {
-            bail!("the chat of an agent on a cloud machine is not available yet; open its harness");
-        }
         let port = run
             .port
             .context("this opencode was not started by fleet with --port; open its harness")?;
+        // On a cloud machine opencode listens on the machine's loopback: the server reaches
+        // it through the provider's private link to the port (`AgentRow::api`).
+        let (base, token) = match (&run.machine, &run.api) {
+            (None, _) => (format!("http://127.0.0.1:{port}"), None),
+            (Some(_), Some(p)) => (p.base.clone(), Some(p.token.clone())),
+            (Some(m), None) => bail!("no link to {m}'s port {port} yet; open its harness"),
+        };
         Ok(Self {
-            base: format!("http://127.0.0.1:{port}"),
+            base,
             dir: run.cwd.to_string_lossy().into_owned(),
             session: run.session_id.clone(),
             http: reqwest::Client::builder()
-                .connect_timeout(Duration::from_secs(2))
+                .connect_timeout(Duration::from_secs(if token.is_some() { 10 } else { 2 }))
+                // A refused token comes back as a redirect to a sign-in page: an error here.
+                .redirect(reqwest::redirect::Policy::none())
                 .build()?,
+            token,
         })
     }
 
@@ -43,12 +52,26 @@ impl Api {
         format!("{}{path}", self.base)
     }
 
-    async fn get(&self, path: &str) -> Result<Value> {
+    fn req(&self, m: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
         let r = self
             .http
-            .get(self.url(path))
-            .query(&[("directory", &self.dir)])
-            .timeout(Duration::from_secs(10))
+            .request(m, self.url(path))
+            .query(&[("directory", &self.dir)]);
+        match &self.token {
+            Some(t) => r.bearer_auth(t),
+            None => r,
+        }
+    }
+
+    async fn get(&self, path: &str) -> Result<Value> {
+        let r = self
+            .req(reqwest::Method::GET, path)
+            // A long conversation is megabytes, slow through a cloud link.
+            .timeout(Duration::from_secs(if self.token.is_some() {
+                60
+            } else {
+                10
+            }))
             .send()
             .await
             .with_context(|| format!("opencode GET {path}"))?;
@@ -60,9 +83,7 @@ impl Api {
 
     async fn post(&self, path: &str, body: Value) -> Result<()> {
         let r = self
-            .http
-            .post(self.url(path))
-            .query(&[("directory", &self.dir)])
+            .req(reqwest::Method::POST, path)
             .timeout(Duration::from_secs(15))
             .json(&body)
             .send()
@@ -84,6 +105,24 @@ impl Api {
             .as_deref()
             .context("opencode has no session yet; send the first message in its harness")
     }
+}
+
+/// The conversation a TUI shows, from `GET /session`: the most recently updated session
+/// without a parent (subagents' sessions have one).
+pub fn newest_root(sessions: &Value) -> Option<String> {
+    sessions
+        .as_array()?
+        .iter()
+        .filter(|s| s.get("parentID").is_none_or(Value::is_null))
+        .max_by_key(|s| s.pointer("/time/updated").and_then(Value::as_i64))
+        .and_then(|s| s.get("id").and_then(Value::as_str))
+        .map(str::to_string)
+}
+
+/// The session of an opencode reached through its API (an agent on a cloud machine, whose
+/// published state carries no session id).
+pub async fn current_session(run: &AgentRow) -> Result<Option<String>> {
+    Ok(newest_root(&Api::of(run)?.get("/session").await?))
 }
 
 fn ms(v: Option<&Value>) -> Option<DateTime<Utc>> {
@@ -428,13 +467,14 @@ impl ChatAdapter for OpenCodeChat {
     }
 
     fn capabilities(&self, run: &AgentRow) -> Capabilities {
-        let local = run.machine.is_none() && run.port.is_some();
+        // Its API answers: here, or on a cloud machine through the private link.
+        let api = run.port.is_some() && (run.machine.is_none() || run.api.is_some());
         Capabilities {
-            send: local,
-            interrupt: local,
-            permissions: local,
-            questions: local,
-            live_text: local,
+            send: api,
+            interrupt: api,
+            permissions: api,
+            questions: api,
+            live_text: api,
         }
     }
 
@@ -496,12 +536,14 @@ impl ChatAdapter for OpenCodeChat {
             }
         }
         let r = api
-            .http
-            .get(api.url("/event"))
-            .query(&[("directory", &api.dir)])
+            .req(reqwest::Method::GET, "/event")
+            .header("accept", "text/event-stream")
             .send()
             .await
             .context("opencode event stream")?;
+        if !r.status().is_success() {
+            bail!("opencode event stream: {}", r.status());
+        }
         let mut body = r.bytes_stream();
         let mut buf = String::new();
         let mut rest = vec![];
@@ -515,6 +557,13 @@ impl ChatAdapter for OpenCodeChat {
                 Ok(Some(Ok(b))) => push_utf8(&mut rest, &mut buf, &b),
                 Ok(Some(Err(e))) => return Err(e.into()),
                 Ok(None) => return Ok(()),
+                // Quiet for a while. On a cloud machine nothing tells fleet about a new
+                // session (`/new`): look, and end the watch so the chat follows it.
+                Err(_) if run.api.is_some() && reload_due.is_none() => {
+                    if matches!(current_session(run).await, Ok(Some(s)) if s != sid) {
+                        return Ok(());
+                    }
+                }
                 Err(_) => {}
             }
             for data in sse_take(&mut buf) {
@@ -622,6 +671,36 @@ impl ChatAdapter for OpenCodeChat {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_tui_session_is_the_newest_root() {
+        let v = json!([
+            {"id": "old", "time": {"updated": 1}},
+            {"id": "sub", "parentID": "root", "time": {"updated": 9}},
+            {"id": "root", "parentID": null, "time": {"updated": 5}},
+        ]);
+        assert_eq!(newest_root(&v).as_deref(), Some("root"));
+        assert_eq!(newest_root(&json!([])), None);
+    }
+
+    #[test]
+    fn a_private_link_splits_into_base_and_token() {
+        let p =
+            crate::model::ApiProxy::from_link("https://4096-a.instabox.app/?_token=ibp_x").unwrap();
+        assert_eq!(p.base, "https://4096-a.instabox.app");
+        assert_eq!(p.token, "ibp_x");
+        assert!(crate::model::ApiProxy::from_link("https://4096-a.instabox.app/").is_none());
+        // Through the link: the base, and the token as a bearer token.
+        let mut r = run();
+        r.machine = Some("ibx".into());
+        assert!(Api::of(&r).is_err(), "a cloud run needs its link");
+        assert!(!OpenCodeChat.capabilities(&r).send);
+        r.api = Some(p);
+        let api = Api::of(&r).unwrap();
+        assert_eq!(api.url("/event"), "https://4096-a.instabox.app/event");
+        assert_eq!(api.token.as_deref(), Some("ibp_x"));
+        assert!(OpenCodeChat.capabilities(&r).live_text);
+    }
 
     #[test]
     fn utf8_split_across_chunks_survives() {

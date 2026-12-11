@@ -664,7 +664,9 @@ function AgentsTab({ task, ix, lists, wss }: { task: TaskItem; ix: Index; lists:
   const a = cur.agent!;
   const run = runOf(ix, cur);
   const untracked = task.untracked;
-  const hasChat = !untracked && !a.stopped && !cur.remote && CHAT_HARNESSES.includes(a.harness);
+  // On a sandbox only opencode's chat is served (through the sandbox's private link to its port).
+  const hasChat =
+    !untracked && !a.stopped && (cur.remote ? a.harness === "opencode" : CHAT_HARNESSES.includes(a.harness));
   const harnessOpen = !hasChat || app.focus.harness === true;
   const { chat, error } = useChat(hasChat && !harnessOpen ? cur.address : null);
   const openHarness = () => {
