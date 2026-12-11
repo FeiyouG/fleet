@@ -5,6 +5,7 @@ pub mod close;
 pub mod close_addr;
 pub mod creds;
 pub mod gc;
+pub mod idle;
 pub mod machine;
 pub mod ports;
 pub mod project;

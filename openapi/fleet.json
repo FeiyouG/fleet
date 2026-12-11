@@ -192,6 +192,15 @@
               "null"
             ]
           },
+          "memory_bytes": {
+            "description": "Memory the process owns, in bytes (physical footprint on macOS), read every tick for\nlocal agents. `None` for remote agents or when it could not be read.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "mode": {
             "description": "`plan` / `build` for opencode.",
             "type": [
@@ -370,6 +379,15 @@
             "description": "The machine it runs on; `None` = this computer.",
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "memory_bytes": {
+            "description": "Memory the process owns, in bytes (physical footprint on macOS), read every tick for\nlocal agents. `None` for remote agents or when it could not be read.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
               "null"
             ]
           },

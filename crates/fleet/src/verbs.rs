@@ -312,11 +312,12 @@ pub fn ls(f: &Fleet, a: &LsArgs) -> Result<()> {
         }
         for ag in rows {
             println!(
-                "{} {:<32} {:<10} {:<14} {:<24} {}",
+                "{} {:<32} {:<10} {:<16} {:>8}  {:<24} {}",
                 ag.glyph(),
                 ag.address,
                 ag.harness,
                 ag.state_label(),
+                ag.memory_label().unwrap_or_else(|| "—".into()),
                 ag.model_now().unwrap_or("—"),
                 ag.conversation_id.as_deref().unwrap_or("—")
             );

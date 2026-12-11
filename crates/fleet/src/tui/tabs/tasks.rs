@@ -127,7 +127,8 @@ pub fn state_span(s: TaskState) -> Span<'static> {
     )
 }
 
-/// Agent cell of a workspace row: `● working`, `■ stopped`, `· your workspace`.
+/// Agent cells of a workspace row: `opencode · 1.1 GB`, the model, and the state (`● working`,
+/// `■ stopped`, `· your workspace`).
 fn ws_agent_cells(app: &App, w: &WorkspaceView) -> (Cell<'static>, Cell<'static>, Cell<'static>) {
     match &w.agent {
         None => (
@@ -143,8 +144,15 @@ fn ws_agent_cells(app: &App, w: &WorkspaceView) -> (Cell<'static>, Cell<'static>
             };
             let paused = super::paused(app, w.remote.then_some(w.machine_name.as_str()));
             let glyph = if paused { "⏸" } else { a.glyph() };
+            let agent = match a.memory_label() {
+                Some(m) => Line::from(vec![
+                    Span::raw(a.harness.clone()),
+                    Span::styled(format!(" · {m}"), dim()),
+                ]),
+                None => Line::from(a.harness.clone()),
+            };
             (
-                Cell::from(Span::raw(a.harness.clone())),
+                Cell::from(agent),
                 Cell::from(Span::styled(trunc(a.model_now().unwrap_or("—"), 22), dim())),
                 Cell::from(Span::styled(format!("{glyph} {}", a.state_label()), style)),
             )

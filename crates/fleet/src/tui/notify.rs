@@ -69,9 +69,16 @@ impl Notifier {
             body.replace('"', "'").chars().take(120).collect::<String>(),
             title.replace('"', "'")
         );
-        let _ = std::process::Command::new("osascript")
+        // Wait on a thread: a dropped Child is never reaped and stays a zombie until the TUI
+        // exits (one per notification).
+        if let Ok(mut child) = std::process::Command::new("osascript")
             .arg("-e")
             .arg(script)
-            .spawn();
+            .spawn()
+        {
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
     }
 }

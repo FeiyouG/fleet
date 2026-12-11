@@ -495,6 +495,22 @@ nocheck "stop ends the agent" kill -0 "$tester_pid" 2>/dev/null
 dev_runs() { [ "$(t display -p -t "=m1+tester:=dev" '#{pane_current_command}')" = sleep ]; }
 check "  and leaves its terminal running" dev_runs
 check "  and its checkout" test -d "$WT/m1+tester"
+# As if the server had stopped it while its plan waited (server.stop_agents_after_hours). The
+# stub never reports a conversation: give it one to resume.
+sqlite3 "$FLEET_DATA_DIR/fleet.db" "update agents set stopped_while = 'wait_plan', conversation_id = 'ses_e2e' where name = 'tester'"
+f ls --agents || die "ls --agents"
+check "a stop while a plan waited reads 'stopped · plan'" out_has "stopped · plan"
+f send m1/tester "e2e hello" || die "send to a stopped agent"
+check "send to a stopped agent restarts it" out_has "is stopped; restarting it"
+sleep 1
+tester_pid=$(ws_agent "m1+tester" | head -1)
+[ -n "$tester_pid" ] || die "no agent for m1/tester after send"
+assert_stub "$tester_pid"
+argv_has() { ps -ww -o command= -p "$tester_pid" | grep -q -- "$1"; }
+check "  resuming the plan wait" argv_has "submit_plan"
+check "  with the message" argv_has "e2e hello"
+check "  and the wait is cleared" bash -c "[ -z \"\$(sqlite3 '$FLEET_DATA_DIR/fleet.db' \"select stopped_while from agents where name = 'tester'\")\" ]"
+f stop m1/tester || die "stop m1/tester again"
 f ls || die "ls"
 check "fleet ls lists both workspaces" bash -c "grep -q 'm1/opencode' '$T/out' && grep -q 'm1/tester' '$T/out'"
 

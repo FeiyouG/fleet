@@ -1947,6 +1947,7 @@ mod tests {
                 control_token: None,
                 agent_id: None,
                 address: None,
+                memory_bytes: None,
             },
         );
         let Popup::Message(f) = paste(m, "a\r\nb") else {

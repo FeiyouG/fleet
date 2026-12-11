@@ -187,6 +187,7 @@ server = {
   exit_unattached_secs = 10,      -- a TUI-forked server exits this long after its last client leaves
   unattached_refresh_secs = 30,   -- snapshot interval while nobody is attached
   credentials_secs = 300,         -- push changed credentials to running cloud machines (0 = off)
+  stop_agents_after_hours = 12,   -- stop a local agent idle or waiting on you this long (0 = never)
   listen = "127.0.0.1:7788",
   review_detail_cache = 50,       -- MR/PR details kept in memory for the desktop app
 }
@@ -604,7 +605,20 @@ profile is configured.
 `fleet stop ADDRESS` ends what runs at an address (an agent, a terminal, or everything of a task)
 and keeps every record, checkout and conversation; `fleet restart` starts them again on the same
 conversations (opencode `--session`, Claude `--resume`). An agent that crashed shows as
-`exited`; `Space R` / `fleet restart` brings it back.
+`exited`; `Space R` / `fleet restart` brings it back. `fleet send` to a stopped agent restarts
+it with the message.
+
+Each agent process keeps the memory it once used, 1 GB and more, even while idle, so fleet
+stops agents you have left alone. The fleet server stops a local agent that has been idle, or
+waiting on a plan, question or permission, for `server.stop_agents_after_hours` (12, `0` =
+never). Working agents are never stopped. Its conversation stays. One stopped while it waited
+reads `stopped · plan` (`· question`, `· permission`); its review page ended with the process, so
+a restart tells it to submit the plan (ask the question) again. Opening its plan in the TUI does
+that and opens the new page when it is ready. A review tab opened before the stop no longer
+answers. This only happens while a server runs (`fleet server start` keeps one).
+
+`fleet ls --agents` and the TUI's agent cell show each local agent's memory (on macOS the
+footprint Activity Monitor shows, swapped memory included).
 
 `fleet close ADDRESS` (`Space x` in the TUI) removes: a terminal; a workspace (its agent,
 terminals, checkout and local `+` branch); or a task (every workspace, then the local task

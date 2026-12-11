@@ -45,6 +45,11 @@ export interface AgentItem {
   last_activity: string | null;
   /** The machine it runs on; `None` = this computer. */
   machine: string | null;
+  /**
+   * Memory the process owns, in bytes (physical footprint on macOS), read every tick for
+   * local agents. `None` for remote agents or when it could not be read.
+   */
+  memory_bytes?: number | null;
   /** `plan` / `build` for opencode. */
   mode: string | null;
   /** `provider/model` the session last used. */
@@ -88,6 +93,11 @@ export interface AgentRow {
   last_activity: string | null;
   /** The machine it runs on; `None` = this computer. */
   machine: string | null;
+  /**
+   * Memory the process owns, in bytes (physical footprint on macOS), read every tick for
+   * local agents. `None` for remote agents or when it could not be read.
+   */
+  memory_bytes?: number | null;
   /** `plan` / `build` for opencode. */
   mode: string | null;
   /** `provider/model` the session last used. */

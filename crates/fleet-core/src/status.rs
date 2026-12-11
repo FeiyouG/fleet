@@ -135,6 +135,7 @@ mod tests {
             control_token: None,
             agent_id: None,
             address: None,
+            memory_bytes: None,
         }
     }
     fn review(status: ReviewStatus, ci: Ci) -> ReviewRow {

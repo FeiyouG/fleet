@@ -118,6 +118,7 @@ pub fn row_from_facts(
         control_token: control.map(|c| c.1),
         agent_id: None,
         address: None,
+        memory_bytes: crate::procs::footprint(pid),
     }
 }
 

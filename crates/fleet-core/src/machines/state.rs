@@ -205,6 +205,7 @@ pub fn remote_rows(
             control_token: None,
             agent_id: t.agent_id.clone(),
             address: Some(t.address()),
+            memory_bytes: None,
         });
     }
     (agents, worktrees, extras)

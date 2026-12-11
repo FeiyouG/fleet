@@ -118,7 +118,7 @@ pub async fn stop(r: &Reach) -> Result<()> {
     r.adapter.resume(&r.task.machine_id).await.ok();
     Tmux { on: &r.on() }.reset(&r.at(), AGENT).await?;
     if let Some(a) = &r.task.agent_id {
-        Registry::open()?.set_stopped(a, true)?;
+        Registry::open()?.set_stopped(a, true, None)?;
     }
     Ok(())
 }
