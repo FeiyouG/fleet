@@ -10,15 +10,16 @@ much, and the TUI leaked one zombie process per desktop notification.
 
 - Each local agent's memory (physical footprint) is read every tick and shown in
   `fleet ls --agents`, its JSON and the TUI agent cell.
-- The server stops an agent that has been idle, or waiting on a plan, question or
-  permission, for longer than `server.stop_agents_after_hours` (shipped 12, `0` = never).
-  The conversation is kept, as with `fleet stop`.
-- The registry records what a stopped agent was waiting on (`stopped_while`). Its state reads
-  `stopped · plan` (or `· question`, `· permission`).
-- Restarting such an agent tells it why it was stopped and to submit its plan (ask its
-  question, continue) again.
+- Fleet never stops an agent by itself. (A first version stopped agents idle for
+  `server.stop_agents_after_hours`, 12 by default; it was removed because the user lost every
+  stopped agent's screen and context, which mattered more than the memory.)
+- The registry keeps what an agent stopped by that version was waiting on (`stopped_while`).
+  Its state reads `stopped · plan` (or `· question`, `· permission`), and restarting it tells it
+  to submit its plan (ask its question, continue) again.
 - `fleet send` to a stopped agent restarts it first instead of failing.
 - The TUI's open-plan on a `stopped · plan` agent restarts it and opens the new plan page.
+- A live agent process is bound to an agent record outside its window only when its
+  conversation (or port) matches; others are listed as untracked, never hidden.
 - The TUI reaps its notification processes.
 
 ## Capabilities

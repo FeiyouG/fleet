@@ -1271,14 +1271,9 @@ fn workspaces_of(reg: &Registry, t: &Target) -> Result<Vec<WorkspaceRec>> {
     })
 }
 
-/// `fleet stop`: on a terminal, end it; on a workspace, its agent (terminals keep running);
-/// on a task, every agent and terminal. Records and files stay.
-pub async fn stop(engine: &Engine, addr: &Address, log: &Progress) -> Result<()> {
-    stop_with(engine, addr, None, log).await
-}
-
-/// What a restarted agent is told when fleet stopped it while it waited on you: the wait
-/// (a Plannotator page, a question) died with its process, so it has to ask again.
+/// What a restarted agent is told when an older fleet (0.4.0, `stop_agents_after_hours`)
+/// stopped it while it waited on you: the wait (a Plannotator page, a question) died with
+/// its process, so it has to ask again. Fleet no longer stops agents by itself.
 pub fn resume_prompt(stopped_while: Option<Activity>) -> String {
     const WHY: &str = "fleet stopped you to free memory while you waited for the user.";
     match stopped_while {
@@ -1293,14 +1288,9 @@ pub fn resume_prompt(stopped_while: Option<Activity>) -> String {
     }
 }
 
-/// `stop`, recording what the agent was doing (`while_`): the server's stop of agents left
-/// idle or waiting (`server.stop_agents_after_hours`), so a restart can resume the wait.
-pub async fn stop_with(
-    engine: &Engine,
-    addr: &Address,
-    while_: Option<Activity>,
-    log: &Progress,
-) -> Result<()> {
+/// `fleet stop`: on a terminal, end it; on a workspace, its agent (terminals keep running);
+/// on a task, every agent and terminal. Records and files stay.
+pub async fn stop(engine: &Engine, addr: &Address, log: &Progress) -> Result<()> {
     let cfg = &engine.config;
     let reg = Registry::open()?;
     let (target, _) = address::resolve(&reg, addr, Match::Exact)?;
@@ -1319,7 +1309,7 @@ pub async fn stop_with(
                 if let Some(a) = reg.agent_of(&ws.id)? {
                     log(&format!("stop {}/{}", task.name, ws.name));
                     host.reset(&at, AGENT).await?;
-                    reg.set_stopped(&a.id, true, while_)?;
+                    reg.set_stopped(&a.id, true, None)?;
                 }
                 if matches!(target, Target::Task(_)) {
                     for t in reg.terminals(&ws.id)? {

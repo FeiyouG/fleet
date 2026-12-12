@@ -13,7 +13,13 @@
 - [x] 2.5 `fleet send` restarts a stopped agent first
 - [x] 2.6 TUI open-plan revives a `stopped · plan` agent
 
-## 3. Other
+## 3. Revert the stop (agents lost their context)
 
-- [x] 3.1 TUI reaps notification processes
-- [x] 3.2 README, tests
+- [x] 3.1 Remove `server.stop_agents_after_hours`, `cmd/idle.rs` and the server loop stop; keep the restart prompt for records stopped by 0.4.0
+- [x] 3.2 A run with another conversation is not bound to a record; a second run in a workspace is listed untracked
+- [x] 3.3 A two-pane session whose agent pane is gone gets it back on restart
+
+## 4. Other
+
+- [x] 4.1 TUI reaps notification processes
+- [x] 4.2 README, tests

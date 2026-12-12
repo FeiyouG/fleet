@@ -69,7 +69,8 @@ fn pane_by_target<'a>(f: &'a Fleet, machine: &Option<String>, t: &str) -> Option
 }
 
 /// The run of an agent record among the live rows: first through the host (the process in the
-/// workspace's agent window), then by path and harness, then by conversation id or port.
+/// workspace's agent window), then, in its path with its harness, by conversation id or port,
+/// or the only such run when neither side knows a conversation that could contradict it.
 fn find_run<'a>(
     f: &Fleet,
     rows: &'a [AgentRow],
@@ -109,6 +110,9 @@ fn find_run<'a>(
     if let Some(r) = rows.iter().filter(free).find(in_host) {
         return Some(r);
     }
+    // Outside its host, a run is this agent's only when nothing says otherwise: a run with
+    // another conversation is someone else's (an agent started by hand in the same checkout,
+    // or in a worktree an old path now links to), and is listed as untracked instead.
     let root = canon(&ws.path);
     let in_path: Vec<&AgentRow> = rows
         .iter()
@@ -116,17 +120,15 @@ fn find_run<'a>(
         .filter(|r| r.cwd.starts_with(&root) || r.cwd.starts_with(&ws.path))
         .filter(|r| r.adapter == a.harness)
         .collect();
+    if let Some(r) = in_path.iter().find(|r| {
+        (a.conversation_id.is_some() && r.session_id == a.conversation_id)
+            || (a.port.is_some() && r.port == a.port)
+    }) {
+        return Some(r);
+    }
     match in_path.as_slice() {
-        [one] => Some(one),
-        [] => None,
-        many => many
-            .iter()
-            .find(|r| {
-                (a.conversation_id.is_some() && r.session_id == a.conversation_id)
-                    || (a.port.is_some() && r.port == a.port)
-            })
-            .copied()
-            .or(Some(many[0])),
+        [one] if a.conversation_id.is_none() || one.session_id.is_none() => Some(one),
+        _ => None,
     }
 }
 
@@ -410,7 +412,7 @@ pub fn build(f: &mut Fleet, rec: &Records) -> Vec<(String, String)> {
             .as_ref()
             .map(|w| w.path.clone())
             .unwrap_or_else(|| row.dir.clone());
-        let agent_views: Vec<AgentView> = free
+        let mut agent_views: Vec<AgentView> = free
             .iter()
             .map(|a| AgentView {
                 id: String::new(),
@@ -428,7 +430,9 @@ pub fn build(f: &mut Fleet, rec: &Records) -> Vec<(String, String)> {
                 run: Some((*a).clone()),
             })
             .collect();
-        // Inside a fleet workspace: its task lists them as untracked agents.
+        // Inside a fleet workspace: its task lists them as untracked agents. A workspace holds
+        // one agent, so the ones that do not fit get an untracked task of their own rather
+        // than disappearing (a second agent started by hand in the same checkout).
         let owner = views.iter_mut().find(|v| {
             v.workspaces.iter().any(|w| {
                 let wm = if w.remote {
@@ -445,15 +449,20 @@ pub fn build(f: &mut Fleet, rec: &Records) -> Vec<(String, String)> {
                 .iter_mut()
                 .find(|w| under(&dir, &w.path))
                 .unwrap();
+            let mut rest = vec![];
             for mut a in agent_views {
                 a.address = format!("{} (untracked)", ws.address);
                 if ws.agent.is_none() {
                     ws.agent = Some(a);
+                } else {
+                    rest.push(a);
                 }
             }
-            continue;
-        }
-        if claimed_paths
+            if rest.is_empty() {
+                continue;
+            }
+            agent_views = rest;
+        } else if claimed_paths
             .iter()
             .any(|(m, p)| *m == machine && under(&dir, p))
         {
@@ -644,5 +653,163 @@ mod tests {
             Some(&stopped_label(Some(Activity::WaitPlan))),
         );
         assert_eq!(roll_up(&[&a], None, &[ws()]), TaskState::Stopped);
+    }
+
+    fn run(pid: u32, cwd: &str, session: Option<&str>) -> AgentRow {
+        AgentRow {
+            machine: None,
+            adapter: "opencode".into(),
+            pid,
+            cwd: cwd.into(),
+            session_id: session.map(str::to_string),
+            title: None,
+            mode: None,
+            model: None,
+            activity: Activity::Idle,
+            running_tool: None,
+            plan_url: None,
+            plan_title: None,
+            port: None,
+            last_activity: None,
+            pane_target: Some(format!("other:1.{pid}")),
+            pending: vec![],
+            control_url: None,
+            control_token: None,
+            agent_id: None,
+            address: None,
+            memory_bytes: None,
+        }
+    }
+
+    fn ws_rec(path: &str) -> WorkspaceRec {
+        WorkspaceRec {
+            id: "w".into(),
+            task_id: "t".into(),
+            name: "opencode".into(),
+            machine: "laptop".into(),
+            machine_id: "laptop".into(),
+            machine_name: "laptop".into(),
+            path: path.into(),
+            old_paths: vec![],
+            local_branch: None,
+            host: "t+opencode".into(),
+            layout: Layout::Windows,
+            reviewed_sha: None,
+            created_at: chrono::Utc::now(),
+            closed_at: None,
+        }
+    }
+
+    fn agent_rec(conversation: Option<&str>) -> AgentRec {
+        AgentRec {
+            id: "a".into(),
+            task_id: "t".into(),
+            workspace_id: "w".into(),
+            name: "opencode".into(),
+            harness: "opencode".into(),
+            profile: "opencode".into(),
+            model: None,
+            mode: None,
+            conversation_id: conversation.map(str::to_string),
+            port: None,
+            prompt: None,
+            brief_sha: None,
+            stopped: false,
+            stopped_while: None,
+            created_at: chrono::Utc::now(),
+            closed_at: None,
+        }
+    }
+
+    /// Outside its host window, a run in the agent's checkout is its own only when no
+    /// conversation contradicts it (a hand-started agent there stays untracked).
+    #[test]
+    fn find_run_outside_the_host_needs_a_matching_conversation() {
+        let f = Fleet::default();
+        let none = HashSet::new();
+        let w = ws_rec("/no/such/wt");
+        let other = [run(1, "/no/such/wt", Some("ses_other"))];
+        let mine = [
+            run(1, "/no/such/wt", Some("ses_other")),
+            run(2, "/no/such/wt/sub", Some("ses_mine")),
+        ];
+        // Its own conversation, among others: found.
+        let a = agent_rec(Some("ses_mine"));
+        assert_eq!(find_run(&f, &mine, &none, &w, &a).map(|r| r.pid), Some(2));
+        // Only a run with another conversation: not this agent's (was: taken anyway).
+        assert!(find_run(&f, &other, &none, &w, &a).is_none());
+        // Several runs, none of them its conversation: none (was: the first one).
+        let two = [
+            run(1, "/no/such/wt", Some("ses_x")),
+            run(2, "/no/such/wt", Some("ses_y")),
+        ];
+        assert!(find_run(&f, &two, &none, &w, &a).is_none());
+        // No conversation recorded yet: the only run is its (it learns the id from it).
+        let fresh = agent_rec(None);
+        assert_eq!(
+            find_run(&f, &other, &none, &w, &fresh).map(|r| r.pid),
+            Some(1)
+        );
+        // A run whose conversation is not known yet cannot contradict it.
+        let unknown = [run(3, "/no/such/wt", None)];
+        assert_eq!(
+            find_run(&f, &unknown, &none, &w, &a).map(|r| r.pid),
+            Some(3)
+        );
+    }
+
+    /// A second run in a workspace that already shows its agent gets an untracked task
+    /// instead of disappearing.
+    #[test]
+    fn second_agent_in_a_workspace_is_listed() {
+        let mut f = Fleet::default();
+        f.overview.push(OverviewRow {
+            overall: Overall::Idle,
+            worktree: None,
+            dir: "/no/such/wt".into(),
+            agents: vec![
+                run(1, "/no/such/wt", Some("ses_mine")),
+                run(2, "/no/such/wt", Some("ses_hand")),
+            ],
+            panes: vec![],
+            reviews: vec![],
+            last_activity: None,
+        });
+        let rec = Records {
+            tasks: vec![TaskRec {
+                id: "t".into(),
+                name: "t".into(),
+                old_names: vec![],
+                project: "p".into(),
+                kind: "start".into(),
+                branch: Some("b".into()),
+                base: None,
+                title: None,
+                prompt: None,
+                context: None,
+                preset: None,
+                machine: "laptop".into(),
+                review_source: None,
+                review_id: None,
+                head_sha: None,
+                created_at: chrono::Utc::now(),
+                closed_at: None,
+            }],
+            workspaces: vec![ws_rec("/no/such/wt")],
+            agents: vec![agent_rec(Some("ses_mine"))],
+            ..Default::default()
+        };
+        build(&mut f, &rec);
+        let shown: Vec<(String, u32)> = f
+            .task_views
+            .iter()
+            .flat_map(|t| t.agents())
+            .filter_map(|a| a.run.as_ref().map(|r| (a.address.clone(), r.pid)))
+            .collect();
+        assert!(shown.contains(&("t/opencode".into(), 1)), "{shown:?}");
+        assert!(
+            shown.contains(&("t/opencode (untracked)".into(), 2)),
+            "{shown:?}"
+        );
     }
 }

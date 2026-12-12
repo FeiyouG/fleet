@@ -146,8 +146,8 @@ pub struct AgentRec {
     pub brief_sha: Option<String>,
     /// The user stopped it (`fleet stop`): no run is then "stopped", not "crashed".
     pub stopped: bool,
-    /// What it was waiting on when fleet stopped it (`stop_agents_after_hours`): its next
-    /// restart asks it to pick that up again. `None` once it runs again.
+    /// What it was waiting on when fleet 0.4.0 stopped it (`stop_agents_after_hours`, since
+    /// removed): its next restart asks it to pick that up again. `None` once it runs again.
     pub stopped_while: Option<crate::model::Activity>,
     pub created_at: DateTime<Utc>,
     pub closed_at: Option<DateTime<Utc>>,
