@@ -129,7 +129,24 @@ pub async fn start_review(
     let review = forge.review(id).await?;
     let reg = Registry::open()?;
     if let Some(t) = reg.review_task(&source, id)? {
-        return rereview(engine, project, &t, &review, attach, log).await;
+        if !reg.workspaces(&t.id, true)?.is_empty() {
+            return rereview(engine, project, &t, &review, attach, log).await;
+        }
+        // Parked (every workspace closed): review it again from scratch in a new workspace,
+        // as a new review would, keeping the task.
+        log(&format!("{} is parked: a new review workspace", t.name));
+        reg.set_head(&t.id, &review.head_sha)?;
+        return spawn_review(
+            engine,
+            project,
+            &t,
+            preset,
+            &review,
+            forge.fetch_refspec(id),
+            attach,
+            log,
+        )
+        .await;
     }
     let name = format!("review-{id}");
     task::check_unique(&reg, &name)?;
@@ -154,8 +171,37 @@ pub async fn start_review(
     };
     let mut reg = reg;
     reg.create_task(&rec, None)?;
+    let r = spawn_review(
+        engine,
+        project,
+        &rec,
+        preset,
+        &review,
+        forge.fetch_refspec(id),
+        attach,
+        log,
+    )
+    .await;
+    if r.is_err() {
+        Registry::open()?.close_task(&rec.id).ok();
+    }
+    r
+}
+
+/// A review workspace with its agent in `rec`, checked out detached at `refspec`.
+#[allow(clippy::too_many_arguments)]
+async fn spawn_review(
+    engine: &Engine,
+    project: &Project,
+    rec: &TaskRec,
+    preset: ResolvedTask,
+    review: &ReviewRow,
+    refspec: String,
+    attach: bool,
+    log: &Progress,
+) -> Result<Created> {
     let facts = super::prompt::Facts {
-        slug: name.clone(),
+        slug: rec.name.clone(),
         repo: project.name.clone(),
         review_id: review.display_id.clone(),
         review_url: review.url.clone(),
@@ -165,43 +211,31 @@ pub async fn start_review(
         ..Default::default()
     };
     let prompt = super::prompt::fill(preset.prompt.as_deref().unwrap_or(""), &facts);
-    let r = async {
-        let place = task::place_for(
-            engine,
-            project,
-            preset.machine.clone(),
-            &rec,
-            Some(&preset.agent),
-            log,
-        )
-        .await?;
-        let ws = preset.agent.name.clone();
-        task::spawn_workspace(
-            engine,
-            project,
-            &rec,
-            &place,
-            &ws,
-            Checkout::Detached {
-                refspec: forge.fetch_refspec(id),
-            },
-            Some(AgentPlan {
-                preset,
-                prompt,
-                review: Some(review.clone()),
-            }),
-            log,
-        )
-        .await
-    }
-    .await;
-    let s = match r {
-        Ok(s) => s,
-        Err(e) => {
-            Registry::open()?.close_task(&rec.id).ok();
-            return Err(e);
-        }
-    };
+    let place = task::place_for(
+        engine,
+        project,
+        preset.machine.clone(),
+        rec,
+        Some(&preset.agent),
+        log,
+    )
+    .await?;
+    let ws = preset.agent.name.clone();
+    let s = task::spawn_workspace(
+        engine,
+        project,
+        rec,
+        &place,
+        &ws,
+        Checkout::Detached { refspec },
+        Some(AgentPlan {
+            preset,
+            prompt,
+            review: Some(review.clone()),
+        }),
+        log,
+    )
+    .await?;
     let out = Created {
         task: s.task.clone(),
         address: s.address.clone(),
