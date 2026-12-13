@@ -495,8 +495,8 @@ nocheck "stop ends the agent" kill -0 "$tester_pid" 2>/dev/null
 dev_runs() { [ "$(t display -p -t "=m1+tester:=dev" '#{pane_current_command}')" = sleep ]; }
 check "  and leaves its terminal running" dev_runs
 check "  and its checkout" test -d "$WT/m1+tester"
-# As if the server had stopped it while its plan waited (server.stop_agents_after_hours). The
-# stub never reports a conversation: give it one to resume.
+# As if fleet 0.4.0 had stopped it while its plan waited (its stop_agents_after_hours, since
+# removed: such records still exist). The stub never reports a conversation: give it one.
 sqlite3 "$FLEET_DATA_DIR/fleet.db" "update agents set stopped_while = 'wait_plan', conversation_id = 'ses_e2e' where name = 'tester'"
 f ls --agents || die "ls --agents"
 check "a stop while a plan waited reads 'stopped · plan'" out_has "stopped · plan"

@@ -127,7 +127,20 @@ impl Tmux<'_> {
 
     async fn window_exists(&self, at: &HostRef, name: &str) -> bool {
         if at.layout == Layout::Panes && (name == AGENT || name == "term-1") {
-            return self.exists(at).await;
+            // Its pane, not just the session: a pane whose shell exited is gone. (A target
+            // naming a missing pane resolves to the active one, so compare the index.)
+            let want = if name == AGENT { "1" } else { "0" };
+            return self
+                .tmux(&[
+                    "list-panes",
+                    "-t",
+                    &format!("={}:1", at.group),
+                    "-F",
+                    "#{pane_index}",
+                ])
+                .await
+                .map(|s| s.lines().any(|l| l.trim() == want))
+                .unwrap_or(false);
         }
         self.tmux(&[
             "list-windows",
@@ -175,6 +188,12 @@ impl ProcessHost for Tmux<'_> {
             .ok();
         } else if self.window_exists(at, name).await {
             return Ok(());
+        } else if at.layout == Layout::Panes && name == AGENT {
+            // An older two-pane session whose agent pane was closed: split it again beside
+            // the terminal pane, so it is `1.1` once more.
+            let win = format!("={}:1", at.group);
+            self.tmux(&["split-window", "-h", "-d", "-t", &win, "-c", &c])
+                .await?;
         } else {
             self.tmux(&[
                 "new-window",
