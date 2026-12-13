@@ -25,6 +25,7 @@
 - [x] 4.1 Unit tests per adapter on captured fixtures; server test for the routes
 - [ ] 4.2 Live check against this machine's running agents (read-only) and a scratch agent
 - [x] 4.3 README
+- [x] 4.4 opencode on a cloud machine: chat through the provider's private link to its port (kept per machine and port, dropped on failure), newest root session, live check on InstaBox
 
 ## 5. Follow-ups after merge
 

@@ -32,8 +32,26 @@ harness does not offer MUST answer `422` naming the harness.
 - **THEN** opencode runs it, the permission item reads answered, and the TUI shows no prompt
 
 #### Scenario: Unsupported action
-- **WHEN** a client interrupts an agent on a cloud machine
+- **WHEN** a client interrupts a Claude Code agent on a cloud machine
 - **THEN** the server answers 422 saying its chat is not available there yet
+
+### Requirement: Chat with opencode on a cloud machine
+For an opencode agent on a cloud machine, the server SHALL reach the agent's `--port` through
+the provider's private link to that port (InstaBox: a private port URL, its token sent as a
+bearer token), made once per machine and port and kept until a request through it fails,
+when the next attempt makes a new one. Making the link SHALL wake a paused machine, as
+attaching does. The conversation SHALL be the newest session without a parent in the
+agent's folder (the published state carries no session id), and the watch SHALL follow a
+new session (`/new`) within about 30 s. It SHALL offer the same capabilities as a local
+opencode agent. Other harnesses on cloud machines keep showing their harness.
+
+#### Scenario: Chat with an opencode agent on InstaBox
+- **WHEN** the user opens the Chat of an opencode agent on an InstaBox machine
+- **THEN** the app shows its conversation, live, and the user can stop it and answer its permission prompts there
+
+#### Scenario: Link rotated elsewhere
+- **WHEN** someone runs `fleet machine url` for the agent's port, which rotates the link's token
+- **THEN** the chat's next request fails, the link is dropped, and the following attempt makes a new one
 
 ### Requirement: Claude prompts answerable in one place at a time
 For Claude Code, a permission prompt or a question (`AskUserQuestion`; plan approval stays

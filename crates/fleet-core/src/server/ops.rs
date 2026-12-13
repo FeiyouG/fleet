@@ -1179,7 +1179,8 @@ async fn h_addr_get(AxState(st): AxState<Arc<State>>, AxPath(rest): AxPath<Strin
                 )
                 .into_response();
             };
-            return reply(super::chat::load(&f, a).await);
+            let cfg = engine(&st).config.clone();
+            return reply(super::chat::load(Some(&cfg), &f, a).await);
         }
         _ => {}
     }
@@ -1219,14 +1220,18 @@ async fn chat_post(
     fn parse<T: serde::de::DeserializeOwned>(b: &[u8]) -> Res<T> {
         serde_json::from_slice(b).map_err(|e| Problem::bad(format!("body: {e}")))
     }
+    let e = engine(st);
+    let cfg = Some(&e.config);
     let r: Res<()> = async {
         match (verb, arg) {
-            ("interrupt", _) => super::chat::interrupt(&f, a).await,
-            ("release", _) => super::chat::release(&f, a).await,
+            ("interrupt", _) => super::chat::interrupt(cfg, &f, a).await,
+            ("release", _) => super::chat::release(cfg, &f, a).await,
             ("permissions", Some(id)) => {
-                super::chat::answer_permission(&f, a, id, &parse(body)?).await
+                super::chat::answer_permission(cfg, &f, a, id, &parse(body)?).await
             }
-            ("questions", Some(id)) => super::chat::answer_question(&f, a, id, parse(body)?).await,
+            ("questions", Some(id)) => {
+                super::chat::answer_question(cfg, &f, a, id, parse(body)?).await
+            }
             _ => Err(Problem::bad(
                 "expected …/permissions/<id> or …/questions/<id>",
             )),
