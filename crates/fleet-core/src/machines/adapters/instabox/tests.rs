@@ -333,6 +333,70 @@ async fn settings_leases_metadata_and_ports() {
 }
 
 #[tokio::test]
+async fn a_full_box_frees_the_ports_nothing_listens_on() {
+    // 16 published is the box's limit. 41000 and 42000 belong to agents that are gone,
+    // 43000 still listens, 4000 is the one being opened.
+    let posts = Arc::new(AtomicUsize::new(0));
+    let p2 = posts.clone();
+    let m = serve(move |r| match (r.method.as_str(), r.path.as_str()) {
+        ("GET", "/v1/machines/box_1") => (200, machine("box_1", "a", "running")),
+        ("POST", "/v1/machines/box_1/ports") => {
+            if p2.fetch_add(1, Ordering::SeqCst) == 0 {
+                (
+                    429,
+                    json!({"error": {"code": "port_limit", "message": "The sandbox already has 16 published ports."}}),
+                )
+            } else {
+                (200, json!({"url": "https://4000-a.instabox.app", "tokenUrl": "https://4000-a.instabox.app/?_token=ibp_x"}))
+            }
+        }
+        ("GET", "/v1/machines/box_1/ports") => (
+            200,
+            json!({"ports": [{"port": 41000}, {"port": 42000}, {"port": 43000}, {"port": 4000}]}),
+        ),
+        ("POST", "/v1/machines/box_1/exec") => (
+            200,
+            json!({"exitCode": 0, "stdout": "LISTEN 0 511 127.0.0.1:43000 0.0.0.0:*\nLISTEN 0 128 [::]:22 [::]:*\n", "stderr": ""}),
+        ),
+        ("DELETE", _) => (204, Value::Null),
+        _ => (404, json!({})),
+    })
+    .await;
+    let dir = tmp("ports");
+    let url = adapter(&m, &dir).port_url("box_1", 4000).await.unwrap();
+    assert_eq!(url, "https://4000-a.instabox.app/?_token=ibp_x");
+    let deleted: Vec<String> = m
+        .requests()
+        .into_iter()
+        .filter(|r| r.method == "DELETE")
+        .map(|r| r.path)
+        .collect();
+    assert_eq!(
+        deleted,
+        vec![
+            "/v1/machines/box_1/ports/41000",
+            "/v1/machines/box_1/ports/42000"
+        ],
+        "only the stale ports go; the listening one and the requested one stay"
+    );
+    assert_eq!(
+        posts.load(Ordering::SeqCst),
+        2,
+        "published again after freeing"
+    );
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn reads_listening_ports() {
+    let ss = "LISTEN 0 4096 127.0.0.1:4000 0.0.0.0:*\nLISTEN 0 128 [::]:22 [::]:*\nLISTEN 0 5 *:5901 *:*\n";
+    assert_eq!(
+        listening_ports(ss).into_iter().collect::<Vec<_>>(),
+        vec![22, 4000, 5901]
+    );
+}
+
+#[tokio::test]
 async fn tty_wakes_an_idle_machine_then_uses_a_pinned_certificate() {
     let woke = Arc::new(AtomicUsize::new(0));
     let w2 = woke.clone();
