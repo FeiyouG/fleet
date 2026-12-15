@@ -1816,6 +1816,15 @@ impl App {
             self.set_status("no tmux pane on this row".into(), true);
             return Ok(());
         };
+        let session = target.split(':').next().unwrap_or(&target).to_string();
+        if !tmux::has_session(&session).await {
+            let what = tabs::selected(self)
+                .and_then(|n| n.address())
+                .map(|a| format!("; restart it with `fleet restart {a}`"))
+                .unwrap_or_default();
+            self.set_status(format!("tmux session {session} is gone{what}"), true);
+            return Ok(());
+        }
         if tmux::inside_tmux() {
             tmux::attach(&target).await?;
             self.set_status(format!("switched to {target}"), false);
