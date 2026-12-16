@@ -10,9 +10,8 @@ import { Sidebar, sameSel, useSections } from "@/components/Sidebar";
 import { TitleBar, VIEWS } from "@/components/TitleBar";
 import { StatusBar } from "@/components/StatusBar";
 import { Toasts } from "@/components/Toasts";
-import { actions } from "@/api/actions";
 import { index, runOf } from "@/api/store";
-import { closeTerminal } from "@/components/TaskDetail";
+import { closeTerminal, showTerminal } from "@/components/TaskDetail";
 import { Notifier, type Banner } from "@/lib/notify";
 import { applyZoom, zoomBy, zoomLevel } from "@/lib/zoom";
 import { AppProvider, useApp } from "@/state";
@@ -82,10 +81,8 @@ function Shell() {
       }
       if (e.metaKey && !e.shiftKey && e.key === "t") {
         e.preventDefault();
-        if (live) {
-          const at = ws?.address || task!.name;
-          void app.run(`terminal in ${at}`, () => actions.termAdd(at, { mine: !ws }));
-        }
+        // Show the workspace's terminal beside its agent (a new one if none runs).
+        if (live) void showTerminal(app, ix, task!, ws);
         return;
       }
       if (e.metaKey && e.key === "w") {
@@ -96,7 +93,7 @@ function Shell() {
       }
       if (e.metaKey && e.key === "Backspace" && !typing) {
         e.preventDefault();
-        if (term && ["agents", "terminals"].includes(app.focus.tab)) closeTerminal(app, term);
+        if (term && app.focus.tab === "workspaces" && app.focus.pane !== "agent") closeTerminal(app, term);
         return;
       }
       if (e.metaKey && e.key === "m" && !e.shiftKey) {

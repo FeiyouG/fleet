@@ -75,11 +75,6 @@ export function terminalsOf(ix: Index, w: WorkspaceItem): TerminalItem[] {
   return w.terminal_keys.map((k) => ix.terminals.get(k)).filter((t): t is TerminalItem => !!t);
 }
 
-/** Every terminal of a task, labelled `<workspace>/<terminal>` by their address. */
-export function taskTerminals(ix: Index, t: TaskItem): { ws: WorkspaceItem; term: TerminalItem }[] {
-  return workspacesOf(ix, t).flatMap((ws) => terminalsOf(ix, ws).map((term) => ({ ws, term })));
-}
-
 /** Workspaces with an agent, the most urgent first (a waiting one, then working, …). */
 export function agentWorkspaces(ix: Index, t: TaskItem): WorkspaceItem[] {
   const rank = (w: WorkspaceItem) => {

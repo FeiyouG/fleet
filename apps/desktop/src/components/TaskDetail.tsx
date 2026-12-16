@@ -1,11 +1,13 @@
-// A task (spec: task-ui): Overview, Plan, Agents, Terminals, Changes and Review, with the
-// CLI's verbs on everything shown. Verbs take addresses (`task`, `task/ws`, `task/ws/term`),
-// so the app, the TUI and `fleet` mean the same thing by each.
+// A task (spec: task-ui): Overview, Plan, Workspaces, Changes and Review, with the CLI's
+// verbs on everything shown. Verbs take addresses (`task`, `task/ws`, `task/ws/term`), so
+// the app, the TUI and `fleet` mean the same thing by each.
 import { useEffect, useMemo, useRef, useState } from "react";
+import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import {
   ArrowDownToLine,
   ArrowUp,
   ArrowUpFromLine,
+  ChevronDown,
   Cloud,
   Code2,
   Cpu,
@@ -13,11 +15,15 @@ import {
   GitBranch,
   GitPullRequest,
   Laptop,
+  Maximize2,
+  Minimize2,
+  PanelRightClose,
   Pencil,
   Plus,
   RefreshCw,
   RotateCcw,
   Square,
+  TerminalSquare,
   Trash2,
   UserPlus,
   X,
@@ -31,7 +37,6 @@ import {
   index,
   reviewKey,
   runOf,
-  taskTerminals,
   terminalsOf,
   workspacesOf,
   type Index,
@@ -71,7 +76,6 @@ export function TaskDetail({ sel }: { sel: Extract<Sel, { kind: "task" }> }) {
   const wss = task ? workspacesOf(ix, task) : [];
   const agents = task ? agentWorkspaces(ix, task) : [];
   const withPlan = agents.filter((w) => runOf(ix, w)?.plan_url);
-  const terms = task ? taskTerminals(ix, task) : [];
   const { focus, setFocus } = app;
 
   // A new selection opens where it is needed: a waiting plan, a question, else the overview.
@@ -83,11 +87,11 @@ export function TaskDetail({ sel }: { sel: Extract<Sel, { kind: "task" }> }) {
       run?.activity === "wait_plan" && run.plan_url
         ? "plan"
         : run?.activity === "wait_question" || run?.activity === "wait_permission"
-          ? "agents"
+          ? "workspaces"
           : sel.ws
-            ? "agents"
+            ? "workspaces"
             : "overview";
-    setFocus({ tab, ws: pick?.key, term: undefined });
+    setFocus({ tab, ws: pick?.key, term: undefined, pane: undefined, want: undefined });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sel.task, sel.ws]);
 
@@ -156,11 +160,8 @@ export function TaskDetail({ sel }: { sel: Extract<Sel, { kind: "task" }> }) {
               <span className="h-1.5 w-1.5 rounded-full bg-signal" />
             )}
           </TabsTrigger>
-          <TabsTrigger value="agents" disabled={!agents.length}>
-            Agents <span className="num text-[12px] text-ink-3">{agents.length || ""}</span>
-          </TabsTrigger>
-          <TabsTrigger value="terminals" disabled={task.untracked}>
-            Terminals <span className="num text-[12px] text-ink-3">{terms.length || ""}</span>
+          <TabsTrigger value="workspaces" disabled={!wss.length}>
+            Workspaces <span className="num text-[12px] text-ink-3">{wss.length || ""}</span>
           </TabsTrigger>
           <TabsTrigger value="changes" disabled={task.untracked || !wss.length}>
             Changes
@@ -176,11 +177,8 @@ export function TaskDetail({ sel }: { sel: Extract<Sel, { kind: "task" }> }) {
         <TabsContent value="plan" className="flex min-h-0 flex-1 flex-col">
           {focus.tab === "plan" && <PlanTab ix={ix} wss={withPlan} />}
         </TabsContent>
-        <TabsContent value="agents" className="flex min-h-0 flex-1 flex-col">
-          {focus.tab === "agents" && <AgentsTab task={task} ix={ix} lists={lists} wss={agents} />}
-        </TabsContent>
-        <TabsContent value="terminals" className="flex min-h-0 flex-1 flex-col">
-          {focus.tab === "terminals" && <TerminalsTab task={task} ix={ix} lists={lists} />}
+        <TabsContent value="workspaces" className="flex min-h-0 flex-1 flex-col">
+          {focus.tab === "workspaces" && <WorkspacesTab task={task} ix={ix} lists={lists} wss={wss} />}
         </TabsContent>
         <TabsContent value="changes" className="min-h-0 flex-1 overflow-y-auto">
           {focus.tab === "changes" && <ChangesTab ix={ix} wss={wss} />}
@@ -368,7 +366,7 @@ function Overview({ task, ix, lists, active }: { task: TaskItem; ix: Index; list
             <Button
               variant={run.activity === "wait_plan" ? "default" : "secondary"}
               size="md"
-              onClick={() => app.setFocus({ tab: run.activity === "wait_plan" ? "plan" : "agents", ws: w.key })}
+              onClick={() => app.setFocus({ tab: run.activity === "wait_plan" ? "plan" : "workspaces", ws: w.key })}
             >
               {run.activity === "wait_plan" ? "Review plan" : "Answer"}
             </Button>
@@ -539,7 +537,7 @@ function WorkspaceLine({
         {a ? agentGlyph(ix, w) : <Glyph glyph="·" tone="dim" />}
         <button
           className="font-mono text-[13.5px] text-ink hover:underline"
-          onClick={() => app.setFocus({ tab: a ? "agents" : "terminals", ws: w.key })}
+          onClick={() => app.setFocus({ tab: "workspaces", ws: w.key, term: undefined, pane: undefined })}
         >
           {w.address || w.name}
         </button>
@@ -559,7 +557,7 @@ function WorkspaceLine({
           <button
             key={t.key}
             className="rounded-full border border-line px-2 py-px font-mono text-[12px] hover:border-line-strong hover:text-ink-2"
-            onClick={() => app.setFocus({ tab: "terminals", ws: w.key, term: t.key })}
+            onClick={() => app.setFocus({ tab: "workspaces", ws: w.key, term: t.key, pane: a ? "split" : "term" })}
           >
             {t.name}
             {!t.running && " (ended)"}
@@ -626,10 +624,22 @@ function PlanTab({ ix, wss }: { ix: Index; wss: WorkspaceItem[] }) {
   );
 }
 
-// ───────────────────────── Agents ─────────────────────────
+// ───────────────────────── Workspaces ─────────────────────────
 
 /** One process of a task, attached only while shown. A paused sandbox waits for a click. */
-function ProcessView({ address, w, lists, label }: { address: string; w: WorkspaceItem; lists: Lists; label: string }) {
+function ProcessView({
+  address,
+  w,
+  lists,
+  label,
+  controls,
+}: {
+  address: string;
+  w: WorkspaceItem;
+  lists: Lists;
+  label: React.ReactNode;
+  controls?: React.ReactNode;
+}) {
   const [woken, setWoken] = useState(awake(lists, w));
   const viewer = useMemo(() => newViewer(), [address]);
   const spec: TermSpec = { kind: "address", address, viewer };
@@ -639,7 +649,8 @@ function ProcessView({ address, w, lists, label }: { address: string; w: Workspa
         className="flex items-center gap-2 border-b border-line px-3 py-1.5 text-[12.5px] text-ink-3"
         title="Leaving this view detaches; it keeps running."
       >
-        <span className="truncate font-mono text-ink-2">{label}</span>
+        <span className="min-w-0 flex-1 truncate font-mono text-ink-2">{label}</span>
+        {controls && <span className="flex shrink-0 items-center gap-0.5">{controls}</span>}
       </div>
       <div className="min-h-0 flex-1">
         {woken ? (
@@ -654,39 +665,164 @@ function ProcessView({ address, w, lists, label }: { address: string; w: Workspa
   );
 }
 
-function AgentsTab({ task, ix, lists, wss }: { task: TaskItem; ix: Index; lists: Lists; wss: WorkspaceItem[] }) {
+/** A small icon button in a pane's header. */
+function PaneButton({ title, onClick, children, bad }: { title: string; onClick: () => void; children: React.ReactNode; bad?: boolean }) {
+  return (
+    <button
+      title={title}
+      aria-label={title}
+      onClick={onClick}
+      className={cn("grid h-6 w-6 place-items-center rounded-md text-ink-3 hover:bg-hover hover:text-ink", bad && "hover:!text-bad")}
+    >
+      {children}
+    </button>
+  );
+}
+
+/** Show a terminal of a workspace (⌘T): its first running one, else a new one. Without a
+ *  workspace, a new workspace of your own with its terminal. */
+export async function showTerminal(app: ReturnType<typeof useApp>, ix: Index, task: TaskItem, ws?: WorkspaceItem) {
+  const pane = ws && !ws.agent ? "term" : "split";
+  const running = ws ? terminalsOf(ix, ws).find((t) => t.running) : undefined;
+  if (ws && running) {
+    app.setFocus({ tab: "workspaces", ws: ws.key, term: running.key, pane });
+    return;
+  }
+  const at = ws?.address || task.name;
+  const addr = await app.run(`terminal in ${at}`, () => (ws ? actions.termAdd(ws.address) : actions.termAdd(task.name, { mine: true })));
+  if (addr) app.setFocus({ tab: "workspaces", ws: ws?.key, pane: ws ? pane : "term", want: addr });
+}
+
+/** Add another terminal to a workspace and show it. */
+async function addTerminal(app: ReturnType<typeof useApp>, ws: WorkspaceItem) {
+  const addr = await app.run(`terminal in ${ws.address}`, () => actions.termAdd(ws.address));
+  if (addr) app.setFocus({ want: addr, pane: ws.agent ? "split" : "term" });
+}
+
+/** Every workspace of the task, one at a time: an agent's shows the agent (chat or its
+ *  harness) and, when asked, its terminal beside it; one of your own shows its terminal. */
+function WorkspacesTab({ task, ix, lists, wss }: { task: TaskItem; ix: Index; lists: Lists; wss: WorkspaceItem[] }) {
   const app = useApp();
   const { focus, setFocus } = app;
-  const cur = wss.find((w) => w.key === focus.ws) ?? wss[0];
-  if (!cur) return <Empty text="No agent." />;
-  const terms = terminalsOf(ix, cur);
-  const term = terms.find((t) => t.key === focus.term) ?? terms[0];
-  const a = cur.agent!;
-  const run = runOf(ix, cur);
+  // A terminal just asked for opens as soon as the lists have it.
+  useEffect(() => {
+    if (!focus.want) return;
+    const t = [...ix.terminals.values()].find((x) => x.address === focus.want);
+    if (t) setFocus({ term: t.key, ws: t.workspace_key, want: undefined });
+  }, [focus.want, ix, setFocus]);
+  const cur = wss.find((w) => w.key === focus.ws) ?? wss.find((w) => w.agent) ?? wss[0];
+  const a = cur?.agent;
   const untracked = task.untracked;
-  const hasChat = !untracked && !a.stopped && !cur.remote && CHAT_HARNESSES.includes(a.harness);
-  const harnessOpen = !hasChat || app.focus.harness === true;
-  const { chat, error } = useChat(hasChat && !harnessOpen ? cur.address : null);
+  const hasChat = !!a && !untracked && !a.stopped && !cur.remote && CHAT_HARNESSES.includes(a.harness);
+  const harnessOpen = !hasChat || focus.harness === true;
+  const { chat, error } = useChat(cur && hasChat && !harnessOpen ? cur.address : null);
+  if (!cur) return <Empty text="No workspace." />;
+  const run = runOf(ix, cur);
+  const terms = terminalsOf(ix, cur);
+  const term = terms.find((t) => t.key === focus.term) ?? terms.find((t) => t.running) ?? terms[0];
+  // An agent's workspace shows the agent alone until a terminal is asked for.
+  const pane = !a ? "term" : term ? (focus.pane ?? "agent") : "agent";
   const openHarness = () => {
     // Prompts held for the chat go to the harness's own dialog before it shows.
     void chatActions.release(cur.address).catch(() => {});
     setFocus({ harness: true });
   };
+
+  const agentView = !a ? null : untracked ? (
+    run?.pane_target ? (
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[14px] border border-line bg-[var(--term-bg)]">
+        <Terminal key={run.key} spec={{ kind: "tmux", target: run.pane_target }} active />
+      </div>
+    ) : (
+      <Empty text="Started outside fleet, in no tmux pane." body={<span className="font-mono">fleet task adopt {cur.path}</span>} />
+    )
+  ) : a.stopped ? (
+    <div className="grid flex-1 place-items-center rounded-[14px] border border-line">
+      <div className="text-center">
+        <div className="text-[15px] text-ink">{cur.address} is {a.stopped}.</div>
+        <Button className="mt-3" onClick={() => app.run(`restart ${cur.address}`, () => actions.taskRestart(cur.address))}>
+          <RotateCcw size={14} strokeWidth={1.75} /> Restart it
+        </Button>
+      </div>
+    </div>
+  ) : harnessOpen ? (
+    <ProcessView address={cur.address} w={cur} lists={lists} label={`${cur.address} · ${a.harness}`} />
+  ) : (
+    <AgentChat chat={chat} error={error} onOpenHarness={openHarness} />
+  );
+
+  const termView = term && (
+    <ProcessView
+      key={term.key}
+      address={term.address}
+      w={cur}
+      lists={lists}
+      label={
+        terms.length > 1 ? (
+          <span className="flex flex-wrap gap-1">
+            {terms.map((t) => (
+              <button
+                key={t.key}
+                onClick={() => setFocus({ term: t.key })}
+                className={cn(
+                  "rounded-full px-2 py-px font-mono text-[12px]",
+                  t.key === term.key ? "bg-raised text-ink shadow-[0_0_0_1px_var(--line)]" : "text-ink-3 hover:text-ink-2",
+                )}
+              >
+                {t.name}
+                {!t.running && " (ended)"}
+              </button>
+            ))}
+          </span>
+        ) : (
+          term.address
+        )
+      }
+      controls={
+        <>
+          <PaneButton title="New terminal in this workspace" onClick={() => void addTerminal(app, cur)}>
+            <Plus size={14} strokeWidth={1.75} />
+          </PaneButton>
+          {a && pane === "split" && (
+            <PaneButton title="Enlarge the terminal" onClick={() => setFocus({ pane: "term" })}>
+              <Maximize2 size={13} strokeWidth={1.75} />
+            </PaneButton>
+          )}
+          {a && pane === "term" && (
+            <PaneButton title="Show the agent beside it" onClick={() => setFocus({ pane: "split" })}>
+              <Minimize2 size={13} strokeWidth={1.75} />
+            </PaneButton>
+          )}
+          {a && (
+            <PaneButton title="Enlarge the agent (hide the terminal; it keeps running)" onClick={() => setFocus({ pane: "agent" })}>
+              <PanelRightClose size={14} strokeWidth={1.75} />
+            </PaneButton>
+          )}
+          {!untracked && (
+            <PaneButton title="Close this terminal (⌘⌫): whatever runs in it ends" bad onClick={() => closeTerminal(app, term)}>
+              <X size={14} strokeWidth={1.75} />
+            </PaneButton>
+          )}
+        </>
+      }
+    />
+  );
+
   return (
     <>
       <Pills
         items={wss.map((w) => ({
           key: w.key,
-          title: w.address,
+          title: w.agent ? w.address : `${w.address}: your workspace`,
           label: (
             <>
-              {agentGlyph(ix, w)}
+              {w.agent ? agentGlyph(ix, w) : <TerminalSquare size={13} strokeWidth={1.75} className="text-ink-3" />}
               {w.name}
             </>
           ),
         }))}
         value={cur.key}
-        onChange={(k) => setFocus({ ws: k, term: undefined })}
+        onChange={(k) => setFocus({ ws: k, term: undefined, pane: undefined })}
         aside={
           !untracked && (
             <span className="ml-auto flex flex-wrap items-center gap-1">
@@ -698,7 +834,7 @@ function AgentsTab({ task, ix, lists, wss }: { task: TaskItem; ix: Index; lists:
                       <button
                         key={v}
                         onClick={() => (v === "Harness" ? openHarness() : setFocus({ harness: false }))}
-                        title={v === "Chat" ? "The conversation, the same for every harness" : `${a.harness}'s own TUI`}
+                        title={v === "Chat" ? "The conversation, the same for every harness" : `${a!.harness}'s own TUI`}
                         className={cn(
                           "rounded-full px-3 py-1 text-[12.5px]",
                           on ? "bg-raised text-ink shadow-[0_0_0_1px_var(--line)]" : "text-ink-3 hover:text-ink-2",
@@ -710,190 +846,121 @@ function AgentsTab({ task, ix, lists, wss }: { task: TaskItem; ix: Index; lists:
                   })}
                 </span>
               )}
-              <Button
-                variant="ghost"
-                title="Change the model (⌘M): it resumes its conversation"
-                onClick={() => app.open({ kind: "model", address: cur.address, current: run?.model ?? a.model })}
-              >
-                {(run?.model ?? a.model)?.split("/").pop() ?? "default model"}
-              </Button>
-              <Button
-                variant="ghost"
-                title="Restart: a new run of the same conversation"
-                onClick={() =>
-                  app.open({
-                    kind: "confirm",
-                    title: `Restart ${cur.address}?`,
-                    body: "It continues its conversation in a new run.",
-                    run: () => app.run(`restart ${cur.address}`, () => actions.taskRestart(cur.address)),
-                  })
-                }
-              >
-                <RotateCcw size={14} strokeWidth={1.75} /> Restart
-              </Button>
-              <Button
-                variant="ghost"
-                title="Stop: the run ends; its checkout, terminals and conversation stay"
-                onClick={() =>
-                  app.open({
-                    kind: "confirm",
-                    title: `Stop ${cur.address}?`,
-                    body: "Its checkout, terminals and conversation stay. Restart brings it back.",
-                    run: () => app.run(`stop ${cur.address}`, () => actions.taskStop(cur.address)),
-                  })
-                }
-              >
-                <Square size={13} strokeWidth={2} /> Stop
-              </Button>
+              {a && (
+                <>
+                  <Button
+                    variant="ghost"
+                    title="Change the model (⌘M): it resumes its conversation"
+                    onClick={() => app.open({ kind: "model", address: cur.address, current: run?.model ?? a.model })}
+                  >
+                    {(run?.model ?? a.model)?.split("/").pop() ?? "default model"}
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    title="Restart: a new run of the same conversation"
+                    onClick={() =>
+                      app.open({
+                        kind: "confirm",
+                        title: `Restart ${cur.address}?`,
+                        body: "It continues its conversation in a new run.",
+                        run: () => app.run(`restart ${cur.address}`, () => actions.taskRestart(cur.address)),
+                      })
+                    }
+                  >
+                    <RotateCcw size={14} strokeWidth={1.75} /> Restart
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    title="Stop: the run ends; its checkout, terminals and conversation stay"
+                    onClick={() =>
+                      app.open({
+                        kind: "confirm",
+                        title: `Stop ${cur.address}?`,
+                        body: "Its checkout, terminals and conversation stay. Restart brings it back.",
+                        run: () => app.run(`stop ${cur.address}`, () => actions.taskStop(cur.address)),
+                      })
+                    }
+                  >
+                    <Square size={13} strokeWidth={2} /> Stop
+                  </Button>
+                </>
+              )}
               <Button variant="ghost" title="What it changed" onClick={() => setFocus({ tab: "changes", ws: cur.key })}>
                 <FileDiffIcon size={14} strokeWidth={1.75} /> Diff
               </Button>
               <Button variant="ghost" title="Open in editor" onClick={() => app.run(`open ${cur.address}`, () => actions.openEditor(cur.address))}>
                 <Code2 size={14} strokeWidth={1.75} /> Editor
               </Button>
-              <Button
-                variant="ghost"
-                title="New terminal in this workspace (⌘T)"
-                onClick={() => app.run(`terminal in ${cur.address}`, () => actions.termAdd(cur.address))}
-              >
-                <Plus size={14} strokeWidth={1.75} /> Terminal
-              </Button>
+              {a && pane === "agent" && (
+                <Button variant="ghost" title="Show a terminal of this workspace beside the agent (⌘T)" onClick={() => void showTerminal(app, ix, task, cur)}>
+                  <TerminalSquare size={14} strokeWidth={1.75} /> Terminal
+                </Button>
+              )}
               <Button
                 variant="ghost"
                 className="hover:!text-bad"
-                title="Close this workspace: its agent, terminals, checkout and branch"
+                title={a ? "Close this workspace: its agent, terminals, checkout and branch" : "Close this workspace: its terminals and checkout"}
                 onClick={() => app.open({ kind: "closeAddr", address: cur.address })}
               >
                 <Trash2 size={14} strokeWidth={1.75} />
               </Button>
+              <NewMenu app={app} ix={ix} task={task} />
             </span>
           )
         }
       />
       <div className="mx-8 mb-4 flex min-h-0 flex-1 gap-3">
-        {untracked ? (
-          run?.pane_target ? (
-            <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[14px] border border-line bg-[var(--term-bg)]">
-              <Terminal key={run.key} spec={{ kind: "tmux", target: run.pane_target }} active />
-            </div>
+        {pane !== "term" && agentView}
+        {pane !== "agent" &&
+          (termView ? (
+            <div className={cn("flex min-h-0 flex-col", pane === "split" ? "w-[44%] min-w-[320px]" : "flex-1")}>{termView}</div>
           ) : (
-            <Empty text="Started outside fleet, in no tmux pane." body={<span className="font-mono">fleet task adopt {cur.path}</span>} />
-          )
-        ) : a.stopped ? (
-          <div className="grid flex-1 place-items-center rounded-[14px] border border-line">
-            <div className="text-center">
-              <div className="text-[15px] text-ink">{cur.address} is {a.stopped}.</div>
-              <Button className="mt-3" onClick={() => app.run(`restart ${cur.address}`, () => actions.taskRestart(cur.address))}>
-                <RotateCcw size={14} strokeWidth={1.75} /> Restart it
-              </Button>
-            </div>
-          </div>
-        ) : harnessOpen ? (
-          <ProcessView address={cur.address} w={cur} lists={lists} label={`${cur.address} · ${a.harness}`} />
-        ) : (
-          <AgentChat chat={chat} error={error} onOpenHarness={openHarness} />
-        )}
-        {!untracked && term && (
-          <div className="flex w-[44%] min-w-[320px] flex-col gap-2">
-            {terms.length > 1 && (
-              <div className="flex flex-wrap gap-1">
-                {terms.map((t) => (
-                  <button
-                    key={t.key}
-                    onClick={() => setFocus({ term: t.key })}
-                    className={cn(
-                      "rounded-full px-2.5 py-0.5 font-mono text-[12.5px]",
-                      t.key === term.key ? "bg-raised text-ink shadow-[0_0_0_1px_var(--line)]" : "text-ink-3 hover:text-ink-2",
-                    )}
-                  >
-                    {t.name}
-                  </button>
-                ))}
-              </div>
-            )}
-            <ProcessView key={term.key} address={term.address} w={cur} lists={lists} label={term.address} />
-          </div>
-        )}
+            <Empty
+              text="No terminal in this workspace."
+              body={
+                !untracked && (
+                  <Button className="mt-3" onClick={() => void addTerminal(app, cur)}>
+                    <Plus size={14} strokeWidth={1.75} /> Terminal
+                  </Button>
+                )
+              }
+            />
+          ))}
       </div>
     </>
   );
 }
 
-// ───────────────────────── Terminals ─────────────────────────
-
-function TerminalsTab({ task, ix, lists }: { task: TaskItem; ix: Index; lists: Lists }) {
-  const app = useApp();
-  const { focus, setFocus } = app;
-  const all = taskTerminals(ix, task);
-  const wss = workspacesOf(ix, task);
-  const cur = all.find((x) => x.term.key === focus.term) ?? all.find((x) => x.ws.key === focus.ws) ?? all[0];
-  const [where, setWhere] = useState<string>("");
-  // A terminal just added opens as soon as the lists have it.
-  const [made, setMade] = useState<string | null>(null);
-  useEffect(() => {
-    if (!made) return;
-    const t = [...ix.terminals.values()].find((x) => x.address === made);
-    if (t) {
-      setFocus({ term: t.key, ws: t.workspace_key });
-      setMade(null);
-    }
-  }, [made, ix, setFocus]);
-  const add = async () => {
-    const ws = wss.find((w) => w.key === where);
-    const a = await app.run(
-      "new terminal",
-      () => (ws ? actions.termAdd(ws.address) : actions.termAdd(task.name, { mine: true })),
-    );
-    if (a) setMade(a);
-  };
+/** "New": an agent (the add-agent dialog picks which) or a terminal in a workspace of your own. */
+function NewMenu({ app, ix, task }: { app: ReturnType<typeof useApp>; ix: Index; task: TaskItem }) {
+  const item =
+    "flex cursor-default items-center gap-2 rounded-md px-2.5 py-1.5 text-[13px] text-ink outline-none data-[highlighted]:bg-hover";
   return (
-    <>
-      <Pills
-        items={all.map(({ ws, term }) => ({
-          key: term.key,
-          label: <span className="font-mono text-[12.5px]">{`${ws.name}/${term.name}`}</span>,
-        }))}
-        value={cur?.term.key}
-        onChange={(k) => setFocus({ term: k, ws: ix.terminals.get(k)?.workspace_key })}
-        aside={
-          <span className="ml-auto flex items-center gap-2">
-            <select
-              value={where}
-              onChange={(e) => setWhere(e.target.value)}
-              className="h-8 rounded-full border border-line bg-raised px-3 text-[13px] text-ink"
-              aria-label="Workspace for a new terminal"
-            >
-              <option value="">your workspace</option>
-              {wss.map((w) => (
-                <option key={w.key} value={w.key}>
-                  {w.name} ({w.machine_name})
-                </option>
-              ))}
-            </select>
-            <Button onClick={add} title="New terminal (⌘T)">
-              <Plus size={14} strokeWidth={1.75} /> Terminal
-            </Button>
-            {cur && (
-              <Button
-                variant="ghost"
-                className="hover:!text-bad"
-                title="Close this terminal (⌘⌫)"
-                onClick={() => closeTerminal(app, cur.term)}
-              >
-                <X size={14} strokeWidth={1.75} />
-              </Button>
-            )}
-          </span>
-        }
-      />
-      <div className="mx-8 mb-4 flex min-h-0 flex-1">
-        {cur ? (
-          <ProcessView key={cur.term.key} address={cur.term.address} w={cur.ws} lists={lists} label={cur.term.address} />
-        ) : (
-          <Empty text="No terminal yet." />
-        )}
-      </div>
-    </>
+    <DropdownMenu.Root>
+      <DropdownMenu.Trigger asChild>
+        <Button title="New agent (⇧⌘A) or terminal">
+          <Plus size={14} strokeWidth={1.75} /> New <ChevronDown size={13} strokeWidth={1.75} />
+        </Button>
+      </DropdownMenu.Trigger>
+      <DropdownMenu.Portal>
+        <DropdownMenu.Content
+          align="end"
+          sideOffset={6}
+          className="z-50 min-w-[220px] rounded-[10px] border border-line bg-raised p-1 shadow-lg"
+        >
+          <DropdownMenu.Item className={item} onSelect={() => app.open({ kind: "addAgent", task: task.name })}>
+            <UserPlus size={14} strokeWidth={1.75} className="text-ink-3" />
+            Agent…
+            <span className="ml-auto text-[12px] text-ink-3">its own checkout</span>
+          </DropdownMenu.Item>
+          <DropdownMenu.Item className={item} onSelect={() => void showTerminal(app, ix, task)}>
+            <TerminalSquare size={14} strokeWidth={1.75} className="text-ink-3" />
+            Terminal
+            <span className="ml-auto text-[12px] text-ink-3">your workspace</span>
+          </DropdownMenu.Item>
+        </DropdownMenu.Content>
+      </DropdownMenu.Portal>
+    </DropdownMenu.Root>
   );
 }
 
