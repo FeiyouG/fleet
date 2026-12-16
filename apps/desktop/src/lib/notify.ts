@@ -11,7 +11,7 @@ export interface Banner {
   title: string;
   body: string;
   /** What a click opens: the task, on the tab that answers it. */
-  open: { task: string; ws?: string; tab: "plan" | "agents" | "overview" };
+  open: { task: string; ws?: string; tab: "plan" | "workspaces" | "overview" };
 }
 
 const WHAT: Partial<Record<Activity, string>> = {
@@ -58,7 +58,7 @@ export class Notifier {
             open: {
               task: w.task_key,
               ws: w.key,
-              tab: newlyCrashed ? "agents" : activity === "wait_plan" ? "plan" : "agents",
+              tab: newlyCrashed ? "workspaces" : activity === "wait_plan" ? "plan" : "workspaces",
             },
           });
         }
