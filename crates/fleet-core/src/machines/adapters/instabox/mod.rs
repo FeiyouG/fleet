@@ -14,7 +14,7 @@ use crate::machines::interfaces::{
     ExecOut, MachineAdapter, MachineRow, MachineSpec, MachineState, PausedBy, Size, META_PROFILE,
 };
 use anyhow::{bail, Result};
-use api::{api_code, Api, Opts};
+use api::{api_code, api_status, Api, Opts};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use reqwest::Method;
@@ -308,34 +308,23 @@ impl MachineAdapter for InstaBox {
 
     async fn port_url(&self, id: &str, port: u16) -> Result<String> {
         let m = self.resolve(id).await?;
-        let path = format!("/v1/machines/{}/ports", m.id);
-        let first = self
-            .api
-            .call(
-                Method::POST,
-                &path,
-                Some(json!({ "port": port, "access": "private" })),
-                Opts::default(),
-            )
-            .await?;
-        if let Some(u) = first["tokenUrl"].as_str() {
-            return Ok(u.to_string());
+        match self.publish_port(&m, port).await {
+            // The box holds at most 16 published ports and a publication outlives the
+            // process behind it (agents and plan pages take a new random port each run).
+            // Free the ones nothing listens on any more, then try once more.
+            Err(e) if api_status(&e) == Some(429) => {
+                let freed = self.unpublish_stale_ports(&m, port).await?;
+                if freed == 0 {
+                    return Err(e.context(format!(
+                        "instabox: every published port on {} is still in use",
+                        m.name
+                    )));
+                }
+                tracing::info!("instabox: unpublished {freed} stale ports on {}", m.name);
+                self.publish_port(&m, port).await
+            }
+            r => r,
         }
-        // Already published privately: the token is only shown when made, so rotate it.
-        let again = self
-            .api
-            .call(
-                Method::POST,
-                &path,
-                Some(json!({ "port": port, "access": "private", "rotateToken": true })),
-                Opts::default(),
-            )
-            .await?;
-        again["tokenUrl"]
-            .as_str()
-            .or_else(|| again["url"].as_str())
-            .map(String::from)
-            .ok_or_else(|| anyhow::anyhow!("instabox: no URL for port {port} on {}", m.name))
     }
 
     async fn write_file(&self, id: &str, path: &str, bytes: Vec<u8>) -> Result<()> {
@@ -425,6 +414,88 @@ impl InstaBox {
             .await
             .map(|_| ())
     }
+
+    /// Publish `port` privately and return its URL with the access token.
+    async fn publish_port(&self, m: &MachineRow, port: u16) -> Result<String> {
+        let path = format!("/v1/machines/{}/ports", m.id);
+        let first = self
+            .api
+            .call(
+                Method::POST,
+                &path,
+                Some(json!({ "port": port, "access": "private" })),
+                Opts::default(),
+            )
+            .await?;
+        if let Some(u) = first["tokenUrl"].as_str() {
+            return Ok(u.to_string());
+        }
+        // Already published privately: the token is only shown when made, so rotate it.
+        let again = self
+            .api
+            .call(
+                Method::POST,
+                &path,
+                Some(json!({ "port": port, "access": "private", "rotateToken": true })),
+                Opts::default(),
+            )
+            .await?;
+        again["tokenUrl"]
+            .as_str()
+            .or_else(|| again["url"].as_str())
+            .map(String::from)
+            .ok_or_else(|| anyhow::anyhow!("instabox: no URL for port {port} on {}", m.name))
+    }
+
+    /// Unpublish the box's published ports that no process listens on any more (except
+    /// `keep`), and return how many. Nothing is removed when the box cannot say what listens.
+    async fn unpublish_stale_ports(&self, m: &MachineRow, keep: u16) -> Result<usize> {
+        let path = format!("/v1/machines/{}/ports", m.id);
+        let published: Vec<u16> = self.api.get(&path).await?["ports"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|p| p["port"].as_u64())
+            .filter_map(|p| u16::try_from(p).ok())
+            .collect();
+        let out = self
+            .exec(&m.id, &[String::from("ss"), "-ltnH".into()], None)
+            .await?;
+        if !out.success() {
+            bail!(
+                "instabox: cannot list listening ports on {}: {}",
+                m.name,
+                out.stderr.trim()
+            );
+        }
+        let listening = listening_ports(&out.stdout);
+        let mut freed = 0;
+        for p in published
+            .into_iter()
+            .filter(|p| *p != keep && !listening.contains(p))
+        {
+            self.api
+                .call(
+                    Method::DELETE,
+                    &format!("{path}/{p}"),
+                    None,
+                    Opts::default(),
+                )
+                .await?;
+            freed += 1;
+        }
+        Ok(freed)
+    }
+}
+
+/// The local ports in `ss -ltnH` output (`LISTEN 0 4096 127.0.0.1:4000 0.0.0.0:*`, IPv6
+/// `[::]:22`).
+fn listening_ports(ss: &str) -> std::collections::BTreeSet<u16> {
+    ss.lines()
+        .filter_map(|l| l.split_whitespace().nth(3))
+        .filter_map(|local| local.rsplit(':').next())
+        .filter_map(|p| p.parse().ok())
+        .collect()
 }
 
 /// A snapshot's `status` (`pending` | `ready` | `failed`). An answer without one is still
