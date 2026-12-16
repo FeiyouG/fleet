@@ -283,6 +283,22 @@ pub fn parent_index(nodes: &[Node], i: usize) -> Option<usize> {
     (0..i).rev().find(|&j| nodes[j].depth < d)
 }
 
+/// The tmux target of a workspace on this computer when no running process gives one (a
+/// stopped agent, a workspace whose terminal shell exited): its agent's place, else its first
+/// terminal's, in the workspace's own host session. The same target `fleet attach` uses.
+fn workspace_target(w: &WorkspaceView) -> Option<String> {
+    if w.remote || w.host.is_empty() {
+        return None;
+    }
+    let name = if w.agent.is_some() {
+        fleet_core::hosts::AGENT
+    } else {
+        "term-1"
+    };
+    let at = fleet_core::hosts::HostRef::new(&w.host, w.layout);
+    Some(fleet_core::hosts::local_target(&at, name))
+}
+
 impl Node {
     pub fn pane_target(&self) -> Option<String> {
         match &self.data {
@@ -304,10 +320,16 @@ impl Node {
             NodeData::Session { name, .. } => Some(name.clone()),
             NodeData::Pane(p) => Some(p.pane.target()),
             NodeData::Review(v) => v.agents.first().and_then(|a| a.pane_target.clone()),
-            NodeData::Task(_) | NodeData::Workspace { .. } => self
+            NodeData::Task(t) => self
                 .agents()
                 .into_iter()
-                .find_map(|a| a.pane_target.clone()),
+                .find_map(|a| a.pane_target.clone())
+                .or_else(|| t.most_urgent().and_then(workspace_target)),
+            NodeData::Workspace { view, .. } => self
+                .agents()
+                .into_iter()
+                .find_map(|a| a.pane_target.clone())
+                .or_else(|| workspace_target(view)),
             NodeData::Project { .. } | NodeData::Provider { .. } | NodeData::Machine(_) => None,
         }
     }
@@ -503,5 +525,77 @@ mod tests {
             .iter()
             .map(|n| n.name())
             .collect()
+    }
+
+    fn stopped_ws(host: &str, layout: fleet_core::registry::Layout) -> WorkspaceView {
+        WorkspaceView {
+            id: "w".into(),
+            task_id: "t".into(),
+            name: "opencode".into(),
+            address: "fix-a/opencode".into(),
+            machine: "laptop".into(),
+            machine_id: "laptop".into(),
+            machine_name: "laptop".into(),
+            remote: false,
+            path: "/w".into(),
+            local_branch: None,
+            worktree: None,
+            agent: Some(fleet_core::model::AgentView {
+                id: "a".into(),
+                name: "opencode".into(),
+                address: "fix-a/opencode".into(),
+                harness: "opencode".into(),
+                profile: "opencode".into(),
+                model: None,
+                mode: None,
+                conversation_id: Some("ses_1".into()),
+                activity: Activity::None,
+                stopped: Some("crashed".into()),
+                paused: false,
+                untracked: false,
+                run: None,
+            }),
+            terminals: vec![],
+            pending: vec![],
+            screen_line: None,
+            host: host.into(),
+            layout,
+        }
+    }
+
+    #[test]
+    fn a_stopped_agent_row_attaches_to_its_workspace_session() {
+        use fleet_core::registry::Layout;
+        let row = |view: WorkspaceView| Node {
+            key: RowKey::Workspace(view.id.clone()),
+            depth: 1,
+            data: NodeData::Workspace {
+                task: "fix-a".into(),
+                untracked: false,
+                review: None,
+                view,
+            },
+            has_children: false,
+            unfolded: false,
+        };
+        // No run, so no pane from a process: the workspace's own session is the target.
+        let w = stopped_ws("fix-a+opencode", Layout::Windows);
+        assert_eq!(
+            row(w.clone()).pane_target().as_deref(),
+            Some("fix-a+opencode:agent")
+        );
+        let p = stopped_ws("fix-a", Layout::Panes);
+        assert_eq!(row(p).pane_target().as_deref(), Some("fix-a:1.1"));
+        // Without an agent: the first terminal.
+        let mut t = w.clone();
+        t.agent = None;
+        assert_eq!(
+            row(t).pane_target().as_deref(),
+            Some("fix-a+opencode:term-1")
+        );
+        // A cloud workspace is reached through its machine, never the local tmux.
+        let mut r = w;
+        r.remote = true;
+        assert_eq!(row(r).pane_target(), None);
     }
 }

@@ -104,6 +104,14 @@ pub fn target(at: &HostRef, name: &str) -> String {
     }
 }
 
+/// [`target`] in the form [`crate::tmux::attach`] takes on this computer (`host:window` or
+/// `host:1.1`, no `=` markers).
+pub fn local_target(at: &HostRef, name: &str) -> String {
+    target(at, name)
+        .trim_start_matches('=')
+        .replacen(":=", ":", 1)
+}
+
 fn session(group: &str) -> String {
     format!("={group}:")
 }
@@ -186,6 +194,13 @@ impl ProcessHost for Tmux<'_> {
             ])
             .await
             .ok();
+            if at.layout == Layout::Panes && name == AGENT {
+                // A two-pane session made anew (its old one is gone, e.g. after a reboot):
+                // the session's only pane is `1.0`, the terminal's, so add the agent's `1.1`.
+                let win = format!("={}:1", at.group);
+                self.tmux(&["split-window", "-h", "-d", "-t", &win, "-c", &c])
+                    .await?;
+            }
         } else if self.window_exists(at, name).await {
             return Ok(());
         } else if at.layout == Layout::Panes && name == AGENT {
@@ -393,6 +408,101 @@ mod tests {
         assert_eq!(target(&p, "term-1"), "=fix-a:1.0");
         assert_eq!(target(&p, "term-2"), "=fix-a:=term-2");
         assert!(is_viewer_session("fix-a+claude~desk1"));
+    }
+
+    /// A machine with no tmux sessions that records every command it is asked to run.
+    #[derive(Default)]
+    struct Recorder {
+        calls: std::sync::Mutex<Vec<String>>,
+    }
+
+    #[async_trait]
+    impl crate::machines::MachineAdapter for Recorder {
+        fn provider(&self) -> &'static str {
+            "recorder"
+        }
+        async fn list(&self) -> Result<Vec<crate::machines::MachineRow>> {
+            Ok(vec![])
+        }
+        async fn get(&self, _id: &str) -> Result<crate::machines::MachineRow> {
+            bail!("none")
+        }
+        async fn create(
+            &self,
+            _spec: &crate::machines::MachineSpec,
+        ) -> Result<crate::machines::MachineRow> {
+            bail!("none")
+        }
+        async fn destroy(&self, _id: &str) -> Result<()> {
+            Ok(())
+        }
+        async fn exec(
+            &self,
+            _id: &str,
+            argv: &[String],
+            _cwd: Option<&Path>,
+        ) -> Result<crate::machines::ExecOut> {
+            let line = argv.join(" ");
+            let code = i32::from(line.starts_with("tmux has-session"));
+            self.calls.lock().unwrap().push(line);
+            Ok(crate::machines::ExecOut {
+                code,
+                ..Default::default()
+            })
+        }
+        async fn tty_command(&self, _id: &str, argv: &[String]) -> Result<Vec<String>> {
+            Ok(argv.to_vec())
+        }
+    }
+
+    #[tokio::test]
+    async fn spawn_in_a_new_two_pane_session_makes_the_agent_pane() {
+        let rec = Recorder::default();
+        let on = On {
+            adapter: &rec,
+            id: "m".into(),
+        };
+        let host = Tmux { on: &on };
+        let p = HostRef::new("fix-a", Layout::Panes);
+        host.spawn(&p, AGENT, Path::new("/w"), Some("opencode"))
+            .await
+            .unwrap();
+        let calls = rec.calls.lock().unwrap().clone();
+        let new = calls.iter().position(|c| c.starts_with("tmux new-session"));
+        let split = calls
+            .iter()
+            .position(|c| c == "tmux split-window -h -d -t =fix-a:1 -c /w");
+        let typed = calls
+            .iter()
+            .position(|c| c == "tmux send-keys -t =fix-a:1.1 -l opencode");
+        assert!(
+            new < split && split < typed && typed.is_some(),
+            "new session, then the agent pane 1.1, then the command typed into it: {calls:#?}"
+        );
+
+        // The windows layout is unchanged: no split, the command goes to the `agent` window.
+        let rec = Recorder::default();
+        let on = On {
+            adapter: &rec,
+            id: "m".into(),
+        };
+        let w = HostRef::new("fix-a+opencode", Layout::Windows);
+        Tmux { on: &on }
+            .spawn(&w, AGENT, Path::new("/w"), Some("opencode"))
+            .await
+            .unwrap();
+        let calls = rec.calls.lock().unwrap().clone();
+        assert!(!calls.iter().any(|c| c.contains("split-window")));
+        assert!(calls.contains(&"tmux send-keys -t =fix-a+opencode:=agent -l opencode".into()));
+    }
+
+    #[test]
+    fn local_targets() {
+        let w = HostRef::new("fix-a+claude", Layout::Windows);
+        assert_eq!(local_target(&w, AGENT), "fix-a+claude:agent");
+        let p = HostRef::new("fix-a", Layout::Panes);
+        assert_eq!(local_target(&p, AGENT), "fix-a:1.1");
+        assert_eq!(local_target(&p, "term-1"), "fix-a:1.0");
     }
 
     #[test]

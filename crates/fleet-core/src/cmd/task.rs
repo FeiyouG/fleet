@@ -1694,12 +1694,10 @@ pub async fn attach_command(
     let argv = hosts::attach_argv(&at, &name, viewer);
     let title = format!("{}/{}", task.name, ws.name);
     if place.is_local() {
-        let t = hosts::target(&at, &name);
-        let local = t.trim_start_matches('=').replacen(":=", ":", 1);
         return Ok(AttachPlan {
             argv,
             title,
-            local_target: Some(local),
+            local_target: Some(hosts::local_target(&at, &name)),
         });
     }
     if let Some(w) = refresh_credentials(cfg, &ws).await {
