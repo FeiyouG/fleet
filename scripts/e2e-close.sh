@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # End-to-end check of `fleet close` / `fleet worktree close` (and gc on the same engine), and of
-# tasks with several workspaces (push/pull guard rails, stop, park, reopen), against a scratch repo.
+# tasks with several workspaces (push/pull guard rails, stop, park, reopen), and review start on
+# a parked review task, against a scratch repo.
 #
 # Isolated from your setup: its own repo + bare origin under /tmp, its own fleet config and
 # registry (FLEET_CONFIG_DIR / FLEET_DATA_DIR), an empty agent data dir (XDG_DATA_HOME), a stub
 # `opencode` (sleeps; no model is called; when "armed" for its folder it runs one command the
 # way an agent's bash tool does) and a stub `gh` (answers "which PR of this branch was merged"
-# from files the script writes, and logs every call).
+# and "PR N" from files the script writes, and logs every call).
 #
 # tmux SAFETY: this script is usually run from inside your own tmux, where $TMUX points at
 # your server and tmux ignores TMUX_TMPDIR. So the script never calls bare `tmux`: every call
@@ -32,7 +33,7 @@ case "$SOCK" in "$T"/*) ;; *) echo "refusing: socket $SOCK is outside $T"; exit 
 export FLEET_CONFIG_DIR=$T/config FLEET_DATA_DIR=$T/data XDG_DATA_HOME=$T/xdg
 # This script tests the in-process path; no fleet server is started or read.
 export FLEET_NO_SERVER=1
-mkdir -p "$TMUX_TMPDIR" "$FLEET_CONFIG_DIR" "$FLEET_DATA_DIR" "$XDG_DATA_HOME" "$T/bin" "$T/merged"
+mkdir -p "$TMUX_TMPDIR" "$FLEET_CONFIG_DIR" "$FLEET_DATA_DIR" "$XDG_DATA_HOME" "$T/bin" "$T/merged" "$T/prs"
 mkdir -p "$(dirname "$SOCK")"
 chmod 700 "$TMUX_TMPDIR" "$(dirname "$SOCK")"
 cleanup() {
@@ -104,15 +105,24 @@ cat >"$T/bin/gh" <<EOF
 # Stub gh: answers fleet's \`gh api graphql\` queries (open PRs: none; merged PRs of a branch).
 # A merged PR of branch B exists when $T/merged/<B with / as %> holds "<number> <head sha>".
 echo "\$*" >>"$T/gh.log"
-branch=""; query=""
+branch=""; query=""; id=""
 while [ \$# -gt 0 ]; do
   case "\$1" in
-    -F) case "\$2" in branch=*) branch=\${2#branch=} ;; esac; shift ;;
+    -F) case "\$2" in branch=*) branch=\${2#branch=} ;; id=*) id=\${2#id=} ;; esac; shift ;;
     -f) case "\$2" in query=*) query=\${2#query=} ;; esac; shift ;;
   esac; shift
 done
 empty='{"data":{"repository":{"pullRequests":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}'
 case "\$query" in
+  *"pullRequest(number"*)
+    # An open PR N exists when $T/prs/N holds its head sha.
+    f="$T/prs/\$id"
+    if [ -f "\$f" ]; then
+      read -r sha <"\$f"
+      printf '{"data":{"repository":{"pullRequest":{"number":%s,"title":"pr %s","url":"u","updatedAt":"2026-11-01T00:00:00Z","state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","headRefName":"feat/pr%s","baseRefName":"main","headRefOid":"%s","author":{"login":"me"}}}}}\n' "\$id" "\$id" "\$id" "\$sha"
+    else
+      echo '{"data":{"repository":{"pullRequest":null}}}'
+    fi ;;
   *states:MERGED*)
     f="$T/merged/\$(printf %s "\$branch" | tr / %)"
     if [ -f "\$f" ]; then
@@ -536,6 +546,16 @@ check "  and the wait is cleared" bash -c "[ -z \"\$(sqlite3 '$FLEET_DATA_DIR/fl
 f stop m1/tester || die "stop m1/tester again"
 f ls || die "ls"
 check "fleet ls lists both workspaces" bash -c "grep -q 'm1/opencode' '$T/out' && grep -q 'm1/tester' '$T/out'"
+check "attach to a stopped agent whose session is there" f attach m1/tester --print
+check "  views its agent window" out_has "m1+tester:=agent"
+t kill-session -t "=m1+tester"
+nocheck "attach to a gone session is refused" f attach m1/tester --print
+check "  naming the restart" out_has 'tmux session m1+tester is gone; restart it with `fleet restart m1/tester`'
+f restart m1/tester || die "restart m1/tester"
+check "  restart brings the session back" has_session "m1+tester"
+stub_in "m1+tester"
+check "  and attach works again" f attach m1/tester --print
+f stop m1/tester || die "stop m1/tester after restart"
 
 echo "13. close a workspace, park the task, reopen it, close it"
 check "close m1/tester (its work is on the forge)" f close m1/tester --yes
@@ -657,13 +677,62 @@ git -C "$REPO" remote set-url origin "$ORIGIN"
 echo "17. a model listing that timed out is in the failure (the launch line can't be saved here)"
 rm -f "$FLEET_DATA_DIR/cache/opencode-choices.json"
 touch "$T/slow-models"
-mkdir -p "$FLEET_DATA_DIR/launch" && chmod 500 "$FLEET_DATA_DIR/launch"
+# A plain file where the launch folder goes: fleet can't save there (a read-only folder it
+# would make private again with chmod 700, so that is no failure).
+mv "$FLEET_DATA_DIR/launch" "$T/launch.keep" 2>/dev/null; : >"$FLEET_DATA_DIR/launch"
 nocheck "a start whose launch line can't be saved fails" f new "e2e sl" --name sl --project demo --no-attach
-chmod 700 "$FLEET_DATA_DIR/launch"; rm -f "$T/slow-models"
+rm -f "$FLEET_DATA_DIR/launch"; mv "$T/launch.keep" "$FLEET_DATA_DIR/launch" 2>/dev/null; rm -f "$T/slow-models"
 check "  names the step" out_has "failed at:  starting the agent in tmux session sl+opencode"
 check "  shows the timed-out model listing" out_has "warning:    could not list opencode modes/models (.*timed out"
 check "  and logs it" grep -q "warning:    could not list opencode modes/models (.*timed out" "$LOG"
 check "  nothing is left behind" gone_all sl "$(sqlite3 "$FLEET_DATA_DIR/fleet.db" "select branch from tasks where name='sl'")"
+
+echo "18. review start: a parked review task gets a new review workspace; a failed attach keeps the task"
+# PR $1 moves to a new commit on refs/pull/$1/head of the forge, which the stub gh reports.
+pr_push() {
+  local parent sha
+  parent=$(git -C "$ORIGIN" rev-parse -q --verify "refs/pull/$1/head" || git -C "$ORIGIN" rev-parse main)
+  sha=$(git -C "$ORIGIN" commit-tree -p "$parent" -m "$2" "main^{tree}")
+  git -C "$ORIGIN" update-ref "refs/pull/$1/head" "$sha"
+  echo "$sha" >"$T/prs/$1"
+}
+head_of() { q "select head_sha from tasks where name='$1' and closed_at is null"; }
+open_ws() { q "select count(*) from workspaces w join tasks t on t.id=w.task_id where t.name='$1' and t.closed_at is null and w.closed_at is null"; }
+ws_path() { q "select w.path from workspaces w join tasks t on t.id=w.task_id where t.name='$1' and t.closed_at is null and w.closed_at is null"; }
+pr_push 77 pr77-c1
+c1=$(cat "$T/prs/77")
+f review start 77 --repo demo --no-attach || die "review start 77"
+stub_in "review-77+opencode"
+check "  the task records the head" test "$(head_of review-77)" = "$c1"
+f stop review-77 || die "stop review-77"
+# The PR head is only on refs/pull (not a branch): --force, as for any review checkout.
+check "close its only workspace" f close review-77/opencode --force --yes
+check "  the task is parked" out_has "parked"
+check "  and stays open" task_open review-77
+pr_push 77 pr77-c2
+c2=$(cat "$T/prs/77")
+git -C "$ORIGIN" update-ref -d refs/pull/77/head     # the fetch of the new head fails
+nocheck "review start on the parked task fails to fetch" f review start 77 --repo demo --no-attach
+check "  the task stays open" task_open review-77
+check "  without a workspace" test "$(open_ws review-77)" = 0
+check "  and keeps the head it last reviewed" test "$(head_of review-77)" = "$c1"
+git -C "$ORIGIN" update-ref refs/pull/77/head "$c2"
+check "review start on the parked task" f review start 77 --repo demo --no-attach
+check "  says it gives it a new review workspace" out_has "review-77 is parked: a new review workspace"
+stub_in "review-77+opencode"
+check "  one open workspace" test "$(open_ws review-77)" = 1
+check "  detached at the new head" test "$(git -C "$(ws_path review-77)" rev-parse HEAD)" = "$c2"
+check "  the task records the new head" test "$(head_of review-77)" = "$c2"
+check "  no second task" test "$(q "select count(*) from tasks where name='review-77'")" = 1
+# Attaching needs a terminal: with stdin not one, tmux attach fails after the review started.
+pr_push 78 pr78-c1
+"$FLEET" review start 78 --repo demo </dev/null >"$T/out" 2>&1 && die "attach without a terminal succeeded"
+check "a failed attach is reported" out_has "review-78/opencode started, but attaching to it failed"
+check "  the task stays open" task_open review-78
+check "  with its workspace" test "$(open_ws review-78)" = 1
+stub_in "review-78+opencode"
+f close review-77 --force --yes || die "close review-77"
+f close review-78 --force --yes || die "close review-78"
 
 check "the scratch tmux server is the only one touched (keep session alive)" has_session keep
 echo "all $PASS checks passed"

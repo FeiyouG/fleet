@@ -461,6 +461,12 @@ InstaBox metadata, so the TUI and the app show them without running anything on 
 waking a paused one (their state is shown frozen, `⏸`). `fleet task rename` run by an agent inside
 a sandbox is applied by the laptop's server.
 
+Plan pages and chat on a machine open through a private port link. An InstaBox machine holds at
+most 16, and each agent run listens on a new port, so when a machine is full fleet unpublishes
+the links nothing on it listens on any more and tries again. That includes links you published
+yourself (`fleet machine url`, or `instabox port publish`) whose port has nothing listening at
+that moment; the machine's app links are left alone. A link in use is never removed.
+
 `fleet machine snapshot PROFILE` builds the profile's snapshot (tmux, fleet, the repo clone,
 the agent config, `setup` commands). The build machine gets the profile's credentials for the
 clone and setup, and fleet removes them (values and links) before saving, so the snapshot
@@ -532,7 +538,7 @@ stream `…/chat/events`, `POST …/interrupt`, `…/permissions/{id}`, `…/que
 ```
 fleet [--project NAME] [--server URL]  the TUI (default scope: the project containing the cwd, else all); `fleet attach` / `fleet a` = the same
 fleet new [PRESET] [PROMPT…] [-p PRESET] [-m TEXT|-f FILE] [--name N] [--context TEXT] [--agent A] [--model M] [--mode M] [--machine P] [--base B] [--skill PATH…|--no-skills] [--no-attach]
-fleet new review ID|URL                 a review task on that MR/PR (re-review when it exists)
+fleet new review ID|URL                 a review task on that MR/PR (re-review when it exists; a parked one gets a new review workspace)
 fleet ls [TASK] [--agents|--workspaces|--host] [-j] · fleet show ADDRESS
 fleet attach ADDRESS [--print]          view an agent or a terminal
 fleet send ADDRESS TEXT [--mode M] [--model M]           (for that message only)
@@ -637,7 +643,12 @@ profile is configured.
 and keeps every record, checkout and conversation; `fleet restart` starts them again on the same
 conversations (opencode `--session`, Claude `--resume`). An agent that crashed shows as
 `exited`; `Space R` / `fleet restart` brings it back. `fleet send` to a stopped agent restarts
-it with the message.
+it with the message. After a reboot tmux may restore the sessions while every agent is
+stopped: `Enter` on such a task or workspace (or `fleet attach`) still goes to its session, at
+the agent's place. If the session on this computer is gone too, both say so and name the
+`fleet restart` to run (`tmux session fix-a+opencode is gone; restart it with
+fleet restart fix-a`). A cloud workspace's session lives on its machine and is reached through
+it; it is never reported as gone from here.
 
 Fleet never stops an agent by itself, however long it has been idle: only you do (`fleet stop`,
 the TUI, closing). Each agent process keeps the memory it once used, 1 GB and more, even while

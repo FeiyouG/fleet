@@ -226,6 +226,14 @@ pub fn target(at: &HostRef, name: &str) -> String {
     }
 }
 
+/// [`target`] in the form [`crate::tmux::attach`] takes on this computer (`host:window` or
+/// `host:1.1`, no `=` markers).
+pub fn local_target(at: &HostRef, name: &str) -> String {
+    target(at, name)
+        .trim_start_matches('=')
+        .replacen(":=", ":", 1)
+}
+
 fn session(group: &str) -> String {
     format!("={group}:")
 }
@@ -319,6 +327,13 @@ impl ProcessHost for Tmux<'_> {
             ])
             .await
             .ok();
+            if at.layout == Layout::Panes && name == AGENT {
+                // A two-pane session made anew (its old one is gone, e.g. after a reboot):
+                // the session's only pane is `1.0`, the terminal's, so add the agent's `1.1`.
+                let win = format!("={}:1", at.group);
+                self.tmux(&["split-window", "-h", "-d", "-t", &win, "-c", &c])
+                    .await?;
+            }
         } else if self.window_exists(at, name).await {
             return Ok(());
         } else if at.layout == Layout::Panes && name == AGENT {
@@ -660,6 +675,71 @@ mod tests {
     fn launch_file_names_stay_in_the_folder() {
         assert_eq!(file_part("a/../b+c"), "a____b+c");
         assert_eq!(file_part("fix-a+opencode"), "fix-a+opencode");
+    }
+
+    /// A two-pane session made anew gets its agent pane `1.1` before the line is typed.
+    #[tokio::test]
+    async fn spawn_in_a_new_two_pane_session_makes_the_agent_pane() {
+        let rec = Rec::default();
+        let on = On {
+            adapter: &rec,
+            id: "m".into(),
+        };
+        let p = HostRef::new("fix-a", Layout::Panes);
+        Tmux { on: &on }
+            .spawn(&p, AGENT, Path::new("/w"), Some("opencode"))
+            .await
+            .unwrap();
+        let calls: Vec<String> = rec
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|c| c.join(" "))
+            .collect();
+        let typed_line =
+            "tmux send-keys -t =fix-a:1.1 -l eval \"$(command cat -- /home/u/.local/share/fleet/launch/fix-a.sh)\"";
+        let new = calls.iter().position(|c| c.starts_with("tmux new-session"));
+        let split = calls
+            .iter()
+            .position(|c| c == "tmux split-window -h -d -t =fix-a:1 -c /w");
+        let typed = calls.iter().position(|c| c == typed_line);
+        assert!(
+            new.is_some() && new < split && split < typed,
+            "new session, then the agent pane 1.1, then the line typed into it: {calls:#?}"
+        );
+
+        // The windows layout is unchanged: no split, the line goes to the `agent` window.
+        let rec = Rec::default();
+        let on = On {
+            adapter: &rec,
+            id: "m".into(),
+        };
+        let w = HostRef::new("fix-a+opencode", Layout::Windows);
+        Tmux { on: &on }
+            .spawn(&w, AGENT, Path::new("/w"), Some("opencode"))
+            .await
+            .unwrap();
+        let calls: Vec<String> = rec
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|c| c.join(" "))
+            .collect();
+        assert!(!calls.iter().any(|c| c.contains("split-window")));
+        assert!(calls.contains(
+            &"tmux send-keys -t =fix-a+opencode:=agent -l eval \"$(command cat -- /home/u/.local/share/fleet/launch/fix-a+opencode.sh)\"".to_string()
+        ));
+    }
+
+    #[test]
+    fn local_targets() {
+        let w = HostRef::new("fix-a+claude", Layout::Windows);
+        assert_eq!(local_target(&w, AGENT), "fix-a+claude:agent");
+        let p = HostRef::new("fix-a", Layout::Panes);
+        assert_eq!(local_target(&p, AGENT), "fix-a:1.1");
+        assert_eq!(local_target(&p, "term-1"), "fix-a:1.0");
     }
 
     #[test]
