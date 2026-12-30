@@ -1981,6 +1981,7 @@ mod tests {
                 agent_id: None,
                 address: None,
                 memory_bytes: None,
+                api: None,
             },
         );
         let Popup::Message(f) = paste(m, "a\r\nb") else {

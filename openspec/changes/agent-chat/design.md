@@ -59,8 +59,23 @@ trait ChatAdapter {
 | permission | `POST /permission/:id/reply` once/always/reject | blocking hook answered by fleet | JSON-RPC response to the approval request |
 | question | `POST /question/:id/reply` | `PreToolUse` hook for `AskUserQuestion` answered with `updatedInput.answers` | response to `item/tool/requestUserInput` |
 
-Agents on cloud machines: the harness's port and files are on the machine; their chat is
-not served yet (capabilities all off, the Harness view works).
+Agents on cloud machines: the harness's port and files are on the machine.
+- **opencode** listens on the machine's loopback. The server reaches it through the
+  provider's private link to the port (`MachineAdapter::port_url`, the same link the Plan tab
+  uses for a cloud plan): `AgentRow::api` carries the link's base and token, and the opencode
+  client sends the token as a bearer token, follows no redirects (a refused token redirects
+  to a sign-in page) and allows 60 s per request (a long conversation is megabytes through
+  the link). Making a link rotates its token, so the server keeps one per (machine, port),
+  makes it under a per-(machine, port) lock (requests opening the chat at once wait for the
+  first and reuse its link), and drops it when a request through it fails, unless a newer
+  one replaced it meanwhile. `release` (sent when the Harness view opens) does nothing for a
+  cloud run: nothing is held there, and reaching it would wake the machine. The published
+  state has no session id, so the chat takes the newest session without a parent whose
+  `directory` is the agent's folder (`GET /session` lists every session of the repo, other
+  checkouts on the same machine included), and the watch looks again after 30 s without events and ends when it changed, so the hub
+  follows `/new`. Checked live against an InstaBox agent (a 112-item, 5 MB conversation).
+- **Claude Code and Codex**: their files and sockets are on the machine; their chat is not
+  served there yet (the Harness view works).
 
 ### D4. Claude prompts: held for the chat, released to the TUI
 

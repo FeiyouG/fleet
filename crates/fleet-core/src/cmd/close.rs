@@ -1373,6 +1373,7 @@ mod tests {
             agent_id: None,
             address: None,
             memory_bytes: None,
+            api: None,
         }
     }
 

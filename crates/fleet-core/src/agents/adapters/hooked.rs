@@ -85,6 +85,7 @@ pub fn row(
         agent_id: None,
         address: None,
         memory_bytes: crate::procs::footprint(pid),
+        api: None,
     }
 }
 

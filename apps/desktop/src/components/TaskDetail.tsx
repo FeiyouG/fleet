@@ -714,7 +714,9 @@ function WorkspacesTab({ task, ix, lists, wss }: { task: TaskItem; ix: Index; li
   const cur = wss.find((w) => w.key === focus.ws) ?? wss.find((w) => w.agent) ?? wss[0];
   const a = cur?.agent;
   const untracked = task.untracked;
-  const hasChat = !!a && !untracked && !a.stopped && !cur.remote && CHAT_HARNESSES.includes(a.harness);
+  // On a sandbox only opencode's chat is served (through the sandbox's private link to its port).
+  const hasChat =
+    !!a && !untracked && !a.stopped && (cur.remote ? a.harness === "opencode" : CHAT_HARNESSES.includes(a.harness));
   const harnessOpen = !hasChat || focus.harness === true;
   const { chat, error } = useChat(cur && hasChat && !harnessOpen ? cur.address : null);
   if (!cur) return <Empty text="No workspace." />;
@@ -724,8 +726,9 @@ function WorkspacesTab({ task, ix, lists, wss }: { task: TaskItem; ix: Index; li
   // An agent's workspace shows the agent alone until a terminal is asked for.
   const pane = !a ? "term" : term ? (focus.pane ?? "agent") : "agent";
   const openHarness = () => {
-    // Prompts held for the chat go to the harness's own dialog before it shows.
-    void chatActions.release(cur.address).catch(() => {});
+    // Prompts held for the chat go to the harness's own dialog before it shows. A sandbox
+    // holds none: asking would wake it and open its link for nothing.
+    if (!cur.remote) void chatActions.release(cur.address).catch(() => {});
     setFocus({ harness: true });
   };
 

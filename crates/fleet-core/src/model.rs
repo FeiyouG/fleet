@@ -176,6 +176,34 @@ pub struct AgentRow {
     /// local agents. `None` for remote agents or when it could not be read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_bytes: Option<u64>,
+    /// How to reach the harness's HTTP API (`port`) of an agent on a cloud machine: the
+    /// provider's private link to that port. Filled by the chat when it needs it; never
+    /// serialised (it holds a token).
+    #[serde(skip)]
+    pub api: Option<ApiProxy>,
+}
+
+/// A private link to a port on a cloud machine: requests go to `base` with `token` as a
+/// bearer token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApiProxy {
+    pub base: String,
+    pub token: String,
+}
+
+impl ApiProxy {
+    /// From a provider link carrying its token as `?_token=` (InstaBox's private port URL).
+    pub fn from_link(link: &str) -> Option<Self> {
+        let (base, query) = link.split_once('?')?;
+        let token = query
+            .split('&')
+            .find_map(|kv| kv.strip_prefix("_token="))?
+            .to_string();
+        (!token.is_empty()).then(|| Self {
+            base: base.trim_end_matches('/').to_string(),
+            token,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, schemars::JsonSchema)]

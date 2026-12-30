@@ -119,6 +119,7 @@ pub fn row_from_facts(
         agent_id: None,
         address: None,
         memory_bytes: crate::procs::footprint(pid),
+        api: None,
     }
 }
 

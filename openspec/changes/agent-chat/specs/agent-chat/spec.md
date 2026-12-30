@@ -32,8 +32,41 @@ harness does not offer MUST answer `422` naming the harness.
 - **THEN** opencode runs it, the permission item reads answered, and the TUI shows no prompt
 
 #### Scenario: Unsupported action
-- **WHEN** a client interrupts an agent on a cloud machine
+- **WHEN** a client interrupts a Claude Code agent on a cloud machine
 - **THEN** the server answers 422 saying its chat is not available there yet
+
+### Requirement: Chat with opencode on a cloud machine
+For an opencode agent on a cloud machine, the server SHALL reach the agent's `--port` through
+the provider's private link to that port (InstaBox: a private port URL, its token sent as a
+bearer token), made once per machine and port and kept until a request through it fails,
+when the next attempt makes a new one. Only one request at a time SHALL make the link of a
+machine and port; requests arriving meanwhile SHALL wait and use it. A failed request SHALL
+drop only the link it used. Making the link SHALL wake a paused machine, as attaching does;
+opening the agent's Harness view SHALL NOT. The conversation SHALL be the newest session
+without a parent whose folder is the agent's (the published state carries no session id;
+sessions of other checkouts of the repo on that machine are not it), and the watch SHALL
+follow a new session (`/new`) within about 30 s. It SHALL offer the same capabilities as a
+local opencode agent. Other harnesses on cloud machines keep showing their harness.
+
+#### Scenario: Chat with an opencode agent on InstaBox
+- **WHEN** the user opens the Chat of an opencode agent on an InstaBox machine
+- **THEN** the app shows its conversation, live, and the user can stop it and answer its permission prompts there
+
+#### Scenario: Link rotated elsewhere
+- **WHEN** someone runs `fleet machine url` for the agent's port, which rotates the link's token
+- **THEN** the chat's next request fails, the link is dropped, and the following attempt makes a new one
+
+#### Scenario: Two agents of one repo on a machine
+- **WHEN** two opencode agents of the same repo run in two folders on one cloud machine
+- **THEN** each agent's chat shows the session started in its own folder
+
+#### Scenario: Chat opened twice at once
+- **WHEN** two requests open the chat of an agent whose machine has no kept link
+- **THEN** one link is made and both use it; the token is not rotated twice
+
+#### Scenario: Harness view
+- **WHEN** the user switches a cloud opencode agent to its Harness view
+- **THEN** the server does not wake the machine or make a link for it
 
 ### Requirement: Claude prompts answerable in one place at a time
 For Claude Code, a permission prompt or a question (`AskUserQuestion`; plan approval stays
