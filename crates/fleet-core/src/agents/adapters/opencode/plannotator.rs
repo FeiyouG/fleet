@@ -62,7 +62,16 @@ pub struct Plan {
 
 /// Ask a port whether it is a Plannotator plan-review server. Returns the plan's first
 /// heading when it is.
+///
+/// The request runs in its own task. A snapshot awaits many probes inside one task that
+/// also does other work; when that work holds the task past the timeout, a reply that came
+/// back in milliseconds was only read after the timer fired, so every waiting plan looked
+/// absent and the TUI had nothing to open.
 pub async fn probe(port: u16) -> Option<Plan> {
+    tokio::spawn(fetch(port)).await.ok().flatten()
+}
+
+async fn fetch(port: u16) -> Option<Plan> {
     let c = reqwest::Client::builder()
         .timeout(Duration::from_millis(1200))
         .build()
@@ -84,6 +93,39 @@ pub async fn probe(port: u16) -> Option<Plan> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A one-shot Plannotator stand-in: answers `GET /api/plan` with a plan.
+    async fn fake_plannotator() -> u16 {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = l.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = s.read(&mut buf).await;
+                let body = r##"{"plan":"# Waiting plan\n\nbody"}"##;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = s.write_all(resp.as_bytes()).await;
+            }
+        });
+        port
+    }
+
+    /// The snapshot awaits probes in a task that also does other work. A probe must still
+    /// see a plan that answers at once, even when that task is held longer than the timeout.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn probe_survives_a_busy_caller() {
+        let port = fake_plannotator().await;
+        let (plan, ()) = tokio::join!(probe(port), async {
+            std::thread::sleep(Duration::from_millis(1500));
+        });
+        let plan = plan.expect("the plan answered at once, so the probe must see it");
+        assert_eq!(plan.url, format!("http://127.0.0.1:{port}"));
+        assert_eq!(plan.title.as_deref(), Some("Waiting plan"));
+    }
 
     #[test]
     fn lsof_parse() {

@@ -231,7 +231,7 @@ function AddAgentDialog({ task, onClose }: { task: string; onClose: () => void }
         prompt: prompt || undefined,
       }),
     );
-    if (addr) app.openTask(task, "agents");
+    if (addr) app.openTask(task, "workspaces");
   };
   return (
     <Dialog open onOpenChange={(v) => !v && onClose()} title={`Add an agent to ${task}`} description="Its own checkout of the task branch, with the task's brief.">

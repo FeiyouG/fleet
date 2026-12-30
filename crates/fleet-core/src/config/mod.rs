@@ -335,8 +335,8 @@ pub struct MachineDef {
     /// Snapshot to create from (instabox snapshot id or name).
     pub snapshot: Option<String>,
     pub size: Option<SizeDef>,
-    /// One machine per started agent (default for cloud providers). `false` = reuse a
-    /// running machine of this profile.
+    /// One machine per task, shared by the task's workspaces (default for cloud providers).
+    /// `false` = every task reuses a running machine of this profile.
     pub per_task: Option<bool>,
     /// Pause after this many idle minutes; 0 = never. Absent = the provider's default.
     pub idle_min: Option<u32>,

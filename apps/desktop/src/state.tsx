@@ -32,10 +32,16 @@ export interface TaskFocus {
   tab: TaskTab;
   ws?: string;
   term?: string;
-  /** The Agents tab shows the harness's own TUI instead of the chat. */
+  /** The Workspaces tab shows the harness's own TUI instead of the chat. */
   harness?: boolean;
+  /** What an agent's workspace shows: the agent alone (the default), agent and terminal side
+   *  by side, or the terminal alone. A workspace without an agent always shows its terminal. */
+  pane?: Pane;
+  /** A terminal just asked for (its address): it opens as soon as the lists have it. */
+  want?: string;
 }
-export type TaskTab = "overview" | "plan" | "agents" | "terminals" | "changes" | "review";
+export type Pane = "agent" | "split" | "term";
+export type TaskTab = "overview" | "plan" | "workspaces" | "changes" | "review";
 
 export interface Toast {
   id: number;
