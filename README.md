@@ -613,7 +613,12 @@ profile is configured.
 and keeps every record, checkout and conversation; `fleet restart` starts them again on the same
 conversations (opencode `--session`, Claude `--resume`). An agent that crashed shows as
 `exited`; `Space R` / `fleet restart` brings it back. `fleet send` to a stopped agent restarts
-it with the message.
+it with the message. After a reboot tmux may restore the sessions while every agent is
+stopped: `Enter` on such a task or workspace (or `fleet attach`) still goes to its session, at
+the agent's place. If the session on this computer is gone too, both say so and name the
+`fleet restart` to run (`tmux session fix-a+opencode is gone; restart it with
+fleet restart fix-a`). A cloud workspace's session lives on its machine and is reached through
+it; it is never reported as gone from here.
 
 Fleet never stops an agent by itself, however long it has been idle: only you do (`fleet stop`,
 the TUI, closing). Each agent process keeps the memory it once used, 1 GB and more, even while

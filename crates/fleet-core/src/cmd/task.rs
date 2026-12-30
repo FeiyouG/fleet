@@ -1694,12 +1694,21 @@ pub async fn attach_command(
     let argv = hosts::attach_argv(&at, &name, viewer);
     let title = format!("{}/{}", task.name, ws.name);
     if place.is_local() {
-        let t = hosts::target(&at, &name);
-        let local = t.trim_start_matches('=').replacen(":=", ":", 1);
+        // A gone session (e.g. after a reboot that tmux did not restore) would only give a
+        // raw tmux error; say what brings it back. A cloud session is not checked here: it
+        // lives on its machine, reached through the tty command below.
+        if !(Tmux { on: &place.on() }).exists(&at).await {
+            let whole = matches!(target, Target::Task(_));
+            let again = restart_address(whole, &task.name, &ws.name, &name);
+            bail!(
+                "tmux session {} is gone; restart it with `fleet restart {again}`",
+                at.group
+            );
+        }
         return Ok(AttachPlan {
             argv,
             title,
-            local_target: Some(local),
+            local_target: Some(hosts::local_target(&at, &name)),
         });
     }
     if let Some(w) = refresh_credentials(cfg, &ws).await {
@@ -1711,6 +1720,17 @@ pub async fn attach_command(
         title,
         local_target: None,
     })
+}
+
+/// The `fleet restart` address that brings back what an attach to `target` views: the task
+/// or workspace when it is the agent, else the terminal (restarting a workspace restarts only
+/// its agent).
+fn restart_address(whole_task: bool, task: &str, ws: &str, name: &str) -> String {
+    match (whole_task, name == AGENT) {
+        (true, true) => task.to_string(),
+        (false, true) => format!("{task}/{ws}"),
+        (_, false) => format!("{task}/{ws}/{name}"),
+    }
 }
 
 async fn refresh_credentials(cfg: &Config, ws: &WorkspaceRec) -> Option<String> {
@@ -2189,6 +2209,25 @@ pub async fn adopt(engine: &Engine, path: &Path, name: Option<&str>) -> Result<S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_gone_session_names_the_restart_that_brings_it_back() {
+        assert_eq!(restart_address(true, "fix-a", "opencode", AGENT), "fix-a");
+        assert_eq!(
+            restart_address(false, "fix-a", "tester", AGENT),
+            "fix-a/tester"
+        );
+        // A workspace without an agent (or a terminal address): its terminal, since
+        // restarting a workspace restarts only its agent.
+        assert_eq!(
+            restart_address(true, "fix-a", "me", "term-1"),
+            "fix-a/me/term-1"
+        );
+        assert_eq!(
+            restart_address(false, "fix-a", "tester", "dev"),
+            "fix-a/tester/dev"
+        );
+    }
 
     #[test]
     fn a_restart_resumes_the_wait() {

@@ -1816,6 +1816,14 @@ impl App {
             self.set_status("no tmux pane on this row".into(), true);
             return Ok(());
         };
+        let session = target.split(':').next().unwrap_or(&target).to_string();
+        if !tmux::has_session(&session).await {
+            let n = tabs::selected(self);
+            let machine = n.as_ref().and_then(|n| n.machine());
+            let addr = n.and_then(|n| n.address());
+            self.set_status(no_session(&session, machine, addr), true);
+            return Ok(());
+        }
         if tmux::inside_tmux() {
             tmux::attach(&target).await?;
             self.set_status(format!("switched to {target}"), false);
@@ -2182,9 +2190,38 @@ fn choices_stale(
     }
 }
 
+/// The status line when a row's tmux session is not on this computer's server. A row on
+/// another machine (no fleet task here) keeps its session there: it is not gone, and a
+/// restart from here would not help. Else the session is gone, and a fleet address names the
+/// restart that brings it back.
+fn no_session(session: &str, machine: Option<String>, addr: Option<String>) -> String {
+    match (machine, addr) {
+        (Some(m), _) => format!("tmux session {session} is on {m}, not on this computer"),
+        (None, Some(a)) => {
+            format!("tmux session {session} is gone; restart it with `fleet restart {a}`")
+        }
+        (None, None) => format!("tmux session {session} is gone"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_session_names_the_restart_only_on_this_computer() {
+        assert_eq!(
+            no_session("fix-a+opencode", None, Some("fix-a/opencode".into())),
+            "tmux session fix-a+opencode is gone; restart it with `fleet restart fix-a/opencode`"
+        );
+        assert_eq!(no_session("x", None, None), "tmux session x is gone");
+        let cloud = no_session("fix-b", Some("box-1".into()), Some("fix-b".into()));
+        assert_eq!(
+            cloud,
+            "tmux session fix-b is on box-1, not on this computer"
+        );
+        assert!(!cloud.contains("restart"));
+    }
 
     #[test]
     fn choices_reload_on_error_and_after_ttl() {
