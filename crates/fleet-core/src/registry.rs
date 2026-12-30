@@ -665,6 +665,19 @@ impl Registry {
         Ok(v)
     }
 
+    /// The host session of the open workspace checked out at `path` (the TUI's shell action:
+    /// the snapshot may not have seen its agent yet).
+    pub fn host_for_path(&self, path: &Path) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "select host from workspaces where path = ?1 and closed_at is null",
+                [path.to_string_lossy()],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
     pub fn all_open_workspaces(&self) -> Result<Vec<WorkspaceRec>> {
         let mut st = self.conn.prepare(&format!(
             "select {WS_COLS} from workspaces where closed_at is null order by created_at"
@@ -1854,6 +1867,17 @@ mod tests {
         let t1 = r.add_terminal(&a.ws.id, None, None).unwrap();
         let t2 = r.add_terminal(&a.ws.id, None, None).unwrap();
         assert_eq!((t1.name.as_str(), t2.name.as_str()), ("term-1", "term-2"));
+        // The shell action finds a workspace's host session by its folder.
+        assert_eq!(
+            r.host_for_path(Path::new("/w/fix-a+claude-2")).unwrap(),
+            Some("fix-a+claude-2".to_string())
+        );
+        assert_eq!(r.host_for_path(Path::new("/w/nope")).unwrap(), None);
+        r.close_workspace(&b.ws.id).unwrap();
+        assert_eq!(
+            r.host_for_path(Path::new("/w/fix-a+claude-2")).unwrap(),
+            None
+        );
         // A taken task name is refused.
         let dup = TaskRec {
             id: new_id("t"),

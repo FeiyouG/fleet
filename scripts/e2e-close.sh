@@ -52,12 +52,35 @@ nocheck() { local what=$1; shift; if "$@"; then die "$what"; else ok "$what"; fi
 cat >"$T/stub.rs" <<'RS'
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
-// Sleeps forever. When $E2E_ARM/arm-<cwd folder name> exists it first runs $E2E_CMD like an
-// agent's bash tool: own process group, output piped back to the agent.
+// `opencode models` / `agent list`: one model (e2e/ok; it hangs while $E2E_ARM/slow-models
+// exists) and the two modes; `debug …` fails (fleet falls back). Otherwise an agent: saves its `--prompt` to $E2E_ARM/prompt-<cwd folder
+// name>, then sleeps forever. When $E2E_ARM/arm-<folder> exists it first runs $E2E_CMD like
+// an agent's bash tool: own process group, output piped back to the agent.
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("models") if std::path::Path::new(&format!(
+            "{}/slow-models",
+            std::env::var("E2E_ARM").unwrap_or_default()
+        ))
+        .exists() =>
+        {
+            std::thread::sleep(std::time::Duration::from_secs(15));
+            return;
+        }
+        Some("models") => return println!("e2e/ok"),
+        Some("agent") => return println!("build (primary)\nplan (primary)"),
+        Some("debug") => std::process::exit(1),
+        _ => {}
+    }
     let cwd = std::env::current_dir().unwrap();
     let leaf = cwd.file_name().unwrap().to_string_lossy().to_string();
     let arm = std::env::var("E2E_ARM").unwrap_or_default();
+    if let Some(i) = args.iter().position(|a| a == "--prompt") {
+        if !arm.is_empty() {
+            let _ = std::fs::write(format!("{arm}/prompt-{leaf}"), &args[i + 1]);
+        }
+    }
     let mut _child = None;
     if !arm.is_empty() && std::path::Path::new(&format!("{arm}/arm-{leaf}")).exists() {
         std::thread::sleep(std::time::Duration::from_secs(5));
@@ -560,6 +583,54 @@ check "  nothing removed" bash -c "test -d '$WT/m2' && test -d '$WT/m2+second'"
 check "close --force" f close m2 --force --yes
 nocheck "  task closed" task_open m2
 check "  both folders gone" bash -c "! test -d '$WT/m2' && ! test -d '$WT/m2+second'"
+
+echo "15. a 20 KB prompt reaches the agent whole, through its saved launch line"
+# tmux refuses one command over about 16 KB: the launch line is saved to a file and run.
+{ head -c 10000 /dev/zero | tr '\0' a; printf '\nline two '; head -c 10000 /dev/zero | tr '\0' b; } >"$T/big.txt"
+f new --name big --project demo -f "$T/big.txt" --no-attach || die "new with a 20 KB prompt"
+stub_in "big+opencode"
+# The prompt the agent got ends with the whole 20 KB (the brief comes first).
+whole() { tail -c "$(wc -c <"$T/big.txt" | tr -d ' ')" "$T/prompt-big" | cmp -s - "$T/big.txt"; }
+check "  the agent got every byte, the newline too" whole
+LAUNCH=$FLEET_DATA_DIR/launch/big+opencode.sh
+check "  its launch line is kept in a file" test -s "$LAUNCH"
+check "close big" f close big --force --yes
+nocheck "  and its launch file is gone" test -e "$LAUNCH"
+
+echo "16. a failed start undoes itself, says why, and its retry command works"
+LOG=$FLEET_DATA_DIR/launch-errors.log
+nocheck "a start with a model opencode lacks fails" f new "e2e lf" --name lf --project demo --model e2e/missing --no-attach
+check "  names the step" out_has "failed at:  checking mode/model with opencode"
+check "  and the cause" out_has "unknown model \`e2e/missing\`"
+check "  cleaned up the session" out_has "tmux session lf+opencode ✓"
+check "  the worktree" out_has "worktree .*/lf ✓"
+LFB=$(sqlite3 "$FLEET_DATA_DIR/fleet.db" "select branch from tasks where name='lf'")
+check "  and the branch" out_has "branch $LFB ✓"
+check "  gives the retry" out_has "your prompt is kept. Retry: fleet task reopen lf"
+check "  and where details are" out_has "details: "
+check "nothing is left behind" gone_all lf "$LFB"
+check "a log entry with the steps" grep -q "could not start lf (demo)" "$LOG"
+check "  and their timings" grep -q "checking mode/model with opencode (" "$LOG"
+nocheck "a reopen that fails (no such agent)" f task reopen lf --agent nosuch
+nocheck "  closes the task again" task_open lf
+check "the retry command from the message works" f task reopen lf
+check "  starting it from the base (its branch was never pushed)" out_has "starting it from origin/main"
+check "  lf/opencode runs" has_session "lf+opencode"
+stub_in "lf+opencode"
+check "  on its branch" has_branch "$LFB"
+check "  with the saved prompt" grep -q "e2e lf" "$T/prompt-lf"
+check "close lf" f close lf --force --yes
+
+echo "17. a model listing that timed out is in the failure (the launch line can't be saved here)"
+rm -f "$FLEET_DATA_DIR/cache/opencode-choices.json"
+touch "$T/slow-models"
+mkdir -p "$FLEET_DATA_DIR/launch" && chmod 500 "$FLEET_DATA_DIR/launch"
+nocheck "a start whose launch line can't be saved fails" f new "e2e sl" --name sl --project demo --no-attach
+chmod 700 "$FLEET_DATA_DIR/launch"; rm -f "$T/slow-models"
+check "  names the step" out_has "failed at:  starting the agent in tmux session sl+opencode"
+check "  shows the timed-out model listing" out_has "warning:    could not list opencode modes/models (.*timed out"
+check "  and logs it" grep -q "warning:    could not list opencode modes/models (.*timed out" "$LOG"
+check "  nothing is left behind" gone_all sl "$(sqlite3 "$FLEET_DATA_DIR/fleet.db" "select branch from tasks where name='sl'")"
 
 check "the scratch tmux server is the only one touched (keep session alive)" has_session keep
 echo "all $PASS checks passed"

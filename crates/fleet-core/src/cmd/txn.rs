@@ -460,7 +460,22 @@ impl Exec for Real {
                 git::branch_delete_force(repo, branch).await
             }
             Step::KillPane { target, .. } => tmux::kill_pane(target).await,
-            Step::KillSession { session, .. } => tmux::kill_session(session).await,
+            Step::KillSession { session, .. } => {
+                tmux::kill_session(session).await?;
+                // Its launch lines were kept to show what it started with; it is gone now.
+                let dir = crate::config::data_dir().join("launch");
+                std::fs::remove_file(dir.join(format!("{session}.sh"))).ok();
+                if let Ok(rd) = std::fs::read_dir(&dir) {
+                    let pre = format!("{session}.");
+                    for e in rd.flatten() {
+                        let n = e.file_name().to_string_lossy().into_owned();
+                        if n.starts_with(&pre) && n.ends_with(".sh") {
+                            std::fs::remove_file(e.path()).ok();
+                        }
+                    }
+                }
+                Ok(())
+            }
         }
     }
 

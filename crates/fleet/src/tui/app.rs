@@ -104,6 +104,8 @@ pub enum Msg {
     AddrClosePlan(Box<cmd::close_addr::AddrPlan>),
     /// The link to the fleet server changed.
     Server(ServerLink),
+    /// A launch failed (what failed, what was undone, how to retry): a popup that stays.
+    LaunchFailed(String),
 }
 
 pub async fn run(cfg: Config, project: Option<String>, server_opt: ServerOpt) -> Result<()> {
@@ -202,6 +204,7 @@ pub async fn run(cfg: Config, project: Option<String>, server_opt: ServerOpt) ->
                     Some(Msg::GcPlan(p)) => { app.status_line = None; app.popup = Some(Popup::gc(p)); }
                     Some(Msg::AddrClosePlan(p)) => { app.status_line = None; app.popup = Some(Popup::CloseAddr(p)); }
                     Some(Msg::Server(link)) => app.server = link,
+                    Some(Msg::LaunchFailed(text)) => { app.status_line = None; app.popup = Some(Popup::LaunchFailed(text)); }
                     Some(Msg::Choices(key, c)) => {
                         app.choices_loading.remove(&key);
                         app.choices.insert(key, (Instant::now(), c));
@@ -528,7 +531,12 @@ impl App {
                     let _ = tx.send(Msg::Status(s, false));
                 }
                 Err(e) => {
-                    let _ = tx.send(Msg::Status(format!("{label}: {e:#}"), true));
+                    // A failed launch is several lines and must stay until read.
+                    let msg = match e.downcast_ref::<cmd::launch::LaunchFailed>() {
+                        Some(lf) => Msg::LaunchFailed(lf.to_string()),
+                        None => Msg::Status(format!("{label}: {e:#}"), true),
+                    };
+                    let _ = tx.send(msg);
                 }
             }
             // The action may have changed a machine too; ask for both the list and a tick.
@@ -770,7 +778,17 @@ impl App {
             WorktreeShell => {
                 if let Some(w) = self.selected_worktree() {
                     let path = w.path.clone();
-                    let session = self.selected_session().unwrap_or_else(|| w.name.clone());
+                    // The snapshot may not have seen the agent yet: the registry knows the
+                    // workspace's host session (`<task>+<agent>`), not just the folder name.
+                    let session = self
+                        .selected_session()
+                        .or_else(|| {
+                            fleet_core::registry::Registry::open()
+                                .ok()?
+                                .host_for_path(&w.path)
+                                .ok()?
+                        })
+                        .unwrap_or_else(|| w.name.clone());
                     let has = tmux::has_session(&session).await;
                     let sess = session.clone();
                     self.spawn("shell", async move {

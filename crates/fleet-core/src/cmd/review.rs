@@ -165,6 +165,7 @@ pub async fn start_review(
         ..Default::default()
     };
     let prompt = super::prompt::fill(preset.prompt.as_deref().unwrap_or(""), &facts);
+    let machine_name = preset.machine.name.clone();
     let r = async {
         let place = task::place_for(
             engine,
@@ -199,7 +200,17 @@ pub async fn start_review(
         Ok(s) => s,
         Err(e) => {
             Registry::open()?.close_task(&rec.id).ok();
-            return Err(e);
+            return Err(super::launch::report(
+                e,
+                super::launch::Report {
+                    task: &rec.name,
+                    project: &rec.project,
+                    machine: &machine_name,
+                    step: "preparing the launch",
+                    retry: format!("fleet task reopen {}", rec.name),
+                    prompt_kept: false,
+                },
+            ));
         }
     };
     let out = Created {

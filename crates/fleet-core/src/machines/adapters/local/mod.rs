@@ -95,6 +95,14 @@ impl MachineAdapter for Local {
         Ok(argv.to_vec())
     }
 
+    async fn write_file(&self, id: &str, path: &str, bytes: Vec<u8>) -> Result<()> {
+        self.check(id)?;
+        if let Some(dir) = Path::new(path).parent() {
+            std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        }
+        std::fs::write(path, bytes).with_context(|| format!("writing {path}"))
+    }
+
     async fn port_url(&self, id: &str, port: u16) -> Result<String> {
         self.check(id)?;
         Ok(format!("http://127.0.0.1:{port}"))

@@ -13,7 +13,7 @@
 
 use crate::machines::remote::On;
 use crate::registry::Layout;
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
 use std::path::Path;
 
@@ -51,6 +51,36 @@ pub struct HostProcess {
 /// tmux rejects (`.`, `:`) replaced.
 pub fn group_name(task: &str, ws: &str) -> String {
     format!("{task}+{ws}").replace(['.', ':'], "_")
+}
+
+/// The file a process's launch line is saved in on its machine: `<data>/launch/<group>.sh`
+/// for the agent, `<group>.<name>.sh` for a terminal. It stays after the launch (it shows
+/// what the process was started with) and is replaced by the next launch.
+pub async fn launch_file(on: &On<'_>, group: &str, name: &str) -> Result<String> {
+    let dir = on.data_dir().await?;
+    Ok(if name == AGENT {
+        format!("{dir}/launch/{group}.sh")
+    } else {
+        format!("{dir}/launch/{group}.{name}.sh")
+    })
+}
+
+/// What is typed to run a saved launch line in the window's shell, as if the line itself had
+/// been typed (same shell, its exports kept). Not `. <file>`: bash and sh run a sourced
+/// command so that it outlives the window's hangup, and `fleet stop` would leave it running.
+pub fn run_file(file: &str) -> String {
+    format!("eval \"$(cat {})\"", shell_words::quote(file))
+}
+
+/// Remove a group's launch files (its workspace is closed). Best effort.
+pub async fn remove_launch_files(on: &On<'_>, group: &str) {
+    let Ok(dir) = on.data_dir().await else {
+        return;
+    };
+    let script = r#"rm -f "$1/launch/$2.sh" "$1/launch/$2".*.sh"#;
+    on.exec(&["sh", "-c", script, "sh", &dir, group], None)
+        .await
+        .ok();
 }
 
 /// A viewer session is `<group>~<viewer>`: hidden from listings.
@@ -208,7 +238,14 @@ impl ProcessHost for Tmux<'_> {
             .await?;
         }
         if let Some(cmd) = command.filter(|c| !c.is_empty()) {
-            self.send_text(at, name, cmd).await?;
+            // One tmux command is capped at about 16 KB, and a long prompt is part of the
+            // line: save the line in a file and type only a command that runs it.
+            let file = launch_file(self.on, &at.group, name).await?;
+            self.on
+                .write_file(&file, format!("{cmd}\n").into_bytes())
+                .await
+                .with_context(|| format!("saving the launch line to {file}"))?;
+            self.send_text(at, name, &run_file(&file)).await?;
         }
         Ok(())
     }
@@ -393,6 +430,98 @@ mod tests {
         assert_eq!(target(&p, "term-1"), "=fix-a:1.0");
         assert_eq!(target(&p, "term-2"), "=fix-a:=term-2");
         assert!(is_viewer_session("fix-a+claude~desk1"));
+    }
+
+    /// A machine that records every command and file write; no session exists yet.
+    #[derive(Default)]
+    struct Rec {
+        calls: std::sync::Mutex<Vec<Vec<String>>>,
+        files: std::sync::Mutex<Vec<(String, Vec<u8>)>>,
+    }
+
+    #[async_trait]
+    impl crate::machines::MachineAdapter for Rec {
+        fn provider(&self) -> &'static str {
+            "rec"
+        }
+        async fn list(&self) -> Result<Vec<crate::machines::interfaces::MachineRow>> {
+            Ok(vec![])
+        }
+        async fn get(&self, _id: &str) -> Result<crate::machines::interfaces::MachineRow> {
+            bail!("no")
+        }
+        async fn create(
+            &self,
+            _spec: &crate::machines::interfaces::MachineSpec,
+        ) -> Result<crate::machines::interfaces::MachineRow> {
+            bail!("no")
+        }
+        async fn destroy(&self, _id: &str) -> Result<()> {
+            Ok(())
+        }
+        async fn exec(
+            &self,
+            _id: &str,
+            argv: &[String],
+            _cwd: Option<&Path>,
+        ) -> Result<crate::machines::interfaces::ExecOut> {
+            self.calls.lock().unwrap().push(argv.to_vec());
+            let (code, stdout) = match argv.get(1).map(String::as_str) {
+                Some("has-session") | Some("list-windows") => (1, String::new()),
+                Some("-c") => (0, "/home/u".to_string()),
+                _ => (0, String::new()),
+            };
+            Ok(crate::machines::interfaces::ExecOut {
+                code,
+                stdout,
+                stderr: String::new(),
+            })
+        }
+        async fn tty_command(&self, _id: &str, argv: &[String]) -> Result<Vec<String>> {
+            Ok(argv.to_vec())
+        }
+        async fn write_file(&self, _id: &str, path: &str, bytes: Vec<u8>) -> Result<()> {
+            self.files.lock().unwrap().push((path.into(), bytes));
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_long_launch_line_is_saved_and_only_the_file_is_typed() {
+        let rec = Rec::default();
+        let on = On {
+            adapter: &rec,
+            id: "m".into(),
+        };
+        // 20 KB with a newline inside, as a long prompt makes it.
+        let line = format!(
+            "opencode --prompt '{}\n{}'",
+            "a".repeat(10_000),
+            "b".repeat(10_000)
+        );
+        let at = HostRef::new("wip-oqi0+opencode", Layout::Windows);
+        Tmux { on: &on }
+            .spawn(&at, AGENT, Path::new("/w"), Some(&line))
+            .await
+            .unwrap();
+        let file = "/home/u/.local/share/fleet/launch/wip-oqi0+opencode.sh";
+        let files = rec.files.lock().unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].0, file);
+        assert_eq!(files[0].1, format!("{line}\n").into_bytes());
+        let calls = rec.calls.lock().unwrap();
+        let typed: Vec<&Vec<String>> = calls
+            .iter()
+            .filter(|c| c.get(1).map(String::as_str) == Some("send-keys"))
+            .collect();
+        assert_eq!(typed[0].last().unwrap(), &format!("eval \"$(cat {file})\""));
+        assert_eq!(typed[1].last().unwrap(), "Enter");
+        // No tmux command comes near tmux's limit.
+        assert!(calls.iter().filter(|c| c[0] == "tmux").all(|c| c
+            .iter()
+            .map(String::len)
+            .sum::<usize>()
+            < 1000));
     }
 
     #[test]
