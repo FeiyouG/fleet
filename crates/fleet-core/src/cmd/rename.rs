@@ -49,7 +49,7 @@ pub enum Undo {
 }
 
 /// `path` with symlinks resolved, on the place's machine.
-async fn real_path(place: &Place, path: &Path) -> Option<PathBuf> {
+pub(super) async fn real_path(place: &Place, path: &Path) -> Option<PathBuf> {
     let p = path.to_string_lossy();
     let out = place
         .on()
@@ -465,7 +465,9 @@ fn is_shell(command: &str) -> bool {
 
 /// Finish a rename that kept the folder for a running agent: the workspace's path is a
 /// symlink to the folder, so the folder moves to the path and its old name becomes a symlink.
-/// Call it while no agent runs in the workspace (before a restart). A no-op otherwise.
+/// Call it while no agent runs in the workspace (before a restart). A no-op when the folder
+/// already has its name; an error, with nothing moved, while a program still runs in the
+/// workspace's agent window (moving the folder from under it is what the rename avoided).
 pub async fn settle_folder(place: &Place, w: &WorkspaceRec, log: &Progress) -> Result<()> {
     if kind_of(place, &w.path).await? != "link" {
         return Ok(());
@@ -475,6 +477,9 @@ pub async fn settle_folder(place: &Place, w: &WorkspaceRec, log: &Progress) -> R
     };
     if real == w.path {
         return Ok(());
+    }
+    if agent_runs_in(place, w, &w.host).await {
+        bail!("the agent still runs in {}", real.display());
     }
     let on = place.on();
     let (from, to) = (

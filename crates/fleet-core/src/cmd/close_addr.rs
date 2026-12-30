@@ -628,7 +628,12 @@ async fn close_one(
             log(&format!("delete machine {}", w.machine_name));
             place.adapter.destroy(&w.machine_id).await?;
         } else {
-            let path = w.path.to_string_lossy().into_owned();
+            // While a rename waits for its agent to restart, the workspace's path is a symlink
+            // to the folder, which keeps an older name: remove the folder itself.
+            let folder = super::rename::real_path(&place, &w.path)
+                .await
+                .unwrap_or_else(|| w.path.clone());
+            let path = folder.to_string_lossy().into_owned();
             log(&format!("remove checkout {}", p.path));
             let r = on
                 .run(
@@ -642,7 +647,8 @@ async fn close_one(
                     .await
                     .ok();
             }
-            for o in &w.old_paths {
+            // The old names, and the new name itself if it is still a symlink.
+            for o in std::iter::once(&w.path).chain(w.old_paths.iter()) {
                 let o = o.to_string_lossy().into_owned();
                 on.exec(&["sh", "-c", "test -L \"$1\" && rm \"$1\"", "sh", &o], None)
                     .await
