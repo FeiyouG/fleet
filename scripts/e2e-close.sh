@@ -513,6 +513,16 @@ check "  and the wait is cleared" bash -c "[ -z \"\$(sqlite3 '$FLEET_DATA_DIR/fl
 f stop m1/tester || die "stop m1/tester again"
 f ls || die "ls"
 check "fleet ls lists both workspaces" bash -c "grep -q 'm1/opencode' '$T/out' && grep -q 'm1/tester' '$T/out'"
+check "attach to a stopped agent whose session is there" f attach m1/tester --print
+check "  views its agent window" out_has "m1+tester:=agent"
+t kill-session -t "=m1+tester"
+nocheck "attach to a gone session is refused" f attach m1/tester --print
+check "  naming the restart" out_has 'tmux session m1+tester is gone; restart it with `fleet restart m1/tester`'
+f restart m1/tester || die "restart m1/tester"
+check "  restart brings the session back" has_session "m1+tester"
+stub_in "m1+tester"
+check "  and attach works again" f attach m1/tester --print
+f stop m1/tester || die "stop m1/tester after restart"
 
 echo "13. close a workspace, park the task, reopen it, close it"
 check "close m1/tester (its work is on the forge)" f close m1/tester --yes

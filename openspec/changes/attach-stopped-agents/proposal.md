@@ -15,8 +15,10 @@ worked, because then the session existed and the split-pane path ran.
 - A task or workspace row without a running agent pane attaches to the workspace's own tmux
   session, at the agent's place (else the first terminal's), the same target `fleet attach`
   uses. Cloud workspaces keep attaching through their machine.
-- When that session no longer exists, the TUI says `tmux session <name> is gone; restart it
-  with fleet restart <address>` instead of a tmux error.
+- When that session no longer exists on this computer, the TUI (`Enter` on a task or workspace
+  row) and `fleet attach` say `tmux session <name> is gone; restart it
+  with fleet restart <address>` instead of a tmux error. A session on a cloud machine is never
+  called gone nor offered a restart from here.
 - `spawn` of the agent in a two-pane task whose session is new adds the agent's pane `1.1`
   beside the terminal's before typing the command.
 - `hosts::local_target` is the one place that turns a host target into the form
