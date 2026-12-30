@@ -1817,7 +1817,7 @@ async fn restart_agent(
     .await?;
     let host = Tmux { on: &place.on() };
     let at = host_ref(ws);
-    host.reset(&at, AGENT).await.ok();
+    let stopped = host.reset(&at, AGENT).await;
     // The new run must not start while the old one still holds the port (opencode 1.18 then
     // hangs without drawing its TUI).
     settle_port(
@@ -1828,6 +1828,16 @@ async fn restart_agent(
         log,
     )
     .await?;
+    // A rename that kept the folder for the old run moves it now, while nothing runs there.
+    // If the old run may not have stopped, the folder stays put: the new name still reaches
+    // it through its symlink, and the next restart tries again.
+    let settled = match stopped {
+        Ok(()) => super::rename::settle_folder(&place, ws, log).await,
+        Err(e) => Err(e.context("the old run may still be running")),
+    };
+    if let Err(e) = settled {
+        log(&format!("the folder keeps its old name for now: {e:#}"));
+    }
     host.set_env(&at, WS_ENV, &ws.id).await.ok();
     log(&format!("restart {}/{}", task.name, ws.name));
     host.spawn(&at, AGENT, &ws.path, None).await?;
