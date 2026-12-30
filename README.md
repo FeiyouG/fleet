@@ -463,7 +463,9 @@ a sandbox is applied by the laptop's server.
 
 Plan pages and chat on a machine open through a private port link. An InstaBox machine holds at
 most 16, and each agent run listens on a new port, so when a machine is full fleet unpublishes
-the links nothing on it listens on any more and tries again.
+the links nothing on it listens on any more and tries again. That includes links you published
+yourself (`fleet machine url`, or `instabox port publish`) whose port has nothing listening at
+that moment; the machine's app links are left alone. A link in use is never removed.
 
 `fleet machine snapshot PROFILE` builds the profile's snapshot (tmux, fleet, the repo clone,
 the agent config, `setup` commands). The build machine gets the profile's credentials for the

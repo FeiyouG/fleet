@@ -9,11 +9,20 @@ ports`. On instabox-1 (Dec 15 2026) 11 of the 16 published ports had no process 
 
 ## What Changes
 
-- When publishing a port gets 429, fleet lists the box's published ports, asks the box which
-  ports listen (`ss -ltnH`), unpublishes every published port nothing listens on (never the
-  one being opened), and publishes once more.
+- When publishing a port gets the port-limit 429, fleet lists the box's published ports, asks
+  the box which ports listen (`ss -ltnH`), unpublishes every published port nothing listens on
+  (never the one being opened, nor the machine app's ports), and publishes once more. The
+  limit's code, `quota_exceeded`, is shared with other limits and 429 is also plain rate
+  limiting, so the limit is told apart by its message (`… published ports`); any other 429 is
+  returned as is.
+- A port that cannot be unpublished is skipped; one already gone (404) counts as freed.
 - When none is stale, the error says every published port is still in use.
-- When the box cannot say what listens, nothing is unpublished.
+- When the box cannot say what listens, or the port list has an unknown shape, nothing is
+  unpublished and the error keeps the original 429 text.
+- The port list's shape (`{"enabled": …, "ports": [{"port": …, "access": …}]}`) was checked
+  read-only against the live API on Dec 29 2026.
+- Links the user published (`fleet machine url`) whose port has nothing listening are freed
+  too; the README says so.
 
 ## Capabilities
 
