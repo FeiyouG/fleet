@@ -21,7 +21,7 @@ describe("Notifier", () => {
     const q = n.observe(at("wait_question", "needs_you"), 1000);
     expect(q).toHaveLength(1);
     expect(q[0].title).toBe("fix-a/claude: question");
-    expect(q[0].open).toEqual({ task: "task:t_1", ws: "ws:w_claude", tab: "agents" });
+    expect(q[0].open).toEqual({ task: "task:t_1", ws: "ws:w_claude", tab: "workspaces" });
     expect(n.observe(at("wait_question", "needs_you"), 2000)).toEqual([]);
   });
 
