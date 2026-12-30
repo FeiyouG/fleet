@@ -136,6 +136,7 @@ pub async fn start_review(
         // Parked (every workspace closed): review it again from scratch in a new workspace,
         // as a new review would, keeping the task.
         log(&format!("{} is parked: a new review workspace", t.name));
+        let failed = launch_report(project, &preset, id);
         let c = spawn_review(
             engine,
             project,
@@ -145,7 +146,9 @@ pub async fn start_review(
             forge.fetch_refspec(id),
             log,
         )
-        .await?;
+        .await
+        // The task stays parked: nothing to close.
+        .map_err(|e| failed(e, &t))?;
         // Only once the workspace exists: a failed start leaves the head it last reviewed.
         reg.set_head(&t.id, &review.head_sha)?;
         return attach_to(engine, c, attach).await;
@@ -173,6 +176,7 @@ pub async fn start_review(
     };
     let mut reg = reg;
     reg.create_task(&rec, None)?;
+    let failed = launch_report(project, &preset, id);
     let r = spawn_review(
         engine,
         project,
@@ -186,11 +190,44 @@ pub async fn start_review(
     let c = match r {
         Ok(c) => c,
         Err(e) => {
-            Registry::open()?.close_task(&rec.id).ok();
-            return Err(e);
+            // Best effort: a registry error must not replace the launch's own.
+            if let Ok(r) = Registry::open() {
+                r.close_task(&rec.id).ok();
+            }
+            return Err(failed(e, &rec));
         }
     };
     attach_to(engine, c, attach).await
+}
+
+/// Turns a failed review start into the one launch error every client shows. The retry is
+/// `fleet review start`, not `fleet task reopen`: that would start an agent without the
+/// review prompt.
+fn launch_report(
+    project: &Project,
+    preset: &ResolvedTask,
+    id: u64,
+) -> impl Fn(anyhow::Error, &TaskRec) -> anyhow::Error {
+    let machine = preset.machine.name.clone();
+    let remote = preset.machine.provider != "local";
+    let retry = format!(
+        "fleet review start {id} --repo {}",
+        shell_words::quote(&project.name)
+    );
+    move |e, t| {
+        super::launch::report(
+            e,
+            super::launch::Report {
+                task: &t.name,
+                project: &t.project,
+                machine: &machine,
+                step: "preparing the launch",
+                retry: retry.clone(),
+                prompt_kept: false,
+                remote,
+            },
+        )
+    }
 }
 
 /// Attach to a started review when asked. Called after the start's own error handling: the

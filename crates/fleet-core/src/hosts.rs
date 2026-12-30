@@ -13,7 +13,7 @@
 
 use crate::machines::remote::On;
 use crate::registry::Layout;
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
 use std::path::Path;
 
@@ -51,6 +51,128 @@ pub struct HostProcess {
 /// tmux rejects (`.`, `:`) replaced.
 pub fn group_name(task: &str, ws: &str) -> String {
     format!("{task}+{ws}").replace(['.', ':'], "_")
+}
+
+/// A name as it goes into a launch file's name: only letters, digits, `-`, `_` and `+` (no
+/// `/`, no `..`).
+fn file_part(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '+') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// The folder launch files are saved in on the machine: `<data>/launch`.
+async fn launch_dir(on: &On<'_>) -> Result<String> {
+    Ok(format!("{}/launch", on.data_dir().await?))
+}
+
+/// The file a process's launch line is saved in on its machine: `<data>/launch/<group>.sh`
+/// for the agent, `<group>.<name>.sh` for a terminal. It stays after the launch (it shows
+/// what the process was started with) and is replaced by the next launch.
+pub async fn launch_file(on: &On<'_>, group: &str, name: &str) -> Result<String> {
+    let dir = launch_dir(on).await?;
+    let g = file_part(group);
+    Ok(if name == AGENT {
+        format!("{dir}/{g}.sh")
+    } else {
+        format!("{dir}/{g}.{}.sh", file_part(name))
+    })
+}
+
+/// Save `line` to `file`, readable by its owner only (it holds the prompt), in a folder only
+/// the owner can open.
+async fn save_line(on: &On<'_>, file: &str, line: &str) -> Result<()> {
+    let bytes = format!("{line}\n").into_bytes();
+    let dir = Path::new(file)
+        .parent()
+        .map(|d| d.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if on.is_local() {
+        use std::io::Write;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        std::fs::create_dir_all(&dir)?;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(file)?;
+        // A file from an older fleet keeps its mode on open: set it.
+        f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        f.write_all(&bytes)?;
+        return Ok(());
+    }
+    on.run(
+        &["sh", "-c", r#"mkdir -p "$1" && chmod 700 "$1""#, "sh", &dir],
+        None,
+    )
+    .await?;
+    on.write_file(file, bytes).await?;
+    on.run(&["chmod", "600", file], None).await.map(|_| ())
+}
+
+/// What is typed to run a saved launch line in the window's shell, as if the line itself had
+/// been typed (same shell, its exports kept). Not `. <file>`: bash and sh run a sourced
+/// command so that it outlives the window's hangup, and `fleet stop` would leave it running.
+/// `command cat --`: an alias or function named `cat` (to `bat`, say) is not used.
+pub fn run_file(file: &str) -> String {
+    format!("eval \"$(command cat -- {})\"", shell_words::quote(file))
+}
+
+/// Remove a group's launch files (its workspace is closed). Best effort.
+pub async fn remove_launch_files(on: &On<'_>, group: &str) {
+    let Ok(dir) = launch_dir(on).await else {
+        return;
+    };
+    let script = r#"rm -f "$1/$2.sh" "$1/$2".*.sh"#;
+    on.exec(&["sh", "-c", script, "sh", &dir, &file_part(group)], None)
+        .await
+        .ok();
+}
+
+/// [`remove_launch_files`] on this computer, without a machine adapter (local close).
+pub fn remove_local_launch_files(group: &str) {
+    let dir = crate::config::data_dir().join("launch");
+    let g = file_part(group);
+    std::fs::remove_file(dir.join(format!("{g}.sh"))).ok();
+    let pre = format!("{g}.");
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for e in rd.flatten() {
+            let n = e.file_name().to_string_lossy().into_owned();
+            if n.starts_with(&pre) && n.ends_with(".sh") {
+                std::fs::remove_file(e.path()).ok();
+            }
+        }
+    }
+}
+
+/// Rename a group's launch files with the group (`fleet task rename`). Best effort.
+pub async fn rename_launch_files(on: &On<'_>, from: &str, to: &str) {
+    let Ok(dir) = launch_dir(on).await else {
+        return;
+    };
+    let script = r#"for f in "$1/$2.sh" "$1/$2".*.sh; do [ -e "$f" ] && mv -f "$f" "$1/$3${f#"$1/$2"}"; done; true"#;
+    on.exec(
+        &[
+            "sh",
+            "-c",
+            script,
+            "sh",
+            &dir,
+            &file_part(from),
+            &file_part(to),
+        ],
+        None,
+    )
+    .await
+    .ok();
 }
 
 /// A viewer session is `<group>~<viewer>`: hidden from listings.
@@ -117,6 +239,17 @@ fn session(group: &str) -> String {
 }
 
 impl Tmux<'_> {
+    /// Run `line` in the shell of process `name` (a launch, a restart): saved to its launch
+    /// file and run from there, since one tmux command is capped at about 16 KB and a long
+    /// prompt is part of the line.
+    pub async fn run_saved(&self, at: &HostRef, name: &str, line: &str) -> Result<()> {
+        let file = launch_file(self.on, &at.group, name).await?;
+        save_line(self.on, &file, line)
+            .await
+            .with_context(|| format!("saving the launch line to {file}"))?;
+        self.send_text(at, name, &run_file(&file)).await
+    }
+
     async fn tmux(&self, args: &[&str]) -> Result<String> {
         let mut argv = vec!["tmux"];
         argv.extend_from_slice(args);
@@ -223,7 +356,7 @@ impl ProcessHost for Tmux<'_> {
             .await?;
         }
         if let Some(cmd) = command.filter(|c| !c.is_empty()) {
-            self.send_text(at, name, cmd).await?;
+            self.run_saved(at, name, cmd).await?;
         }
         Ok(())
     }
@@ -410,28 +543,29 @@ mod tests {
         assert!(is_viewer_session("fix-a+claude~desk1"));
     }
 
-    /// A machine with no tmux sessions that records every command it is asked to run.
+    /// A machine that records every command and file write; no session exists yet.
     #[derive(Default)]
-    struct Recorder {
-        calls: std::sync::Mutex<Vec<String>>,
+    struct Rec {
+        calls: std::sync::Mutex<Vec<Vec<String>>>,
+        files: std::sync::Mutex<Vec<(String, Vec<u8>)>>,
     }
 
     #[async_trait]
-    impl crate::machines::MachineAdapter for Recorder {
+    impl crate::machines::MachineAdapter for Rec {
         fn provider(&self) -> &'static str {
-            "recorder"
+            "rec"
         }
-        async fn list(&self) -> Result<Vec<crate::machines::MachineRow>> {
+        async fn list(&self) -> Result<Vec<crate::machines::interfaces::MachineRow>> {
             Ok(vec![])
         }
-        async fn get(&self, _id: &str) -> Result<crate::machines::MachineRow> {
-            bail!("none")
+        async fn get(&self, _id: &str) -> Result<crate::machines::interfaces::MachineRow> {
+            bail!("no")
         }
         async fn create(
             &self,
-            _spec: &crate::machines::MachineSpec,
-        ) -> Result<crate::machines::MachineRow> {
-            bail!("none")
+            _spec: &crate::machines::interfaces::MachineSpec,
+        ) -> Result<crate::machines::interfaces::MachineRow> {
+            bail!("no")
         }
         async fn destroy(&self, _id: &str) -> Result<()> {
             Ok(())
@@ -441,47 +575,142 @@ mod tests {
             _id: &str,
             argv: &[String],
             _cwd: Option<&Path>,
-        ) -> Result<crate::machines::ExecOut> {
-            let line = argv.join(" ");
-            let code = i32::from(line.starts_with("tmux has-session"));
-            self.calls.lock().unwrap().push(line);
-            Ok(crate::machines::ExecOut {
+        ) -> Result<crate::machines::interfaces::ExecOut> {
+            self.calls.lock().unwrap().push(argv.to_vec());
+            let (code, stdout) = match argv.get(1).map(String::as_str) {
+                Some("has-session") | Some("list-windows") => (1, String::new()),
+                Some("-c") => (0, "/home/u".to_string()),
+                _ => (0, String::new()),
+            };
+            Ok(crate::machines::interfaces::ExecOut {
                 code,
-                ..Default::default()
+                stdout,
+                stderr: String::new(),
             })
         }
         async fn tty_command(&self, _id: &str, argv: &[String]) -> Result<Vec<String>> {
             Ok(argv.to_vec())
         }
+        async fn write_file(&self, _id: &str, path: &str, bytes: Vec<u8>) -> Result<()> {
+            self.files.lock().unwrap().push((path.into(), bytes));
+            Ok(())
+        }
     }
 
     #[tokio::test]
-    async fn spawn_in_a_new_two_pane_session_makes_the_agent_pane() {
-        let rec = Recorder::default();
+    async fn a_long_launch_line_is_saved_and_only_the_file_is_typed() {
+        let rec = Rec::default();
         let on = On {
             adapter: &rec,
             id: "m".into(),
         };
-        let host = Tmux { on: &on };
-        let p = HostRef::new("fix-a", Layout::Panes);
-        host.spawn(&p, AGENT, Path::new("/w"), Some("opencode"))
+        // 20 KB with a newline inside, as a long prompt makes it.
+        let line = format!(
+            "opencode --prompt '{}\n{}'",
+            "a".repeat(10_000),
+            "b".repeat(10_000)
+        );
+        let at = HostRef::new("wip-oqi0+opencode", Layout::Windows);
+        Tmux { on: &on }
+            .spawn(&at, AGENT, Path::new("/w"), Some(&line))
             .await
             .unwrap();
-        let calls = rec.calls.lock().unwrap().clone();
+        let file = "/home/u/.local/share/fleet/launch/wip-oqi0+opencode.sh";
+        let files = rec.files.lock().unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].0, file);
+        assert_eq!(files[0].1, format!("{line}\n").into_bytes());
+        let calls = rec.calls.lock().unwrap();
+        let typed: Vec<&Vec<String>> = calls
+            .iter()
+            .filter(|c| c.get(1).map(String::as_str) == Some("send-keys"))
+            .collect();
+        assert_eq!(
+            typed[0].last().unwrap(),
+            &format!("eval \"$(command cat -- {file})\"")
+        );
+        assert_eq!(typed[1].last().unwrap(), "Enter");
+        // No tmux command comes near tmux's limit.
+        assert!(calls.iter().filter(|c| c[0] == "tmux").all(|c| c
+            .iter()
+            .map(String::len)
+            .sum::<usize>()
+            < 1000));
+    }
+
+    /// A restart (the window is there, its shell waits) also runs a long line from its file:
+    /// a resumed agent hears the whole brief again when it changed, prompt included.
+    #[tokio::test]
+    async fn a_long_restart_line_is_saved_too() {
+        let rec = Rec::default();
+        let on = On {
+            adapter: &rec,
+            id: "m".into(),
+        };
+        let line = format!("opencode --session s --prompt '{}'", "c".repeat(17_000));
+        let at = HostRef::new("v1_2+opencode", Layout::Windows);
+        Tmux { on: &on }.run_saved(&at, AGENT, &line).await.unwrap();
+        let files = rec.files.lock().unwrap();
+        assert_eq!(
+            files[0].0,
+            "/home/u/.local/share/fleet/launch/v1_2+opencode.sh"
+        );
+        assert_eq!(files[0].1.len(), line.len() + 1);
+        let calls = rec.calls.lock().unwrap();
+        // The folder is made private before the file is written, the file after.
+        assert!(calls
+            .iter()
+            .any(|c| c.iter().any(|a| a.contains("chmod 700"))));
+        assert!(calls
+            .iter()
+            .any(|c| c[..2] == ["chmod".to_string(), "600".into()]));
+        assert!(calls.iter().filter(|c| c[0] == "tmux").all(|c| c
+            .iter()
+            .map(String::len)
+            .sum::<usize>()
+            < 1000));
+    }
+
+    #[test]
+    fn launch_file_names_stay_in_the_folder() {
+        assert_eq!(file_part("a/../b+c"), "a____b+c");
+        assert_eq!(file_part("fix-a+opencode"), "fix-a+opencode");
+    }
+
+    /// A two-pane session made anew gets its agent pane `1.1` before the line is typed.
+    #[tokio::test]
+    async fn spawn_in_a_new_two_pane_session_makes_the_agent_pane() {
+        let rec = Rec::default();
+        let on = On {
+            adapter: &rec,
+            id: "m".into(),
+        };
+        let p = HostRef::new("fix-a", Layout::Panes);
+        Tmux { on: &on }
+            .spawn(&p, AGENT, Path::new("/w"), Some("opencode"))
+            .await
+            .unwrap();
+        let calls: Vec<String> = rec
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|c| c.join(" "))
+            .collect();
+        let typed_line =
+            "tmux send-keys -t =fix-a:1.1 -l eval \"$(command cat -- /home/u/.local/share/fleet/launch/fix-a.sh)\"";
         let new = calls.iter().position(|c| c.starts_with("tmux new-session"));
         let split = calls
             .iter()
             .position(|c| c == "tmux split-window -h -d -t =fix-a:1 -c /w");
-        let typed = calls
-            .iter()
-            .position(|c| c == "tmux send-keys -t =fix-a:1.1 -l opencode");
+        let typed = calls.iter().position(|c| c == typed_line);
         assert!(
-            new < split && split < typed && typed.is_some(),
-            "new session, then the agent pane 1.1, then the command typed into it: {calls:#?}"
+            new.is_some() && new < split && split < typed,
+            "new session, then the agent pane 1.1, then the line typed into it: {calls:#?}"
         );
 
-        // The windows layout is unchanged: no split, the command goes to the `agent` window.
-        let rec = Recorder::default();
+        // The windows layout is unchanged: no split, the line goes to the `agent` window.
+        let rec = Rec::default();
         let on = On {
             adapter: &rec,
             id: "m".into(),
@@ -491,9 +720,17 @@ mod tests {
             .spawn(&w, AGENT, Path::new("/w"), Some("opencode"))
             .await
             .unwrap();
-        let calls = rec.calls.lock().unwrap().clone();
+        let calls: Vec<String> = rec
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|c| c.join(" "))
+            .collect();
         assert!(!calls.iter().any(|c| c.contains("split-window")));
-        assert!(calls.contains(&"tmux send-keys -t =fix-a+opencode:=agent -l opencode".into()));
+        assert!(calls.contains(
+            &"tmux send-keys -t =fix-a+opencode:=agent -l eval \"$(command cat -- /home/u/.local/share/fleet/launch/fix-a+opencode.sh)\"".to_string()
+        ));
     }
 
     #[test]

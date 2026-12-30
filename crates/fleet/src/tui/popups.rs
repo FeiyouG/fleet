@@ -80,6 +80,8 @@ pub enum Popup {
     Help,
     /// Startup: configuration warnings (fleet runs, the listed items will not take effect).
     ConfigWarnings(Vec<String>),
+    /// A launch failed: the same text as the CLI's error, until Esc.
+    LaunchFailed(String),
     Input {
         title: String,
         value: String,
@@ -622,6 +624,13 @@ pub fn handle(p: Popup, ev: &KeyEvent, app: &mut App) -> Outcome {
     let esc = ev.code == KeyCode::Esc;
     match p {
         Popup::Help | Popup::ConfigWarnings(_) => Outcome::Close,
+        Popup::LaunchFailed(text) => {
+            if esc {
+                Outcome::Close
+            } else {
+                Outcome::Keep(Popup::LaunchFailed(text))
+            }
+        }
         Popup::Input {
             title,
             mut value,
@@ -1248,6 +1257,30 @@ pub fn draw_whichkey(f: &mut Frame, area: Rect, pending: &[Key], menu: &[super::
 
 pub fn draw(f: &mut Frame, area: Rect, p: &Popup, app: &App) {
     match p {
+        Popup::LaunchFailed(text) => {
+            let mut lines: Vec<Line> = text
+                .lines()
+                .enumerate()
+                .map(|(i, l)| {
+                    if i == 0 {
+                        Line::from(Span::styled(l.to_string(), Style::default().fg(Color::Red)))
+                    } else {
+                        Line::from(l.to_string())
+                    }
+                })
+                .collect();
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled("Esc to close", dim())));
+            let h = (lines.len() as u16 + 2).min(area.height.saturating_sub(2));
+            let rect = centered(area, 110, h);
+            f.render_widget(Clear, rect);
+            f.render_widget(
+                Paragraph::new(lines)
+                    .wrap(Wrap { trim: false })
+                    .block(frame_block("launch failed")),
+                rect,
+            );
+        }
         Popup::ConfigWarnings(ws) => {
             let mut lines = vec![
                 Line::from(Span::styled(

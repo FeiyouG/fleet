@@ -624,6 +624,7 @@ async fn close_one(
         let on = place.on();
         log(&format!("end host {}", w.host));
         Tmux { on: &on }.kill(&host_ref(w), None).await.ok();
+        crate::hosts::remove_launch_files(&on, &w.host).await;
         if p.destroys_machine {
             log(&format!("delete machine {}", w.machine_name));
             place.adapter.destroy(&w.machine_id).await?;

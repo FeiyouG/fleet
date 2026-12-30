@@ -36,6 +36,29 @@ impl On<'_> {
         self.run(&["bash", "-lc", script], None).await
     }
 
+    pub fn is_local(&self) -> bool {
+        self.adapter.provider() == "local"
+    }
+
+    /// Write `bytes` to the absolute `path` on the machine (parent folders made).
+    pub async fn write_file(&self, path: &str, bytes: Vec<u8>) -> Result<()> {
+        self.adapter.write_file(&self.id, path, bytes).await
+    }
+
+    /// fleet's data folder on the machine: this computer's [`crate::config::data_dir`], else
+    /// `$HOME/.local/share/fleet` there.
+    pub async fn data_dir(&self) -> Result<String> {
+        if self.is_local() {
+            return Ok(crate::config::data_dir().to_string_lossy().into_owned());
+        }
+        let home = self.run(&["sh", "-c", "printf %s \"$HOME\""], None).await?;
+        let home = home.trim_end();
+        if home.is_empty() {
+            bail!("no $HOME on the machine");
+        }
+        Ok(format!("{home}/.local/share/fleet"))
+    }
+
     // ── git (same arguments as `crate::worktrees::git`) ──
 
     pub async fn fetch(&self, repo: &Path, remote: &str, refspec: &str) -> Result<()> {
