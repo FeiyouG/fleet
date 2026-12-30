@@ -461,6 +461,12 @@ InstaBox metadata, so the TUI and the app show them without running anything on 
 waking a paused one (their state is shown frozen, `⏸`). `fleet task rename` run by an agent inside
 a sandbox is applied by the laptop's server.
 
+Plan pages and chat on a machine open through a private port link. An InstaBox machine holds at
+most 16, and each agent run listens on a new port, so when a machine is full fleet unpublishes
+the links nothing on it listens on any more and tries again. That includes links you published
+yourself (`fleet machine url`, or `instabox port publish`) whose port has nothing listening at
+that moment; the machine's app links are left alone. A link in use is never removed.
+
 `fleet machine snapshot PROFILE` builds the profile's snapshot (tmux, fleet, the repo clone,
 the agent config, `setup` commands). The build machine gets the profile's credentials for the
 clone and setup, and fleet removes them (values and links) before saving, so the snapshot
@@ -504,8 +510,9 @@ passed through). Cached 5 minutes.
 
 In the app every agent is a chat, the same whatever runs it: your messages, its replies, its
 tool calls folded into "N steps" (open one for its input and output), its todo list, and cards
-for its permission prompts and questions that you answer right there. **Stop** ends the current
-turn. The agent's own TUI keeps running underneath: **Chat | Harness** switches to it, and `fleet
+for its permission prompts and questions that you answer right there (for opencode, those of
+its subagents too). A chip shows the agent's mode: plan in violet, build in green. **Stop** ends
+the current turn. The agent's own TUI keeps running underneath: **Chat | Harness** switches to it, and `fleet
 attach` and the TUI still open it.
 
 | | opencode | Claude Code | Codex |
@@ -537,7 +544,7 @@ stream `…/chat/events`, `POST …/interrupt`, `…/permissions/{id}`, `…/que
 ```
 fleet [--project NAME] [--server URL]  the TUI (default scope: the project containing the cwd, else all); `fleet attach` / `fleet a` = the same
 fleet new [PRESET] [PROMPT…] [-p PRESET] [-m TEXT|-f FILE] [--name N] [--context TEXT] [--agent A] [--model M] [--mode M] [--machine P] [--base B] [--skill PATH…|--no-skills] [--no-attach]
-fleet new review ID|URL                 a review task on that MR/PR (re-review when it exists)
+fleet new review ID|URL                 a review task on that MR/PR (re-review when it exists; a parked one gets a new review workspace)
 fleet ls [TASK] [--agents|--workspaces|--host] [-j] · fleet show ADDRESS
 fleet attach ADDRESS [--print]          view an agent or a terminal
 fleet send ADDRESS TEXT [--mode M] [--model M]           (for that message only)
@@ -580,12 +587,47 @@ The 0.3 commands still work and print the new one:
 `fleet new -m "Fix the SFS content-type header"` (no name) creates `wip-xxxx`; the agent is told
 to pick a name and run `fleet task rename wip-xxxx fix-sfs-content-type`, which renames the
 branch (while it is not pushed), moves the checkouts (leaving a symlink at the old path while
-the agent is alive), renames the host sessions and updates the registry. A machine that is
+the agent is alive), renames the host sessions and updates the registry. A checkout whose
+agent is running keeps its folder for now (moving it from under opencode leaves its TUI unable
+to answer the next prompt): the new name is a symlink to it, and the folder takes the new name
+when the agent next restarts (and only once the old run has stopped; if it could not be
+stopped the folder stays put and the next restart tries again). Closing the workspace removes
+the folder and both names, on this computer or a cloud machine. A machine that is
 offline gets the rename when it is next reachable (`fleet show` lists it as pending). With
 `--name`, everything is named up front. Renaming again or back is safe: every old path stays
 a symlink straight to the current folder, a name whose folder is taken (say another task's
 old symlink) is refused before anything changes, and a rename that fails half way is taken
 back.
+
+The line that starts an agent (with its brief and prompt, of any length) is saved to
+`~/.local/share/fleet/launch/<task>+<workspace>.sh` on its machine, and only
+`eval "$(command cat -- '<that file>')"` is typed into the workspace's shell (a restart does the
+same). The file shows exactly what the agent was started with; it is readable by you only (0600,
+in a 0700 folder, since it holds your prompt), the next start replaces it, renaming the task
+renames it, and closing the workspace removes it.
+
+**A start that fails cleans up after itself.** Whatever it had made is undone (the host session,
+the checkout, and the branch if the start created it; never a review's or an existing branch),
+and you get one message, also in the TUI as a popup that stays until Esc:
+
+```
+fleet: could not start wip-oqi0 (monid-cli)
+  failed at:  starting the agent in tmux session wip-oqi0+opencode
+  cause:      saving the launch line to …/launch/wip-oqi0+opencode.sh: Permission denied
+  warning:    could not list opencode modes/models (`opencode models` timed out); not checking
+  cleaned up: tmux session wip-oqi0+opencode ✓  worktree ~/…/wip-oqi0 ✓  branch wip/wip-oqi0 ✓
+  your prompt is kept. Retry: fleet task reopen wip-oqi0
+  details: ~/.local/share/fleet/launch-errors.log
+```
+
+A cleanup step that fails says `✗` and why, with the command that finishes it by hand. The
+log keeps every failure with the full cause, warnings and how long each step took. `fleet task
+reopen` of a task whose branch was never pushed starts the branch again from the base (only
+when the forge answers that the branch is absent; a forge that can't be reached is an error),
+and a reopen that fails closes the task again (its name stays free). A start whose tmux session
+name another open task already uses (`v1.2` and `v1_2` both make `v1_2+opencode`) is refused
+before anything is touched; a session nobody owns is a leftover and is replaced. A failed review
+start suggests `fleet review start <id> --repo <project>`.
 
 An opencode agent listens on a port of its own (`--port`). Before every start and restart
 fleet checks it: a leftover run of the same agent still holding it is stopped first, and a
@@ -612,7 +654,12 @@ profile is configured.
 and keeps every record, checkout and conversation; `fleet restart` starts them again on the same
 conversations (opencode `--session`, Claude `--resume`). An agent that crashed shows as
 `exited`; `Space R` / `fleet restart` brings it back. `fleet send` to a stopped agent restarts
-it with the message.
+it with the message. After a reboot tmux may restore the sessions while every agent is
+stopped: `Enter` on such a task or workspace (or `fleet attach`) still goes to its session, at
+the agent's place. If the session on this computer is gone too, both say so and name the
+`fleet restart` to run (`tmux session fix-a+opencode is gone; restart it with
+fleet restart fix-a`). A cloud workspace's session lives on its machine and is reached through
+it; it is never reported as gone from here.
 
 Fleet never stops an agent by itself, however long it has been idle: only you do (`fleet stop`,
 the TUI, closing). Each agent process keeps the memory it once used, 1 GB and more, even while

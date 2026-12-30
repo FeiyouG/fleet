@@ -56,6 +56,10 @@ pub fn api_code(e: &anyhow::Error) -> Option<&str> {
     e.downcast_ref::<ApiError>().map(|a| a.code.as_str())
 }
 
+pub fn api_status(e: &anyhow::Error) -> Option<u16> {
+    e.downcast_ref::<ApiError>().map(|a| a.status)
+}
+
 #[derive(Debug, Clone)]
 pub struct Api {
     http: reqwest::Client,

@@ -460,7 +460,12 @@ impl Exec for Real {
                 git::branch_delete_force(repo, branch).await
             }
             Step::KillPane { target, .. } => tmux::kill_pane(target).await,
-            Step::KillSession { session, .. } => tmux::kill_session(session).await,
+            Step::KillSession { session, .. } => {
+                tmux::kill_session(session).await?;
+                // Its launch lines were kept to show what it started with; it is gone now.
+                crate::hosts::remove_local_launch_files(session);
+                Ok(())
+            }
         }
     }
 
