@@ -202,14 +202,16 @@ browser can follow). It shows what the TUI shows and does what the TUI does:
   [Organising views](#organising-views));
 - a task's **Overview**: its goal and context, each workspace with its agent's state, model and
   the last line on its screen, the branch and whether it is pushed; **Plan** per agent (the live
-  Plannotator page, to read, annotate and approve); **Agents** (each agent as a chat, with a
-  terminal split next to it; see [Agent chat](#agent-chat)); **Terminals**; **Changes** (what each
+  Plannotator page, to read, annotate and approve); **Workspaces** (one workspace at a time: an
+  agent shows as a chat, see [Agent chat](#agent-chat), and its terminal only when you open it
+  with Terminal or `⌘T`; then enlarge the terminal, enlarge the agent, add a terminal or close it.
+  **New** adds an agent or a terminal in a workspace of your own); **Changes** (what each
   workspace changed); **Review**;
 - the **MR/PR**, drawn by the app: description, CI jobs, threads with comments, diffs. It comes
   from the server through the `glab`/`gh` login fleet already uses, so there is nothing to log in to;
 - terminals attached by address, each view through its own viewer, so two views of one task
   never fight over its size; closing a view only detaches;
-- the actions: `⌘N` new task, `⇧⌘A` add an agent, `⌘T` new terminal, `⌘M` change the model,
+- the actions: `⌘N` new task, `⇧⌘A` add an agent, `⌘T` show a terminal, `⌘M` change the model,
   `⌘W` close the view (what runs keeps running), `⌘⌫` close a terminal, message, stop, restart,
   rename, edit the context, push, pull, close (shows the plan and refuses to lose work), open in
   your editor, machine pause/resume/…, and `⌘K` for all of them. A paused sandbox wakes only
