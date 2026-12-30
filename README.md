@@ -579,7 +579,9 @@ branch (while it is not pushed), moves the checkouts (leaving a symlink at the o
 the agent is alive), renames the host sessions and updates the registry. A checkout whose
 agent is running keeps its folder for now (moving it from under opencode leaves its TUI unable
 to answer the next prompt): the new name is a symlink to it, and the folder takes the new name
-when the agent next restarts. A machine that is
+when the agent next restarts (and only once the old run has stopped; if it could not be
+stopped the folder stays put and the next restart tries again). Closing the workspace removes
+the folder and both names, on this computer or a cloud machine. A machine that is
 offline gets the rename when it is next reachable (`fleet show` lists it as pending). With
 `--name`, everything is named up front. Renaming again or back is safe: every old path stays
 a symlink straight to the current folder, a name whose folder is taken (say another task's

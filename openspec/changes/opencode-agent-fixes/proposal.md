@@ -10,7 +10,7 @@ Three things made opencode agents started by fleet hard to use:
 - The chat showed only the main session's permission prompts and questions. One raised by a
   subagent (an `explore` or `general` task) blocks the agent just the same but showed only in
   the TUI.
-- The Agents tab did not show which mode (build, plan) the agent is in.
+- The Workspaces tab did not show which mode (build, plan) the agent is in.
 
 ## What Changes
 
@@ -20,7 +20,7 @@ Three things made opencode agents started by fleet hard to use:
 - Chat (opencode): permission prompts and questions of every session of the agent's process
   are shown and answerable, and their events refresh the chat whatever session sent them.
 - Desktop: the agent's mode as a coloured chip (plan violet, build green, others neutral) in
-  the Agents tab, the chat's status line and the workspace rows.
+  the Workspaces tab, the chat's status line and the workspace rows.
 
 ## Capabilities
 
