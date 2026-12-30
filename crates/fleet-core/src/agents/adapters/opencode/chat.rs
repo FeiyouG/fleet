@@ -107,13 +107,21 @@ impl Api {
     }
 }
 
-/// The conversation a TUI shows, from `GET /session`: the most recently updated session
-/// without a parent (subagents' sessions have one).
-pub fn newest_root(sessions: &Value) -> Option<String> {
+/// The conversation a TUI in `dir` shows, from `GET /session`: the most recently updated
+/// session started in `dir` without a parent (subagents' sessions have one). `GET /session`
+/// lists every session of the repo, so other agents' checkouts of it on the same machine
+/// are left out by their directory.
+pub fn newest_root(sessions: &Value, dir: &str) -> Option<String> {
+    let dir = dir.trim_end_matches('/');
     sessions
         .as_array()?
         .iter()
         .filter(|s| s.get("parentID").is_none_or(Value::is_null))
+        .filter(|s| {
+            s.get("directory")
+                .and_then(Value::as_str)
+                .is_some_and(|d| d.trim_end_matches('/') == dir)
+        })
         .max_by_key(|s| s.pointer("/time/updated").and_then(Value::as_i64))
         .and_then(|s| s.get("id").and_then(Value::as_str))
         .map(str::to_string)
@@ -122,7 +130,8 @@ pub fn newest_root(sessions: &Value) -> Option<String> {
 /// The session of an opencode reached through its API (an agent on a cloud machine, whose
 /// published state carries no session id).
 pub async fn current_session(run: &AgentRow) -> Result<Option<String>> {
-    Ok(newest_root(&Api::of(run)?.get("/session").await?))
+    let api = Api::of(run)?;
+    Ok(newest_root(&api.get("/session").await?, &api.dir))
 }
 
 fn ms(v: Option<&Value>) -> Option<DateTime<Utc>> {
@@ -675,12 +684,17 @@ mod tests {
     #[test]
     fn the_tui_session_is_the_newest_root() {
         let v = json!([
-            {"id": "old", "time": {"updated": 1}},
-            {"id": "sub", "parentID": "root", "time": {"updated": 9}},
-            {"id": "root", "parentID": null, "time": {"updated": 5}},
+            {"id": "old", "directory": "/w", "time": {"updated": 1}},
+            {"id": "sub", "directory": "/w", "parentID": "root", "time": {"updated": 9}},
+            {"id": "root", "directory": "/w/", "parentID": null, "time": {"updated": 5}},
+            // Another agent's checkout of the same repo on that machine.
+            {"id": "other", "directory": "/w2", "time": {"updated": 7}},
+            {"id": "nodir", "time": {"updated": 8}},
         ]);
-        assert_eq!(newest_root(&v).as_deref(), Some("root"));
-        assert_eq!(newest_root(&json!([])), None);
+        assert_eq!(newest_root(&v, "/w").as_deref(), Some("root"));
+        assert_eq!(newest_root(&v, "/w2/").as_deref(), Some("other"));
+        assert_eq!(newest_root(&v, "/elsewhere"), None);
+        assert_eq!(newest_root(&json!([]), "/w"), None);
     }
 
     #[test]
