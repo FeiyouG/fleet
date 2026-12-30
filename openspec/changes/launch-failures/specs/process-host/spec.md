@@ -3,10 +3,16 @@
 ### Requirement: Launch lines are saved and run from a file
 Starting a process with a command SHALL write the command line to `<data>/launch/<group>.sh`
 on the process's machine (`<group>.<name>.sh` for a terminal; `<data>` is fleet's data folder
-there) and type only `eval "$(cat '<file>')"` into the process's shell, so a line of any
-length starts and the process behaves as if the line had been typed (same shell, stopped by
-`fleet stop`). The file SHALL stay after the launch, SHALL be replaced by the next launch of
-that process, and SHALL be removed when its workspace is closed.
+there) and type only `eval "$(command cat -- '<file>')"` into the process's shell, on a
+launch and on a restart, so a line of any length starts and the process behaves as if the line had been typed (same shell, stopped by
+`fleet stop`). The file SHALL be readable by its owner only (0600, in a 0700 folder), SHALL stay after the
+launch, SHALL be replaced by the next launch of that process, SHALL follow a task rename, and
+SHALL be removed when its workspace is closed. Names in the file name are reduced to letters,
+digits, `-`, `_` and `+`.
+
+#### Scenario: Restart with a long brief
+- **WHEN** an agent whose resume line is over 16 KB is restarted
+- **THEN** it starts with the whole line
 
 #### Scenario: A 20 KB prompt
 - **WHEN** `fleet new` starts an agent whose prompt is 20,299 bytes with a newline inside

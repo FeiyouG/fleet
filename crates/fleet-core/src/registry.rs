@@ -665,17 +665,23 @@ impl Registry {
         Ok(v)
     }
 
-    /// The host session of the open workspace checked out at `path` (the TUI's shell action:
-    /// the snapshot may not have seen its agent yet).
-    pub fn host_for_path(&self, path: &Path) -> Result<Option<String>> {
-        Ok(self
-            .conn
-            .query_row(
-                "select host from workspaces where path = ?1 and closed_at is null",
-                [path.to_string_lossy()],
-                |r| r.get(0),
-            )
-            .optional()?)
+    /// The host session of the newest open workspace checked out at `path` on one of
+    /// `machines` (this computer's machine ids: a cloud workspace can have the same path).
+    /// The TUI's shell action: the snapshot may not have seen its agent yet.
+    pub fn host_for_path(&self, path: &Path, machines: &[String]) -> Result<Option<String>> {
+        let mut st = self.conn.prepare(
+            "select host, machine_id from workspaces where path = ?1 and closed_at is null \
+             order by created_at desc",
+        )?;
+        let rows = st
+            .query_map([path.to_string_lossy()], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows
+            .into_iter()
+            .find(|(_, m)| machines.contains(m))
+            .map(|(h, _)| h))
     }
 
     pub fn all_open_workspaces(&self) -> Result<Vec<WorkspaceRec>> {
@@ -1868,16 +1874,17 @@ mod tests {
         let t2 = r.add_terminal(&a.ws.id, None, None).unwrap();
         assert_eq!((t1.name.as_str(), t2.name.as_str()), ("term-1", "term-2"));
         // The shell action finds a workspace's host session by its folder.
+        let here = ["laptop".to_string()];
+        let p2 = Path::new("/w/fix-a+claude-2");
         assert_eq!(
-            r.host_for_path(Path::new("/w/fix-a+claude-2")).unwrap(),
+            r.host_for_path(p2, &here).unwrap(),
             Some("fix-a+claude-2".to_string())
         );
-        assert_eq!(r.host_for_path(Path::new("/w/nope")).unwrap(), None);
+        assert_eq!(r.host_for_path(Path::new("/w/nope"), &here).unwrap(), None);
+        // Another machine's workspace at the same path is not this computer's.
+        assert_eq!(r.host_for_path(p2, &["box_1".to_string()]).unwrap(), None);
         r.close_workspace(&b.ws.id).unwrap();
-        assert_eq!(
-            r.host_for_path(Path::new("/w/fix-a+claude-2")).unwrap(),
-            None
-        );
+        assert_eq!(r.host_for_path(p2, &here).unwrap(), None);
         // A taken task name is refused.
         let dup = TaskRec {
             id: new_id("t"),

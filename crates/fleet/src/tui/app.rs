@@ -780,12 +780,19 @@ impl App {
                     let path = w.path.clone();
                     // The snapshot may not have seen the agent yet: the registry knows the
                     // workspace's host session (`<task>+<agent>`), not just the folder name.
+                    let here: Vec<String> = self
+                        .cfg
+                        .machines
+                        .iter()
+                        .filter(|(_, m)| m.provider.as_deref() == Some("local"))
+                        .map(|(n, _)| n.clone())
+                        .collect();
                     let session = self
                         .selected_session()
                         .or_else(|| {
                             fleet_core::registry::Registry::open()
                                 .ok()?
-                                .host_for_path(&w.path)
+                                .host_for_path(&w.path, &here)
                                 .ok()?
                         })
                         .unwrap_or_else(|| w.name.clone());

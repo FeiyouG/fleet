@@ -11,7 +11,7 @@ an embedded newline.
 - **Save the line, type a short command.** The file is the record of what the agent was
   started with; a paste buffer leaves nothing to reread. It is written through the machine
   adapter (`write_file`), so cloud machines work the same way.
-- **`eval "$(cat file)"`, not `. file`.** Both run the line in the window's own shell, like
+- **`eval "$(command cat -- file)"`, not `. file`.** (`command` skips a `cat` alias.) Both run the line in the window's own shell, like
   typing it. But bash and sh run a command from a sourced file so that it survives the
   window's hangup: `fleet stop` (`respawn-window -k`) left the agent running (measured with
   bash and sh; zsh was not affected). `eval` behaves as a typed line in all three.

@@ -463,17 +463,7 @@ impl Exec for Real {
             Step::KillSession { session, .. } => {
                 tmux::kill_session(session).await?;
                 // Its launch lines were kept to show what it started with; it is gone now.
-                let dir = crate::config::data_dir().join("launch");
-                std::fs::remove_file(dir.join(format!("{session}.sh"))).ok();
-                if let Ok(rd) = std::fs::read_dir(&dir) {
-                    let pre = format!("{session}.");
-                    for e in rd.flatten() {
-                        let n = e.file_name().to_string_lossy().into_owned();
-                        if n.starts_with(&pre) && n.ends_with(".sh") {
-                            std::fs::remove_file(e.path()).ok();
-                        }
-                    }
-                }
+                crate::hosts::remove_local_launch_files(session);
                 Ok(())
             }
         }

@@ -91,6 +91,9 @@ pub struct LaunchFailed {
     pub prompt_kept: bool,
     pub notes: Vec<String>,
     pub steps: Vec<String>,
+    /// What the launch made and deliberately keeps (a cloud machine), said so the user
+    /// knows it is there.
+    pub kept: Option<String>,
 }
 
 impl std::error::Error for LaunchFailed {}
@@ -107,7 +110,7 @@ fn indent(s: &str, pad: &str) -> String {
 impl LaunchFailed {
     fn cleanup_line(&self) -> String {
         if self.cleanup.is_empty() {
-            return "nothing to undo (nothing was made yet)".into();
+            return "nothing to undo (no workspace was made)".into();
         }
         self.cleanup
             .iter()
@@ -134,6 +137,9 @@ impl LaunchFailed {
         );
         for c in self.cleanup.iter().filter(|c| c.result.is_err()) {
             s.push_str(&format!("by hand:    {}\n", c.manual));
+        }
+        if let Some(k) = &self.kept {
+            s.push_str(&format!("kept:       {k}\n"));
         }
         for n in &self.notes {
             s.push_str(&format!("warning:    {}\n", indent(n, "            ")));
@@ -171,6 +177,9 @@ impl fmt::Display for LaunchFailed {
         for c in self.cleanup.iter().filter(|c| c.result.is_err()) {
             writeln!(f, "  by hand:    {}", c.manual)?;
         }
+        if let Some(k) = &self.kept {
+            writeln!(f, "  kept:       {k}")?;
+        }
         if self.prompt_kept {
             writeln!(f, "  your prompt is kept. Retry: {}", self.retry)?;
         } else {
@@ -189,6 +198,14 @@ pub struct Report<'a> {
     pub step: &'a str,
     pub retry: String,
     pub prompt_kept: bool,
+    /// The machine profile is a cloud one: a machine may have been made for the task, and
+    /// it is kept.
+    pub remote: bool,
+}
+
+/// What a cloud launch keeps when it fails: the task's machine, for the next try.
+pub fn kept_machine(name: &str) -> String {
+    format!("machine {name} (the task's machine, reused by a retry; `fleet machine ls`)")
 }
 
 /// Turn any error of a launch into a recorded [`LaunchFailed`] (one routine for the CLI, the
@@ -213,6 +230,12 @@ pub fn report(e: anyhow::Error, r: Report<'_>) -> anyhow::Error {
             prompt_kept: r.prompt_kept,
             notes: vec![],
             steps: vec![],
+            kept: r.remote.then(|| {
+                format!(
+                    "any {} machine made for this task (`fleet machine ls`)",
+                    r.machine
+                )
+            }),
         },
     };
     anyhow::Error::new(lf.record())
@@ -249,6 +272,7 @@ mod tests {
                     .into(),
             ],
             steps: vec!["creating the worktree (0.2 s)".into()],
+            kept: None,
         }
     }
 
@@ -279,6 +303,9 @@ mod tests {
         assert_eq!(lf, "outer: inner");
         let mut f = sample();
         f.cleanup.clear();
-        assert!(f.to_string().contains("nothing to undo"));
+        f.kept = Some(kept_machine("instabox-x"));
+        let s = f.to_string();
+        assert!(s.contains("nothing to undo (no workspace was made)"), "{s}");
+        assert!(s.contains("kept:       machine instabox-x"), "{s}");
     }
 }

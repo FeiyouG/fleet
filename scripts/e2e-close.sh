@@ -594,6 +594,17 @@ whole() { tail -c "$(wc -c <"$T/big.txt" | tr -d ' ')" "$T/prompt-big" | cmp -s 
 check "  the agent got every byte, the newline too" whole
 LAUNCH=$FLEET_DATA_DIR/launch/big+opencode.sh
 check "  its launch line is kept in a file" test -s "$LAUNCH"
+mode() { stat -f %Lp "$1" 2>/dev/null || stat -c %a "$1"; }
+check "  readable by you only (it holds the prompt)" test "$(mode "$LAUNCH")" = 600
+check "  in a folder only you can open" test "$(mode "$(dirname "$LAUNCH")")" = 700
+# A restart that hears the whole brief again (it changed, e.g. after a rename) carries the
+# 20 KB prompt too: it must also go through the file.
+sqlite3 "$FLEET_DATA_DIR/fleet.db" "update agents set conversation_id = 'ses_big', brief_sha = 'old' where workspace_id = (select id from workspaces where host = 'big+opencode' and closed_at is null)"
+rm -f "$T/prompt-big"
+check "restart with a line over 16 KB" f restart big --yes
+stub_in "big+opencode"
+long_resume() { [ "$(wc -c <"$T/prompt-big" | tr -d ' ')" -gt 20000 ] && grep -q "line two" "$T/prompt-big"; }
+check "  the agent got the whole brief again" long_resume
 check "close big" f close big --force --yes
 nocheck "  and its launch file is gone" test -e "$LAUNCH"
 
@@ -620,6 +631,28 @@ stub_in "lf+opencode"
 check "  on its branch" has_branch "$LFB"
 check "  with the saved prompt" grep -q "e2e lf" "$T/prompt-lf"
 check "close lf" f close lf --force --yes
+
+echo "16b. a host session another task uses is never taken; a leftover one is replaced"
+f new "e2e v12" --name v1.2 --project demo --no-attach || die "new v1.2"
+stub_in "v1_2+opencode"
+v12_pid=$(ws_agent "v1_2+opencode")
+nocheck "v1_2 (same session name as v1.2) is refused" f new "e2e v12b" --name v1_2 --project demo --no-attach
+check "  naming who uses it" out_has "tmux session v1_2+opencode is already used by v1.2/opencode"
+check "  v1.2's agent still runs" kill -0 "$v12_pid"
+check "  v1_2 left nothing" bash -c "! test -d '$WT/v1_2'"
+check "close v1.2" f close v1.2 --force --yes
+t new-session -d -s "lo+opencode" -c "$T"
+check "a start whose session is left over (nobody owns it)" f new "e2e lo" --name lo --project demo --no-attach
+check "  replaces it, and says so" out_has "tmux session lo+opencode was left over"
+stub_in "lo+opencode"
+check "close lo" f close lo --force --yes
+
+echo "16c. a forge that does not answer is an error, never a missing branch"
+git -C "$REPO" remote set-url origin "$T/nowhere.git"
+nocheck "reopen of a task whose forge is unreachable fails" f task reopen lf
+check "  saying so" out_has "could not ask the forge whether"
+nocheck "  and does not start the branch again" out_has "starting it from origin/main"
+git -C "$REPO" remote set-url origin "$ORIGIN"
 
 echo "17. a model listing that timed out is in the failure (the launch line can't be saved here)"
 rm -f "$FLEET_DATA_DIR/cache/opencode-choices.json"

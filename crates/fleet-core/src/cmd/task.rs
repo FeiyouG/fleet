@@ -390,7 +390,10 @@ pub async fn spawn_workspace(
     };
     let cleanup = undo_launch(place, &made, log).await;
     if let Some(id) = &made.ws_id {
-        Registry::open()?.close_workspace(id).ok();
+        // Best effort: a registry that can't open must not replace the launch's own error.
+        if let Ok(r) = Registry::open() {
+            r.close_workspace(id).ok();
+        }
     }
     Err(LaunchFailed {
         at: Utc::now(),
@@ -404,6 +407,7 @@ pub async fn spawn_workspace(
         prompt_kept: false,
         notes: made.notes.clone(),
         steps: made.timeline(),
+        kept: (!place.is_local()).then(|| launch::kept_machine(&place.name)),
     }
     .into())
 }
@@ -476,6 +480,48 @@ pub async fn undo_launch(place: &Place, made: &Made, log: &Progress) -> Vec<Clea
         });
     }
     out
+}
+
+/// Make sure the host session `at` is this launch's to make (and so to undo): a session of
+/// that name owned by another open workspace on the machine stops the launch (`v1.2` and
+/// `v1_2` share `v1_2+opencode`); one nobody owns is a leftover (an earlier failed launch)
+/// and is removed first.
+async fn claim_session(
+    host: &Tmux<'_>,
+    at: &HostRef,
+    place: &Place,
+    ws: &WorkspaceRec,
+    made: &mut Made,
+    log: &Progress,
+) -> Result<()> {
+    if !host.exists(at).await {
+        return Ok(());
+    }
+    let owner = Registry::open()?
+        .all_open_workspaces()?
+        .into_iter()
+        .find(|w| w.id != ws.id && w.machine_id == place.id && w.host == at.group);
+    if let Some(w) = owner {
+        let reg = Registry::open()?;
+        let task = reg
+            .task_by_id(&w.task_id)?
+            .map(|t| t.name)
+            .unwrap_or_else(|| w.task_id.clone());
+        bail!(
+            "tmux session {} is already used by {task}/{} on {}; pick another task name",
+            at.group,
+            w.name,
+            place.name
+        );
+    }
+    made.note(
+        log,
+        format!(
+            "tmux session {} was left over (no open workspace has it): ending it first",
+            at.group
+        ),
+    );
+    host.kill(at, None).await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -577,6 +623,7 @@ async fn spawn_steps(
     let host = Tmux { on: &place.on() };
     let at = host_ref(&ws);
     made.step(format!("opening tmux session {}", ws.host));
+    claim_session(&host, &at, place, &ws, made, log).await?;
     log(&format!("host {} on {}: term-1", ws.host, place.name));
     made.session = Some(at.clone());
     host.spawn(&at, "term-1", &ws.path, terminal_cmd.as_deref())
@@ -693,10 +740,12 @@ async fn checkout_workspace(
                 true
             } else {
                 made.step(format!("fetching origin/{b}"));
-                log(&format!("fetch origin {b} on {}", place.name));
-                place
-                    .git_ok(&repo, &["fetch", "--quiet", "origin", b])
-                    .await
+                let on_forge = forge_has_branch(place, b).await?;
+                if on_forge {
+                    log(&format!("fetch origin {b} on {}", place.name));
+                    place.git(&repo, &["fetch", "--quiet", "origin", b]).await?;
+                }
+                on_forge
             };
             if !on_forge {
                 // Nowhere: here, on the forge, or in an open workspace. Its first launch
@@ -764,6 +813,33 @@ async fn checkout_workspace(
             configure_workspace(place, &ws.path, &local, b).await?;
             Ok(None)
         }
+    }
+}
+
+/// Whether `origin` has branch `b`. Only a definite "no" (`ls-remote --exit-code` exits 2)
+/// is `false`: a network or auth failure is an error, never taken for a missing branch.
+async fn forge_has_branch(place: &Place, b: &str) -> Result<bool> {
+    let out = place
+        .on()
+        .exec(
+            &[
+                "git",
+                "ls-remote",
+                "--exit-code",
+                "origin",
+                &format!("refs/heads/{b}"),
+            ],
+            Some(&place.repo),
+        )
+        .await?;
+    match out.code {
+        0 => Ok(true),
+        2 => Ok(false),
+        _ => bail!(
+            "could not ask the forge whether {b} exists (git ls-remote exited {}): {}",
+            out.code,
+            out.stderr.trim()
+        ),
     }
 }
 
@@ -1168,6 +1244,13 @@ pub async fn new_task(engine: &Engine, opts: NewOpts, log: &Progress) -> Result<
     };
     Registry::open()?.create_task(&task, None)?;
     let machine_name = preset.machine.name.clone();
+    let remote = preset.machine.provider != "local";
+    // `fleet task reopen` uses the task's machine and preset; the agent is the user's choice.
+    let retry = retry_cmd(
+        &format!("fleet task reopen {name}"),
+        opts.choice.agent.as_deref(),
+        None,
+    );
     let r = async {
         let place = place_for(
             engine,
@@ -1200,7 +1283,10 @@ pub async fn new_task(engine: &Engine, opts: NewOpts, log: &Progress) -> Result<
         Ok(s) => s,
         Err(e) => {
             // The task row stays (closed) with its prompt: `fleet task reopen` retries it.
-            Registry::open()?.close_task(&task.id).ok();
+            // Best effort: a registry error must not replace the launch's own.
+            if let Ok(r) = Registry::open() {
+                r.close_task(&task.id).ok();
+            }
             return Err(launch::report(
                 e,
                 launch::Report {
@@ -1208,8 +1294,9 @@ pub async fn new_task(engine: &Engine, opts: NewOpts, log: &Progress) -> Result<
                     project: &task.project,
                     machine: &machine_name,
                     step: "preparing the launch",
-                    retry: format!("fleet task reopen {}", task.name),
+                    retry,
                     prompt_kept: true,
+                    remote,
                 },
             ));
         }
@@ -1283,7 +1370,26 @@ pub async fn add_agent(engine: &Engine, opts: AddAgentOpts, log: &Progress) -> R
         .machine
         .clone()
         .unwrap_or_else(|| task.machine.clone());
-    add_agent_to(engine, &task, opts, log).await.map_err(|e| {
+    let mut retry = retry_cmd(
+        &format!("fleet agent add {}", task.name),
+        opts.choice.agent.as_deref(),
+        opts.choice.machine.as_deref(),
+    );
+    if let Some(n) = &opts.name {
+        retry.push_str(&format!(" --name {}", shell_words::quote(n)));
+    }
+    let attach_after = opts.attach;
+    let out = add_agent_to(
+        engine,
+        &task,
+        AddAgentOpts {
+            attach: false,
+            ..opts
+        },
+        log,
+    )
+    .await
+    .map_err(|e| {
         launch::report(
             e,
             launch::Report {
@@ -1291,11 +1397,33 @@ pub async fn add_agent(engine: &Engine, opts: AddAgentOpts, log: &Progress) -> R
                 project: &task.project,
                 machine: &machine,
                 step: "preparing the launch",
-                retry: format!("fleet agent add {}", task.name),
+                retry,
                 prompt_kept: false,
+                remote: is_remote(&engine.config, &machine),
             },
         )
-    })
+    })?;
+    // After the report: the agent runs, so a failed attach is not a failed launch.
+    if attach_after {
+        attach(engine, &Address::parse(&out.address)?, None).await?;
+    }
+    Ok(out)
+}
+
+/// `base` with the `--agent` / `--machine` the user chose, so a retry starts the same.
+fn retry_cmd(base: &str, agent: Option<&str>, machine: Option<&str>) -> String {
+    let mut s = base.to_string();
+    if let Some(a) = agent {
+        s.push_str(&format!(" --agent {}", shell_words::quote(a)));
+    }
+    if let Some(m) = machine {
+        s.push_str(&format!(" --machine {}", shell_words::quote(m)));
+    }
+    s
+}
+
+fn is_remote(cfg: &Config, machine: &str) -> bool {
+    cfg.machine(machine).is_some_and(|m| m.provider != "local")
 }
 
 async fn add_agent_to(
@@ -1360,11 +1488,7 @@ async fn add_agent_to(
         log,
     )
     .await;
-    let out = Created::from(&s, task.branch.clone());
-    if opts.attach {
-        attach(engine, &Address::parse(&out.address)?, None).await?;
-    }
-    Ok(out)
+    Ok(Created::from(&s, task.branch.clone()))
 }
 
 /// `fleet task open <task>`: your own workspace (`me`), no agent.
@@ -1386,8 +1510,13 @@ pub async fn open_workspace(
                     project: &task.project,
                     machine: machine_name.unwrap_or(&task.machine),
                     step: "preparing the launch",
-                    retry: format!("fleet task open {}", task.name),
+                    retry: retry_cmd(
+                        &format!("fleet task open {}", task.name),
+                        None,
+                        machine_name,
+                    ),
                     prompt_kept: false,
+                    remote: is_remote(&engine.config, machine_name.unwrap_or(&task.machine)),
                 },
             )
         })
@@ -1441,6 +1570,14 @@ pub async fn reopen(
         .machine
         .clone()
         .unwrap_or_else(|| task.machine.clone());
+    let mut retry = retry_cmd(
+        &format!("fleet task reopen {}", task.name),
+        choice.agent.as_deref(),
+        choice.machine.as_deref(),
+    );
+    if !with_agent {
+        retry.push_str(" --mine");
+    }
     let r = if with_agent {
         add_agent_to(
             engine,
@@ -1468,12 +1605,9 @@ pub async fn reopen(
                 project: &task.project,
                 machine: &machine,
                 step: "preparing the launch",
-                retry: if with_agent {
-                    format!("fleet task reopen {}", task.name)
-                } else {
-                    format!("fleet task reopen {} --mine", task.name)
-                },
+                retry,
                 prompt_kept: with_agent && task.prompt.is_some(),
+                remote: is_remote(&engine.config, &machine),
             },
         )
     })
@@ -1697,7 +1831,7 @@ async fn restart_agent(
     host.set_env(&at, WS_ENV, &ws.id).await.ok();
     log(&format!("restart {}/{}", task.name, ws.name));
     host.spawn(&at, AGENT, &ws.path, None).await?;
-    host.send_text(&at, AGENT, &line).await?;
+    host.run_saved(&at, AGENT, &line).await?;
     let reg = Registry::open()?;
     reg.set_stopped(&a.id, false, None)?;
     reg.set_agent_run(&a.id, model, mode, None)?;
@@ -1726,7 +1860,7 @@ pub async fn restart(
         host.reset(&at, &term.name).await.ok();
         host.spawn(&at, &term.name, &ws.path, None).await?;
         if let Some(c) = term.command.as_deref().filter(|c| !c.is_empty()) {
-            host.send_text(&at, &term.name, c).await?;
+            host.run_saved(&at, &term.name, c).await?;
         }
         return Ok(());
     }
@@ -2683,6 +2817,19 @@ mod tests {
             .await
             .unwrap_err();
         assert!(format!("{e:#}").contains("is not on the forge yet"));
+
+        // A forge that does not answer is an error, not a missing branch to start again.
+        sh(&repo, "git remote set-url origin ../nowhere.git");
+        let mut made = Made::default();
+        let ws = ws_at(tmp.join("wt/g"), Some("feat/gone"));
+        let e = checkout_workspace(&place, &t, &ws, &Checkout::Branch, true, &mut made, &log)
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{e:#}").contains("could not ask the forge"),
+            "{e:#}"
+        );
+        assert!(made.notes.is_empty() && made.branch.is_none());
         std::fs::remove_dir_all(&tmp).ok();
     }
 

@@ -166,6 +166,7 @@ pub async fn start_review(
     };
     let prompt = super::prompt::fill(preset.prompt.as_deref().unwrap_or(""), &facts);
     let machine_name = preset.machine.name.clone();
+    let remote = preset.machine.provider != "local";
     let r = async {
         let place = task::place_for(
             engine,
@@ -199,7 +200,11 @@ pub async fn start_review(
     let s = match r {
         Ok(s) => s,
         Err(e) => {
-            Registry::open()?.close_task(&rec.id).ok();
+            // Best effort: a registry error must not replace the launch's own.
+            if let Ok(r) = Registry::open() {
+                r.close_task(&rec.id).ok();
+            }
+            // Not `fleet task reopen`: that would start an agent without the review prompt.
             return Err(super::launch::report(
                 e,
                 super::launch::Report {
@@ -207,8 +212,12 @@ pub async fn start_review(
                     project: &rec.project,
                     machine: &machine_name,
                     step: "preparing the launch",
-                    retry: format!("fleet task reopen {}", rec.name),
+                    retry: format!(
+                        "fleet review start {id} --repo {}",
+                        shell_words::quote(&project.name)
+                    ),
                     prompt_kept: false,
+                    remote,
                 },
             ));
         }

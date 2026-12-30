@@ -15,7 +15,16 @@ with its duration. The error SHALL name the failed step in plain words ("creatin
 worktree", "checking mode/model with opencode", "starting the agent in tmux session …"), the
 cause, the warnings, each cleanup step with ✓ or ✗ and its reason, the command that finishes a
 failed cleanup step by hand, a retry command that works, and the log file. The TUI SHALL show
-it in a popup that stays until Esc.
+it in a popup that stays until Esc. A launch SHALL refuse, before making its host group, a
+group name that another open workspace on the machine owns, and SHALL end a group of that name
+that nobody owns (a leftover) first; only a group the launch made is ended on undo. A review
+start's retry SHALL be `fleet review start <id> --repo <project>`; a retry SHALL keep the
+`--agent` and `--machine` the user chose. A cloud machine kept after a failure SHALL be named.
+An attach after a successful launch is not part of the launch.
+
+#### Scenario: Session another task uses
+- **WHEN** `fleet new --name v1_2` runs while `v1.2` runs in `v1_2+opencode`
+- **THEN** it fails naming `v1.2/opencode`, and `v1.2`'s agent keeps running
 
 #### Scenario: Model the harness lacks
 - **WHEN** `fleet new --name lf --model e2e/missing` fails while checking mode/model
@@ -32,7 +41,12 @@ it in a popup that stays until Esc.
 ### Requirement: Reopen a task whose branch is nowhere
 `fleet task reopen` of a start task whose branch is neither on the machine, nor on the forge,
 nor in an open workspace of the task SHALL start the branch again from `origin/<base>`, as
-`fleet new` does, and say so. A `fleet task reopen` that fails SHALL leave a task it reopened
+`fleet new` does, and say so. Only a definite answer from the forge (`git ls-remote
+--exit-code` exits 2) counts as absent; any other failure to ask is an error.
+
+#### Scenario: Forge unreachable
+- **WHEN** `fleet task reopen lf` runs while the forge can't be reached
+- **THEN** it fails saying so and starts no new branch A `fleet task reopen` that fails SHALL leave a task it reopened
 closed again, so its name stays free.
 
 #### Scenario: Retry of a rolled-back start
