@@ -128,7 +128,7 @@ export function CommandPalette() {
                       go(() => {
                         app.setView("tasks");
                         app.select({ kind: "task", task: w.task_key, ws: w.key });
-                        setTimeout(() => app.setFocus({ tab: "agents", ws: w.key }), 0);
+                        setTimeout(() => app.setFocus({ tab: "workspaces", ws: w.key, term: undefined }), 0);
                       })
                     }
                   >
@@ -152,7 +152,7 @@ export function CommandPalette() {
                       if (!w) return;
                       app.setView("tasks");
                       app.select({ kind: "task", task: w.task_key });
-                      setTimeout(() => app.setFocus({ tab: "terminals", ws: w.key, term: x.key }), 0);
+                      setTimeout(() => app.setFocus({ tab: "workspaces", ws: w.key, term: x.key, pane: w.agent ? "split" : "term" }), 0);
                     })
                   }
                 >
