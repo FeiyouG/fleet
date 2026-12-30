@@ -40,6 +40,9 @@ ok() { PASS=$((PASS + 1)); echo "  ok  $*"; }
 die() { echo "  FAIL $*"; echo "--- last output:"; cat "$T/out" 2>/dev/null || true; echo "--- server.log:"; cat "$FLEET_DATA_DIR/server.log" 2>/dev/null || true; exit 1; }
 check() { local what=$1; shift; if "$@"; then ok "$what"; else die "$what"; fi; }
 nocheck() { local what=$1; shift; if "$@"; then die "$what"; else ok "$what"; fi; }
+# A screen or snapshot shows up when the server's next tick lands, and one snapshot can take
+# over a second on a busy machine: poll a shell condition for up to 20 s instead of sleeping.
+eventually() { for _ in $(seq 1 40); do eval "$1" && return 0; sleep 0.5; done; return 1; }
 
 # ── stubs ──
 cat >"$T/stub.rs" <<'RS'
@@ -234,17 +237,27 @@ tab() { for _ in $(seq 1 20); do t send-keys -t tui3 "$1"; sleep 0.5; screen | g
 for _ in $(seq 1 50); do screen | grep -q attached && break; sleep 0.2; done
 check "TUI attached to the forked server" eval 'screen | grep -q attached'
 check "reviews tab" tab 4 Reviews
-sleep 1
-check "reviews tab shows pr1" eval 'screen | grep -q pr1'
+check "reviews tab shows pr1" eventually 'screen | grep -q pr1'
 echo 2 >"$T/prnum"; : >"$T/gh.log"
 t send-keys -t tui3 R
-sleep 6   # several server ticks; the server's review cache would keep pr1 for 60 s
-check "  after R it shows pr2" eval 'screen | grep -q pr2'
+# Well under the 60 s the server's review cache would keep pr1 without R.
+check "  after R it shows pr2" eventually 'screen | grep -q pr2'
 nocheck "  and pr1 did not come back" eval 'screen | grep -q pr1'
 check "  only the server asked the forge" eval '[ -s "$T/gh.log" ] && ! grep -v "server start" "$T/gh.log"'
 check "tasks tab (gc works from any row)" tab 1 Tasks
-t send-keys -t tui3 Space; sleep 0.5; t send-keys -t tui3 g; sleep 3
-check "gc dry run lists both merged worktrees" eval 'screen | grep -q "close g1" && screen | grep -q "close g2"'
+# The forge's merged answers for g1 and g2 arrive in the background, so a gc planned on the
+# first snapshot can still say "nothing to clean": close the dry run and open it again.
+gc_lists_both() {
+  for _ in $(seq 1 10); do
+    t send-keys -t tui3 Space; sleep 0.5; t send-keys -t tui3 g
+    eventually 'screen | grep -q "worktree gc"' || return 1
+    sleep 1
+    screen | grep -q "close g1" && screen | grep -q "close g2" && return 0
+    t send-keys -t tui3 Escape; sleep 2
+  done
+  return 1
+}
+check "gc dry run lists both merged worktrees" gc_lists_both
 t send-keys -t tui3 Enter
 for _ in $(seq 1 40); do [ -d "$WT/g1" ] || [ -d "$WT/g2" ] || break; sleep 0.5; done
 nocheck "  gc removed g1 and g2" eval '[ -d "$WT/g1" ] || [ -d "$WT/g2" ]'
@@ -298,8 +311,7 @@ for _ in $(seq 1 25); do [ -f "$FLEET_DATA_DIR/server.json" ] && break; sleep 0.
 t new-session -d -s tui4 -x 200 -y 40 "env FLEET_CONFIG_DIR=$FLEET_CONFIG_DIR FLEET_DATA_DIR=$FLEET_DATA_DIR XDG_DATA_HOME=$XDG_DATA_HOME PATH=$PATH TMUX_TMPDIR=$TMUX_TMPDIR $FLEET; sleep 60"
 for _ in $(seq 1 40); do t capture-pane -p -t tui4 | grep -q "reading in-process" && break; sleep 0.25; done
 check "TUI gives up on it: says reading in-process" eval 't capture-pane -p -t tui4 | grep -q "reading in-process"'
-sleep 2
-check "  and shows s1 from its own snapshot" eval 't capture-pane -p -t tui4 | grep -q " s1 "'
+check "  and shows s1 from its own snapshot" eventually 't capture-pane -p -t tui4 | grep -q " s1 "'
 t send-keys -t tui4 q; sleep 1; t kill-session -t tui4
 kill "$FAKE" 2>/dev/null; wait "$FAKE" 2>/dev/null || true
 rm -f "$FLEET_DATA_DIR/server.json"
