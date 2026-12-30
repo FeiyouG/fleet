@@ -522,6 +522,7 @@ async fn host_step(
         at.group = s.from_host.clone();
         let renamed = Tmux { on: &on }.exists(&at).await;
         Tmux { on: &on }.rename(&at, &s.to_host).await?;
+        crate::hosts::rename_launch_files(&on, &s.from_host, &s.to_host).await;
         if renamed {
             at.group = s.to_host.clone();
             done.push(Undo::Host(at, s.from_host.clone()));

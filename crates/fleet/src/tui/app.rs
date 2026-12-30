@@ -104,6 +104,8 @@ pub enum Msg {
     AddrClosePlan(Box<cmd::close_addr::AddrPlan>),
     /// The link to the fleet server changed.
     Server(ServerLink),
+    /// A launch failed (what failed, what was undone, how to retry): a popup that stays.
+    LaunchFailed(String),
 }
 
 pub async fn run(cfg: Config, project: Option<String>, server_opt: ServerOpt) -> Result<()> {
@@ -202,6 +204,7 @@ pub async fn run(cfg: Config, project: Option<String>, server_opt: ServerOpt) ->
                     Some(Msg::GcPlan(p)) => { app.status_line = None; app.popup = Some(Popup::gc(p)); }
                     Some(Msg::AddrClosePlan(p)) => { app.status_line = None; app.popup = Some(Popup::CloseAddr(p)); }
                     Some(Msg::Server(link)) => app.server = link,
+                    Some(Msg::LaunchFailed(text)) => { app.status_line = None; app.popup = Some(Popup::LaunchFailed(text)); }
                     Some(Msg::Choices(key, c)) => {
                         app.choices_loading.remove(&key);
                         app.choices.insert(key, (Instant::now(), c));
@@ -528,7 +531,12 @@ impl App {
                     let _ = tx.send(Msg::Status(s, false));
                 }
                 Err(e) => {
-                    let _ = tx.send(Msg::Status(format!("{label}: {e:#}"), true));
+                    // A failed launch is several lines and must stay until read.
+                    let msg = match e.downcast_ref::<cmd::launch::LaunchFailed>() {
+                        Some(lf) => Msg::LaunchFailed(lf.to_string()),
+                        None => Msg::Status(format!("{label}: {e:#}"), true),
+                    };
+                    let _ = tx.send(msg);
                 }
             }
             // The action may have changed a machine too; ask for both the list and a tick.
@@ -770,7 +778,24 @@ impl App {
             WorktreeShell => {
                 if let Some(w) = self.selected_worktree() {
                     let path = w.path.clone();
-                    let session = self.selected_session().unwrap_or_else(|| w.name.clone());
+                    // The snapshot may not have seen the agent yet: the registry knows the
+                    // workspace's host session (`<task>+<agent>`), not just the folder name.
+                    let here: Vec<String> = self
+                        .cfg
+                        .machines
+                        .iter()
+                        .filter(|(_, m)| m.provider.as_deref() == Some("local"))
+                        .map(|(n, _)| n.clone())
+                        .collect();
+                    let session = self
+                        .selected_session()
+                        .or_else(|| {
+                            fleet_core::registry::Registry::open()
+                                .ok()?
+                                .host_for_path(&w.path, &here)
+                                .ok()?
+                        })
+                        .unwrap_or_else(|| w.name.clone());
                     let has = tmux::has_session(&session).await;
                     let sess = session.clone();
                     self.spawn("shell", async move {
@@ -1816,6 +1841,14 @@ impl App {
             self.set_status("no tmux pane on this row".into(), true);
             return Ok(());
         };
+        let session = target.split(':').next().unwrap_or(&target).to_string();
+        if !tmux::has_session(&session).await {
+            let n = tabs::selected(self);
+            let machine = n.as_ref().and_then(|n| n.machine());
+            let addr = n.and_then(|n| n.address());
+            self.set_status(no_session(&session, machine, addr), true);
+            return Ok(());
+        }
         if tmux::inside_tmux() {
             tmux::attach(&target).await?;
             self.set_status(format!("switched to {target}"), false);
@@ -2182,9 +2215,38 @@ fn choices_stale(
     }
 }
 
+/// The status line when a row's tmux session is not on this computer's server. A row on
+/// another machine (no fleet task here) keeps its session there: it is not gone, and a
+/// restart from here would not help. Else the session is gone, and a fleet address names the
+/// restart that brings it back.
+fn no_session(session: &str, machine: Option<String>, addr: Option<String>) -> String {
+    match (machine, addr) {
+        (Some(m), _) => format!("tmux session {session} is on {m}, not on this computer"),
+        (None, Some(a)) => {
+            format!("tmux session {session} is gone; restart it with `fleet restart {a}`")
+        }
+        (None, None) => format!("tmux session {session} is gone"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_session_names_the_restart_only_on_this_computer() {
+        assert_eq!(
+            no_session("fix-a+opencode", None, Some("fix-a/opencode".into())),
+            "tmux session fix-a+opencode is gone; restart it with `fleet restart fix-a/opencode`"
+        );
+        assert_eq!(no_session("x", None, None), "tmux session x is gone");
+        let cloud = no_session("fix-b", Some("box-1".into()), Some("fix-b".into()));
+        assert_eq!(
+            cloud,
+            "tmux session fix-b is on box-1, not on this computer"
+        );
+        assert!(!cloud.contains("restart"));
+    }
 
     #[test]
     fn choices_reload_on_error_and_after_ttl() {

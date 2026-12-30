@@ -1,6 +1,7 @@
 //! `fleet new review ID|URL` (and `fleet review start`): a review task, one workspace
 //! detached at the review head, the review agent. An MR has at most one open review task:
-//! starting it again re-reviews every workspace (spec: tasks, "Review tasks").
+//! starting it again re-reviews every workspace, or gives a parked one a new review workspace
+//! (spec: tasks, "Review tasks").
 
 use super::task::{self, AgentPlan, Checkout, Created};
 use super::Progress;
@@ -129,7 +130,28 @@ pub async fn start_review(
     let review = forge.review(id).await?;
     let reg = Registry::open()?;
     if let Some(t) = reg.review_task(&source, id)? {
-        return rereview(engine, project, &t, &review, attach, log).await;
+        if !reg.workspaces(&t.id, true)?.is_empty() {
+            return rereview(engine, project, &t, &review, attach, log).await;
+        }
+        // Parked (every workspace closed): review it again from scratch in a new workspace,
+        // as a new review would, keeping the task.
+        log(&format!("{} is parked: a new review workspace", t.name));
+        let failed = launch_report(project, &preset, id);
+        let c = spawn_review(
+            engine,
+            project,
+            &t,
+            preset,
+            &review,
+            forge.fetch_refspec(id),
+            log,
+        )
+        .await
+        // The task stays parked: nothing to close.
+        .map_err(|e| failed(e, &t))?;
+        // Only once the workspace exists: a failed start leaves the head it last reviewed.
+        reg.set_head(&t.id, &review.head_sha)?;
+        return attach_to(engine, c, attach).await;
     }
     let name = format!("review-{id}");
     task::check_unique(&reg, &name)?;
@@ -154,8 +176,83 @@ pub async fn start_review(
     };
     let mut reg = reg;
     reg.create_task(&rec, None)?;
+    let failed = launch_report(project, &preset, id);
+    let r = spawn_review(
+        engine,
+        project,
+        &rec,
+        preset,
+        &review,
+        forge.fetch_refspec(id),
+        log,
+    )
+    .await;
+    let c = match r {
+        Ok(c) => c,
+        Err(e) => {
+            // Best effort: a registry error must not replace the launch's own.
+            if let Ok(r) = Registry::open() {
+                r.close_task(&rec.id).ok();
+            }
+            return Err(failed(e, &rec));
+        }
+    };
+    attach_to(engine, c, attach).await
+}
+
+/// Turns a failed review start into the one launch error every client shows. The retry is
+/// `fleet review start`, not `fleet task reopen`: that would start an agent without the
+/// review prompt.
+fn launch_report(
+    project: &Project,
+    preset: &ResolvedTask,
+    id: u64,
+) -> impl Fn(anyhow::Error, &TaskRec) -> anyhow::Error {
+    let machine = preset.machine.name.clone();
+    let remote = preset.machine.provider != "local";
+    let retry = format!(
+        "fleet review start {id} --repo {}",
+        shell_words::quote(&project.name)
+    );
+    move |e, t| {
+        super::launch::report(
+            e,
+            super::launch::Report {
+                task: &t.name,
+                project: &t.project,
+                machine: &machine,
+                step: "preparing the launch",
+                retry: retry.clone(),
+                prompt_kept: false,
+                remote,
+            },
+        )
+    }
+}
+
+/// Attach to a started review when asked. Called after the start's own error handling: the
+/// review runs by now, so a failed attach (an ssh drop) must not close its task.
+async fn attach_to(engine: &Engine, c: Created, attach: bool) -> Result<Created> {
+    if attach {
+        task::attach(engine, &crate::address::Address::parse(&c.address)?, None)
+            .await
+            .with_context(|| format!("{} started, but attaching to it failed", c.address))?;
+    }
+    Ok(c)
+}
+
+/// A review workspace with its agent in `rec`, checked out detached at `refspec`.
+async fn spawn_review(
+    engine: &Engine,
+    project: &Project,
+    rec: &TaskRec,
+    preset: ResolvedTask,
+    review: &ReviewRow,
+    refspec: String,
+    log: &Progress,
+) -> Result<Created> {
     let facts = super::prompt::Facts {
-        slug: name.clone(),
+        slug: rec.name.clone(),
         repo: project.name.clone(),
         review_id: review.display_id.clone(),
         review_url: review.url.clone(),
@@ -165,43 +262,31 @@ pub async fn start_review(
         ..Default::default()
     };
     let prompt = super::prompt::fill(preset.prompt.as_deref().unwrap_or(""), &facts);
-    let r = async {
-        let place = task::place_for(
-            engine,
-            project,
-            preset.machine.clone(),
-            &rec,
-            Some(&preset.agent),
-            log,
-        )
-        .await?;
-        let ws = preset.agent.name.clone();
-        task::spawn_workspace(
-            engine,
-            project,
-            &rec,
-            &place,
-            &ws,
-            Checkout::Detached {
-                refspec: forge.fetch_refspec(id),
-            },
-            Some(AgentPlan {
-                preset,
-                prompt,
-                review: Some(review.clone()),
-            }),
-            log,
-        )
-        .await
-    }
-    .await;
-    let s = match r {
-        Ok(s) => s,
-        Err(e) => {
-            Registry::open()?.close_task(&rec.id).ok();
-            return Err(e);
-        }
-    };
+    let place = task::place_for(
+        engine,
+        project,
+        preset.machine.clone(),
+        rec,
+        Some(&preset.agent),
+        log,
+    )
+    .await?;
+    let ws = preset.agent.name.clone();
+    let s = task::spawn_workspace(
+        engine,
+        project,
+        rec,
+        &place,
+        &ws,
+        Checkout::Detached { refspec },
+        Some(AgentPlan {
+            preset,
+            prompt,
+            review: Some(review.clone()),
+        }),
+        log,
+    )
+    .await?;
     let out = Created {
         task: s.task.clone(),
         address: s.address.clone(),
@@ -213,9 +298,6 @@ pub async fn start_review(
         agent: s.agent.as_ref().map(|a| a.profile.clone()),
         rereviewed: None,
     };
-    if attach {
-        task::attach(engine, &crate::address::Address::parse(&out.address)?, None).await?;
-    }
     Ok(out)
 }
 

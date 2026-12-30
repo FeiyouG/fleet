@@ -5,6 +5,7 @@
 //! runs it here, a cloud adapter on the sandbox. A workspace's name is reserved in the
 //! registry before any machine is touched; a failure afterwards closes the reservation.
 
+use super::launch::{self, Cleanup, LaunchFailed, Made};
 use super::{free_port, ports, Progress};
 use crate::address::{self, Address, Match, Target};
 use crate::agents::{LaunchSpec, Mode, SendMsg};
@@ -363,7 +364,10 @@ pub struct Spawned {
     pub reviewed_sha: Option<String>,
 }
 
-/// Reserve, check out, host and (optionally) start an agent: one new workspace.
+/// Reserve, check out, host and (optionally) start an agent: one new workspace. On failure
+/// what this launch made is undone (spec: tasks, "Failed launch") and the error is a
+/// [`LaunchFailed`] (not yet recorded: the caller sets its retry command, see
+/// [`launch::report`]).
 #[allow(clippy::too_many_arguments)]
 pub async fn spawn_workspace(
     engine: &Engine,
@@ -375,14 +379,178 @@ pub async fn spawn_workspace(
     agent: Option<AgentPlan>,
     log: &Progress,
 ) -> Result<Spawned> {
+    let mut made = Made::default();
+    let r = spawn_steps(
+        engine, project, task, place, name, checkout, agent, &mut made, log,
+    )
+    .await;
+    let e = match r {
+        Ok(s) => return Ok(s),
+        Err(e) => e,
+    };
+    let cleanup = undo_launch(place, &made, log).await;
+    if let Some(id) = &made.ws_id {
+        // Best effort: a registry that can't open must not replace the launch's own error.
+        if let Ok(r) = Registry::open() {
+            r.close_workspace(id).ok();
+        }
+    }
+    Err(LaunchFailed {
+        at: Utc::now(),
+        task: task.name.clone(),
+        project: task.project.clone(),
+        machine: place.name.clone(),
+        step: made.step.clone(),
+        cause: format!("{e:#}"),
+        cleanup,
+        retry: format!("fleet agent add {}", task.name),
+        prompt_kept: false,
+        notes: made.notes.clone(),
+        steps: made.timeline(),
+        kept: (!place.is_local()).then(|| launch::kept_machine(&place.name)),
+    }
+    .into())
+}
+
+/// Undo what a failed launch made, in reverse order, each step best effort: the host
+/// session, the worktree, and a branch only this launch created.
+pub async fn undo_launch(place: &Place, made: &Made, log: &Progress) -> Vec<Cleanup> {
+    let on = place.on();
+    let mut out = vec![];
+    let quote = |s: &str| shell_words::quote(s).into_owned();
+    let by_hand = |cmd: String| {
+        if place.is_local() {
+            cmd
+        } else {
+            format!("on {}: {cmd}", place.name)
+        }
+    };
+    if let Some(at) = &made.session {
+        log(&format!("undo: end host {}", at.group));
+        let r = Tmux { on: &on }.kill(at, None).await;
+        hosts::remove_launch_files(&on, &at.group).await;
+        out.push(Cleanup {
+            what: format!("tmux session {}", at.group),
+            result: r.map_err(|e| format!("{e:#}")),
+            manual: by_hand(format!(
+                "tmux kill-session -t {}",
+                quote(&format!("={}", at.group))
+            )),
+        });
+    }
+    let repo = place.repo.to_string_lossy().into_owned();
+    if let Some(dir) = &made.worktree {
+        let d = dir.to_string_lossy().into_owned();
+        log(&format!("undo: worktree remove --force {d}"));
+        let r = on
+            .run(
+                &["git", "worktree", "remove", "--force", &d],
+                Some(&place.repo),
+            )
+            .await;
+        if r.is_err() {
+            on.run(&["git", "worktree", "prune"], Some(&place.repo))
+                .await
+                .ok();
+        }
+        out.push(Cleanup {
+            what: format!(
+                "worktree {}",
+                if place.is_local() {
+                    super::txn::tilde(dir)
+                } else {
+                    d.clone()
+                }
+            ),
+            result: r.map(|_| ()).map_err(|e| format!("{e:#}")),
+            manual: by_hand(format!(
+                "git -C {} worktree remove --force {}",
+                quote(&repo),
+                quote(&d)
+            )),
+        });
+    }
+    if let Some(b) = &made.branch {
+        log(&format!("undo: branch -D {b}"));
+        let r = on.run(&["git", "branch", "-D", b], Some(&place.repo)).await;
+        out.push(Cleanup {
+            what: format!("branch {b}"),
+            result: r.map(|_| ()).map_err(|e| format!("{e:#}")),
+            manual: by_hand(format!("git -C {} branch -D {}", quote(&repo), quote(b))),
+        });
+    }
+    out
+}
+
+/// Make sure the host session `at` is this launch's to make (and so to undo): a session of
+/// that name owned by another open workspace on the machine stops the launch (`v1.2` and
+/// `v1_2` share `v1_2+opencode`); one nobody owns is a leftover (an earlier failed launch)
+/// and is removed first.
+async fn claim_session(
+    host: &Tmux<'_>,
+    at: &HostRef,
+    place: &Place,
+    ws: &WorkspaceRec,
+    made: &mut Made,
+    log: &Progress,
+) -> Result<()> {
+    if !host.exists(at).await {
+        return Ok(());
+    }
+    let owner = Registry::open()?
+        .all_open_workspaces()?
+        .into_iter()
+        .find(|w| w.id != ws.id && w.machine_id == place.id && w.host == at.group);
+    if let Some(w) = owner {
+        let reg = Registry::open()?;
+        let task = reg
+            .task_by_id(&w.task_id)?
+            .map(|t| t.name)
+            .unwrap_or_else(|| w.task_id.clone());
+        bail!(
+            "tmux session {} is already used by {task}/{} on {}; pick another task name",
+            at.group,
+            w.name,
+            place.name
+        );
+    }
+    made.note(
+        log,
+        format!(
+            "tmux session {} was left over (no open workspace has it): ending it first",
+            at.group
+        ),
+    );
+    host.kill(at, None).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn spawn_steps(
+    engine: &Engine,
+    project: &Project,
+    task: &TaskRec,
+    place: &Place,
+    name: &str,
+    checkout: Checkout,
+    agent: Option<AgentPlan>,
+    made: &mut Made,
+    log: &Progress,
+) -> Result<Spawned> {
     let cfg = &engine.config;
     // Before anything is made on the machine: a refused model leaves nothing behind.
     if let Some(p) = &agent {
-        check_model_on(place, &p.preset, log).await?;
+        if !place.is_local() {
+            made.step(format!("checking the model on {}", place.name));
+        }
+        check_model_on(place, &p.preset, &mut made.notes, log).await?;
     }
+    made.step("reserving the workspace");
     let mut reg = Registry::open()?;
-    let siblings: Vec<WorkspaceRec> = reg
-        .workspaces(&task.id, true)?
+    let open = reg.workspaces(&task.id, true)?;
+    // A start task with no open workspace anywhere may start its branch from the base again
+    // when the branch is neither here nor on the forge (a launch that failed and was undone).
+    let may_start_fresh = open.is_empty() && task.kind == "start" && task.base.is_some();
+    let siblings: Vec<WorkspaceRec> = open
         .into_iter()
         .filter(|w| w.machine_id == place.id)
         .collect();
@@ -445,51 +613,68 @@ pub async fn spawn_workspace(
         }],
     })?;
     let ws = n.ws.clone();
+    made.ws_id = Some(ws.id.clone());
     let address = format!("{}/{}", task.name, ws.name);
-    match checkout_workspace(place, task, &ws, &checkout, log).await {
-        Ok(reviewed) => {
-            if let Some(sha) = &reviewed {
-                reg.set_reviewed(&ws.id, sha)?;
-            }
-            let host = Tmux { on: &place.on() };
-            let at = host_ref(&ws);
-            log(&format!("host {} on {}: term-1", ws.host, place.name));
-            host.spawn(&at, "term-1", &ws.path, terminal_cmd.as_deref())
-                .await?;
-            // Windows made later (terminals) inherit it; the agent exports it itself.
-            host.set_env(&at, WS_ENV, &ws.id).await.ok();
-            if let (Some(plan), Some(a)) = (&agent, &n.agent) {
-                let pp = port_plan(engine, place, &ws, a, plan, log).await?;
-                let port =
-                    settle_port(place, a, pp.as_ref(), std::time::Duration::ZERO, log).await?;
-                let line = launch_line(engine, project, task, &ws, a, plan, None, port, place, log)
-                    .await?;
-                log(&format!("start {} ({})", address, a.profile));
-                host.spawn(&at, AGENT, &ws.path, Some(&line)).await?;
-            }
-            Ok(Spawned {
-                task: task.name.clone(),
-                workspace: ws,
-                agent: n.agent,
-                address,
-                reviewed_sha: reviewed,
-            })
-        }
-        Err(e) => {
-            reg.close_workspace(&ws.id).ok();
-            Err(e)
-        }
+    let reviewed =
+        checkout_workspace(place, task, &ws, &checkout, may_start_fresh, made, log).await?;
+    if let Some(sha) = &reviewed {
+        reg.set_reviewed(&ws.id, sha)?;
     }
+    let host = Tmux { on: &place.on() };
+    let at = host_ref(&ws);
+    made.step(format!("opening tmux session {}", ws.host));
+    claim_session(&host, &at, place, &ws, made, log).await?;
+    log(&format!("host {} on {}: term-1", ws.host, place.name));
+    made.session = Some(at.clone());
+    host.spawn(&at, "term-1", &ws.path, terminal_cmd.as_deref())
+        .await?;
+    // Windows made later (terminals) inherit it; the agent exports it itself.
+    host.set_env(&at, WS_ENV, &ws.id).await.ok();
+    if let (Some(plan), Some(a)) = (&agent, &n.agent) {
+        made.step("reserving a port");
+        let pp = port_plan(engine, place, &ws, a, plan, log).await?;
+        let port = settle_port(place, a, pp.as_ref(), std::time::Duration::ZERO, log).await?;
+        made.step(format!("checking mode/model with {}", a.profile));
+        let line = launch_line(
+            engine,
+            project,
+            task,
+            &ws,
+            a,
+            plan,
+            None,
+            port,
+            place,
+            &mut made.notes,
+            log,
+        )
+        .await?;
+        made.step(format!("starting the agent in tmux session {}", ws.host));
+        log(&format!("start {} ({})", address, a.profile));
+        host.spawn(&at, AGENT, &ws.path, Some(&line)).await?;
+    }
+    Ok(Spawned {
+        task: task.name.clone(),
+        workspace: ws,
+        agent: n.agent,
+        address,
+        reviewed_sha: reviewed,
+    })
 }
 
 /// The git half of a new workspace. Returns the reviewed commit for a review checkout.
+/// Records in `made` the worktree once added and a branch it created from the base or as a
+/// workspace's own `+` branch (never the task branch fetched from the forge, never a review).
 async fn checkout_workspace(
     place: &Place,
     task: &TaskRec,
     ws: &WorkspaceRec,
     checkout: &Checkout,
+    may_start_fresh: bool,
+    made: &mut Made,
     log: &Progress,
 ) -> Result<Option<String>> {
+    made.step("making the worktree's folder");
     let dir = ws.path.to_string_lossy().into_owned();
     if ws.path.exists() && place.is_local() {
         bail!("{} already exists", ws.path.display());
@@ -505,6 +690,7 @@ async fn checkout_workspace(
     let repo = place.repo.clone();
     match checkout {
         Checkout::Detached { refspec } => {
+            made.step("fetching the review");
             log(&format!("fetch origin {refspec} on {}", place.name));
             place
                 .git(&repo, &["fetch", "--quiet", "origin", refspec])
@@ -514,6 +700,7 @@ async fn checkout_workspace(
                 .await?
                 .trim()
                 .to_string();
+            made.step("creating the worktree");
             log(&format!(
                 "worktree add --detach {dir} {}",
                 &sha[..sha.len().min(8)]
@@ -521,6 +708,7 @@ async fn checkout_workspace(
             place
                 .git(&repo, &["worktree", "add", "--detach", &dir, &sha])
                 .await?;
+            made.worktree = Some(ws.path.clone());
             Ok(Some(sha))
         }
         Checkout::Fresh { base } => {
@@ -528,19 +716,7 @@ async fn checkout_workspace(
                 .branch
                 .as_deref()
                 .context("a start task has a branch")?;
-            log(&format!("fetch origin {base} on {}", place.name));
-            place
-                .git(&repo, &["fetch", "--quiet", "origin", base])
-                .await?;
-            let start = format!("origin/{base}");
-            log(&format!("worktree add -b {b} {dir} {start}"));
-            place
-                .git(
-                    &repo,
-                    &["worktree", "add", "--no-track", "-b", b, &dir, &start],
-                )
-                .await?;
-            configure_workspace(place, &ws.path, b, b).await?;
+            fresh_from_base(place, ws, b, b, base, made, log).await?;
             Ok(None)
         }
         Checkout::Branch => {
@@ -560,22 +736,45 @@ async fn checkout_workspace(
                     ],
                 )
                 .await;
+            let on_forge = if have_local {
+                true
+            } else {
+                made.step(format!("fetching origin/{b}"));
+                let on_forge = forge_has_branch(place, b).await?;
+                if on_forge {
+                    log(&format!("fetch origin {b} on {}", place.name));
+                    place.git(&repo, &["fetch", "--quiet", "origin", b]).await?;
+                }
+                on_forge
+            };
+            if !on_forge {
+                // Nowhere: here, on the forge, or in an open workspace. Its first launch
+                // failed and was undone (or it was never pushed and closed): start it again
+                // from the base, as `fleet new` does.
+                match (&task.base, may_start_fresh) {
+                    (Some(base), true) => {
+                        made.note(
+                            log,
+                            format!(
+                                "{b} is not on the forge and no workspace has it: starting it from origin/{base}"
+                            ),
+                        );
+                        fresh_from_base(place, ws, &local, b, base, made, log).await?;
+                        return Ok(None);
+                    }
+                    _ => bail!(
+                        "{b} is not on the forge yet, so {} cannot check it out; push it from the workspace that has it first (fleet push {}/<workspace>)",
+                        place.name,
+                        task.name
+                    ),
+                }
+            }
+            made.step("creating the worktree");
             if local == b {
                 if have_local {
                     log(&format!("worktree add {dir} {b}"));
                     place.git(&repo, &["worktree", "add", &dir, b]).await?;
                 } else {
-                    log(&format!("fetch origin {b} on {}", place.name));
-                    if !place
-                        .git_ok(&repo, &["fetch", "--quiet", "origin", b])
-                        .await
-                    {
-                        bail!(
-                            "{b} is not on the forge yet, so {} cannot check it out; push it from the workspace that has it first (fleet push {}/<workspace>)",
-                            place.name,
-                            task.name
-                        );
-                    }
                     log(&format!("worktree add -b {b} {dir} origin/{b}"));
                     place
                         .git(
@@ -593,10 +792,10 @@ async fn checkout_workspace(
                         .await?;
                 }
             } else {
+                // Fetched above when there is no local copy.
                 let from = if have_local {
                     b.to_string()
                 } else {
-                    place.git(&repo, &["fetch", "--quiet", "origin", b]).await?;
                     format!("origin/{b}")
                 };
                 log(&format!("worktree add -b {local} {dir} {from}"));
@@ -606,11 +805,75 @@ async fn checkout_workspace(
                         &["worktree", "add", "--no-track", "-b", &local, &dir, &from],
                     )
                     .await?;
+                // The workspace's own `+` branch: nothing else has it.
+                made.branch = Some(local.clone());
             }
+            made.worktree = Some(ws.path.clone());
+            made.step("configuring the worktree");
             configure_workspace(place, &ws.path, &local, b).await?;
             Ok(None)
         }
     }
+}
+
+/// Whether `origin` has branch `b`. Only a definite "no" (`ls-remote --exit-code` exits 2)
+/// is `false`: a network or auth failure is an error, never taken for a missing branch.
+async fn forge_has_branch(place: &Place, b: &str) -> Result<bool> {
+    let out = place
+        .on()
+        .exec(
+            &[
+                "git",
+                "ls-remote",
+                "--exit-code",
+                "origin",
+                &format!("refs/heads/{b}"),
+            ],
+            Some(&place.repo),
+        )
+        .await?;
+    match out.code {
+        0 => Ok(true),
+        2 => Ok(false),
+        _ => bail!(
+            "could not ask the forge whether {b} exists (git ls-remote exited {}): {}",
+            out.code,
+            out.stderr.trim()
+        ),
+    }
+}
+
+/// A worktree on a new branch `local` from `origin/<base>` (a new task, or a start task whose
+/// branch is nowhere), pushing and pulling `task_branch`.
+async fn fresh_from_base(
+    place: &Place,
+    ws: &WorkspaceRec,
+    local: &str,
+    task_branch: &str,
+    base: &str,
+    made: &mut Made,
+    log: &Progress,
+) -> Result<()> {
+    let repo = place.repo.clone();
+    let dir = ws.path.to_string_lossy().into_owned();
+    made.step(format!("fetching origin/{base}"));
+    log(&format!("fetch origin {base} on {}", place.name));
+    place
+        .git(&repo, &["fetch", "--quiet", "origin", base])
+        .await?;
+    let start = format!("origin/{base}");
+    made.step("creating the worktree");
+    log(&format!("worktree add -b {local} {dir} {start}"));
+    place
+        .git(
+            &repo,
+            &["worktree", "add", "--no-track", "-b", local, &dir, &start],
+        )
+        .await?;
+    made.worktree = Some(ws.path.clone());
+    made.branch = Some(local.to_string());
+    made.step("configuring the worktree");
+    configure_workspace(place, &ws.path, local, task_branch).await
 }
 
 // ───────────────────────── agents ─────────────────────────
@@ -720,7 +983,12 @@ async fn settle_port(
 /// On a cloud machine opencode does not refuse a model it can't use: it quietly falls back to
 /// another provider it has a login for. Check the machine's own list (laptop: a no-op; the
 /// local check is the harness's `choices`).
-async fn check_model_on(place: &Place, preset: &ResolvedTask, log: &Progress) -> Result<()> {
+async fn check_model_on(
+    place: &Place,
+    preset: &ResolvedTask,
+    notes: &mut Vec<String>,
+    log: &Progress,
+) -> Result<()> {
     if place.is_local() || preset.agent.harness != "opencode" {
         return Ok(());
     }
@@ -733,10 +1001,12 @@ async fn check_model_on(place: &Place, preset: &ResolvedTask, log: &Progress) ->
             None => Ok(()),
         },
         Err(e) => {
-            log(&format!(
+            let w = format!(
                 "could not list models on {} ({e:#}); not checking",
                 place.name
-            ));
+            );
+            log(&w);
+            notes.push(w);
             Ok(())
         }
     }
@@ -754,6 +1024,7 @@ async fn launch_line(
     resume: Option<String>,
     port: u16,
     place: &Place,
+    notes: &mut Vec<String>,
     log: &Progress,
 ) -> Result<String> {
     let reg = Registry::open()?;
@@ -766,14 +1037,19 @@ async fn launch_line(
     if place.is_local() && resume.is_none() {
         match adapter.choices(&project.repo).await {
             Ok(c) => c.check(Some(mode.as_str()), plan.preset.model.as_deref())?,
-            Err(e) => log(&format!(
-                "could not list {} modes/models ({e:#}); not checking",
-                a.profile
-            )),
+            Err(e) => {
+                // A likely cause of a launch that fails right after: keep it for the record.
+                let w = format!(
+                    "could not list {} modes/models ({e:#}); not checking",
+                    a.profile
+                );
+                log(&w);
+                notes.push(w);
+            }
         }
     }
     if resume.is_none() {
-        check_model_on(place, &plan.preset, log).await?;
+        check_model_on(place, &plan.preset, notes, log).await?;
     }
     let skills: Vec<String> = if place.is_local() {
         let mut v = vec![];
@@ -967,6 +1243,14 @@ pub async fn new_task(engine: &Engine, opts: NewOpts, log: &Progress) -> Result<
         closed_at: None,
     };
     Registry::open()?.create_task(&task, None)?;
+    let machine_name = preset.machine.name.clone();
+    let remote = preset.machine.provider != "local";
+    // `fleet task reopen` uses the task's machine and preset; the agent is the user's choice.
+    let retry = retry_cmd(
+        &format!("fleet task reopen {name}"),
+        opts.choice.agent.as_deref(),
+        None,
+    );
     let r = async {
         let place = place_for(
             engine,
@@ -998,8 +1282,23 @@ pub async fn new_task(engine: &Engine, opts: NewOpts, log: &Progress) -> Result<
     let s = match r {
         Ok(s) => s,
         Err(e) => {
-            Registry::open()?.close_task(&task.id).ok();
-            return Err(e);
+            // The task row stays (closed) with its prompt: `fleet task reopen` retries it.
+            // Best effort: a registry error must not replace the launch's own.
+            if let Ok(r) = Registry::open() {
+                r.close_task(&task.id).ok();
+            }
+            return Err(launch::report(
+                e,
+                launch::Report {
+                    task: &task.name,
+                    project: &task.project,
+                    machine: &machine_name,
+                    step: "preparing the launch",
+                    retry,
+                    prompt_kept: true,
+                    remote,
+                },
+            ));
         }
     };
     let out = Created::from(&s, Some(branch));
@@ -1065,9 +1364,76 @@ async fn review_row(engine: &Engine, task: &TaskRec) -> Option<ReviewRow> {
 
 /// `fleet agent add <task>`: a new workspace with an agent, on the given machine.
 pub async fn add_agent(engine: &Engine, opts: AddAgentOpts, log: &Progress) -> Result<Created> {
+    let (task, _) = address::resolve_task(&Registry::open()?, &opts.task, Match::Exact)?;
+    let machine = opts
+        .choice
+        .machine
+        .clone()
+        .unwrap_or_else(|| task.machine.clone());
+    let mut retry = retry_cmd(
+        &format!("fleet agent add {}", task.name),
+        opts.choice.agent.as_deref(),
+        opts.choice.machine.as_deref(),
+    );
+    if let Some(n) = &opts.name {
+        retry.push_str(&format!(" --name {}", shell_words::quote(n)));
+    }
+    let attach_after = opts.attach;
+    let out = add_agent_to(
+        engine,
+        &task,
+        AddAgentOpts {
+            attach: false,
+            ..opts
+        },
+        log,
+    )
+    .await
+    .map_err(|e| {
+        launch::report(
+            e,
+            launch::Report {
+                task: &task.name,
+                project: &task.project,
+                machine: &machine,
+                step: "preparing the launch",
+                retry,
+                prompt_kept: false,
+                remote: is_remote(&engine.config, &machine),
+            },
+        )
+    })?;
+    // After the report: the agent runs, so a failed attach is not a failed launch.
+    if attach_after {
+        attach(engine, &Address::parse(&out.address)?, None).await?;
+    }
+    Ok(out)
+}
+
+/// `base` with the `--agent` / `--machine` the user chose, so a retry starts the same.
+fn retry_cmd(base: &str, agent: Option<&str>, machine: Option<&str>) -> String {
+    let mut s = base.to_string();
+    if let Some(a) = agent {
+        s.push_str(&format!(" --agent {}", shell_words::quote(a)));
+    }
+    if let Some(m) = machine {
+        s.push_str(&format!(" --machine {}", shell_words::quote(m)));
+    }
+    s
+}
+
+fn is_remote(cfg: &Config, machine: &str) -> bool {
+    cfg.machine(machine).is_some_and(|m| m.provider != "local")
+}
+
+async fn add_agent_to(
+    engine: &Engine,
+    task: &TaskRec,
+    opts: AddAgentOpts,
+    log: &Progress,
+) -> Result<Created> {
     let cfg = &engine.config;
-    let reg = Registry::open()?;
-    let (task, _) = address::resolve_task(&reg, &opts.task, Match::Exact)?;
+    let task = task.clone();
     let project = project_of(cfg, &task)?;
     let preset_name = task
         .preset
@@ -1122,11 +1488,7 @@ pub async fn add_agent(engine: &Engine, opts: AddAgentOpts, log: &Progress) -> R
         log,
     )
     .await;
-    let out = Created::from(&s, task.branch.clone());
-    if opts.attach {
-        attach(engine, &Address::parse(&out.address)?, None).await?;
-    }
-    Ok(out)
+    Ok(Created::from(&s, task.branch.clone()))
 }
 
 /// `fleet task open <task>`: your own workspace (`me`), no agent.
@@ -1137,9 +1499,38 @@ pub async fn open_workspace(
     name: Option<&str>,
     log: &Progress,
 ) -> Result<Created> {
+    let (task, _) = address::resolve_task(&Registry::open()?, task_name, Match::Exact)?;
+    open_workspace_in(engine, &task, machine_name, name, log)
+        .await
+        .map_err(|e| {
+            launch::report(
+                e,
+                launch::Report {
+                    task: &task.name,
+                    project: &task.project,
+                    machine: machine_name.unwrap_or(&task.machine),
+                    step: "preparing the launch",
+                    retry: retry_cmd(
+                        &format!("fleet task open {}", task.name),
+                        None,
+                        machine_name,
+                    ),
+                    prompt_kept: false,
+                    remote: is_remote(&engine.config, machine_name.unwrap_or(&task.machine)),
+                },
+            )
+        })
+}
+
+async fn open_workspace_in(
+    engine: &Engine,
+    task: &TaskRec,
+    machine_name: Option<&str>,
+    name: Option<&str>,
+    log: &Progress,
+) -> Result<Created> {
     let cfg = &engine.config;
-    let reg = Registry::open()?;
-    let (task, _) = address::resolve_task(&reg, task_name, Match::Exact)?;
+    let task = task.clone();
     let project = project_of(cfg, &task)?;
     let profile = machine(cfg, machine_name.unwrap_or(&task.machine))?;
     let place = place_for(engine, project, profile, &task, None, log).await?;
@@ -1167,15 +1558,30 @@ pub async fn reopen(
     log: &Progress,
 ) -> Result<Created> {
     let reg = Registry::open()?;
-    let task = reg
+    let mut task = reg
         .task_by_any_name(name)?
         .with_context(|| format!("no task `{name}`"))?;
-    if task.closed_at.is_some() {
+    let was_closed = task.closed_at.is_some();
+    if was_closed {
         reg.reopen_task(&task.id)?;
+        task.closed_at = None;
     }
-    if with_agent {
-        add_agent(
+    let machine = choice
+        .machine
+        .clone()
+        .unwrap_or_else(|| task.machine.clone());
+    let mut retry = retry_cmd(
+        &format!("fleet task reopen {}", task.name),
+        choice.agent.as_deref(),
+        choice.machine.as_deref(),
+    );
+    if !with_agent {
+        retry.push_str(" --mine");
+    }
+    let r = if with_agent {
+        add_agent_to(
             engine,
+            &task,
             AddAgentOpts {
                 task: task.name.clone(),
                 choice,
@@ -1185,8 +1591,26 @@ pub async fn reopen(
         )
         .await
     } else {
-        open_workspace(engine, &task.name, choice.machine.as_deref(), None, log).await
-    }
+        open_workspace_in(engine, &task, choice.machine.as_deref(), None, log).await
+    };
+    r.map_err(|e| {
+        // A failed reopen leaves the task as it found it: closed again, its name free.
+        if was_closed {
+            reg.close_task(&task.id).ok();
+        }
+        launch::report(
+            e,
+            launch::Report {
+                task: &task.name,
+                project: &task.project,
+                machine: &machine,
+                step: "preparing the launch",
+                retry,
+                prompt_kept: with_agent && task.prompt.is_some(),
+                remote: is_remote(&engine.config, &machine),
+            },
+        )
+    })
 }
 
 // ───────────────────────── terminals ─────────────────────────
@@ -1387,6 +1811,7 @@ async fn restart_agent(
         Some(conversation),
         port,
         &place,
+        &mut vec![],
         log,
     )
     .await?;
@@ -1416,7 +1841,7 @@ async fn restart_agent(
     host.set_env(&at, WS_ENV, &ws.id).await.ok();
     log(&format!("restart {}/{}", task.name, ws.name));
     host.spawn(&at, AGENT, &ws.path, None).await?;
-    host.send_text(&at, AGENT, &line).await?;
+    host.run_saved(&at, AGENT, &line).await?;
     let reg = Registry::open()?;
     reg.set_stopped(&a.id, false, None)?;
     reg.set_agent_run(&a.id, model, mode, None)?;
@@ -1445,7 +1870,7 @@ pub async fn restart(
         host.reset(&at, &term.name).await.ok();
         host.spawn(&at, &term.name, &ws.path, None).await?;
         if let Some(c) = term.command.as_deref().filter(|c| !c.is_empty()) {
-            host.send_text(&at, &term.name, c).await?;
+            host.run_saved(&at, &term.name, c).await?;
         }
         return Ok(());
     }
@@ -1704,12 +2129,21 @@ pub async fn attach_command(
     let argv = hosts::attach_argv(&at, &name, viewer);
     let title = format!("{}/{}", task.name, ws.name);
     if place.is_local() {
-        let t = hosts::target(&at, &name);
-        let local = t.trim_start_matches('=').replacen(":=", ":", 1);
+        // A gone session (e.g. after a reboot that tmux did not restore) would only give a
+        // raw tmux error; say what brings it back. A cloud session is not checked here: it
+        // lives on its machine, reached through the tty command below.
+        if !(Tmux { on: &place.on() }).exists(&at).await {
+            let whole = matches!(target, Target::Task(_));
+            let again = restart_address(whole, &task.name, &ws.name, &name);
+            bail!(
+                "tmux session {} is gone; restart it with `fleet restart {again}`",
+                at.group
+            );
+        }
         return Ok(AttachPlan {
             argv,
             title,
-            local_target: Some(local),
+            local_target: Some(hosts::local_target(&at, &name)),
         });
     }
     if let Some(w) = refresh_credentials(cfg, &ws).await {
@@ -1721,6 +2155,17 @@ pub async fn attach_command(
         title,
         local_target: None,
     })
+}
+
+/// The `fleet restart` address that brings back what an attach to `target` views: the task
+/// or workspace when it is the agent, else the terminal (restarting a workspace restarts only
+/// its agent).
+fn restart_address(whole_task: bool, task: &str, ws: &str, name: &str) -> String {
+    match (whole_task, name == AGENT) {
+        (true, true) => task.to_string(),
+        (false, true) => format!("{task}/{ws}"),
+        (_, false) => format!("{task}/{ws}/{name}"),
+    }
 }
 
 async fn refresh_credentials(cfg: &Config, ws: &WorkspaceRec) -> Option<String> {
@@ -2201,6 +2646,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_gone_session_names_the_restart_that_brings_it_back() {
+        assert_eq!(restart_address(true, "fix-a", "opencode", AGENT), "fix-a");
+        assert_eq!(
+            restart_address(false, "fix-a", "tester", AGENT),
+            "fix-a/tester"
+        );
+        // A workspace without an agent (or a terminal address): its terminal, since
+        // restarting a workspace restarts only its agent.
+        assert_eq!(
+            restart_address(true, "fix-a", "me", "term-1"),
+            "fix-a/me/term-1"
+        );
+        assert_eq!(
+            restart_address(false, "fix-a", "tester", "dev"),
+            "fix-a/tester/dev"
+        );
+    }
+
+    #[test]
     fn a_restart_resumes_the_wait() {
         let p = resume_prompt(Some(Activity::WaitPlan));
         assert!(
@@ -2226,6 +2690,196 @@ mod tests {
         assert_eq!((f[1].status.as_str(), f[1].added), ("added", 1));
         assert_eq!(f[2].status, "renamed");
         assert_eq!(f[2].old_path.as_deref(), Some("o.rs"));
+    }
+
+    fn sh(dir: &Path, cmd: &str) -> String {
+        let o = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(cmd)
+            .current_dir(dir)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@x")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@x")
+            .output()
+            .unwrap();
+        assert!(
+            o.status.success(),
+            "{cmd}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    }
+
+    fn ws_at(path: PathBuf, local_branch: Option<&str>) -> WorkspaceRec {
+        WorkspaceRec {
+            id: new_id("w"),
+            task_id: "t_1".into(),
+            name: "opencode".into(),
+            machine: "laptop".into(),
+            machine_id: "laptop".into(),
+            machine_name: "laptop".into(),
+            path,
+            old_paths: vec![],
+            local_branch: local_branch.map(String::from),
+            host: "x+opencode".into(),
+            layout: Layout::Windows,
+            reviewed_sha: None,
+            created_at: Utc::now(),
+            closed_at: None,
+        }
+    }
+
+    /// Undo deletes only a branch the failed launch made: a new task's branch or one started
+    /// again from the base, never a review's or an existing task branch.
+    #[test]
+    fn undo_deletes_only_a_branch_the_launch_made() {
+        let _g = crate::agents::state_file::test_lock();
+        tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(undo_cases());
+    }
+
+    async fn undo_cases() {
+        let tmp = std::env::temp_dir().join(format!("fleet-undo-{}", std::process::id()));
+        std::fs::remove_dir_all(&tmp).ok();
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::env::set_var("FLEET_DATA_DIR", tmp.join("data"));
+        sh(&tmp, "git init -q --bare -b main origin.git && git init -q -b main repo && cd repo && git commit -q --allow-empty -m i && git remote add origin ../origin.git && git push -q origin main && git branch feat/old && git push -q origin feat/old && git branch -D feat/old");
+        let cfg = Config::shipped().unwrap();
+        let profile = cfg.machine("laptop").unwrap();
+        let place = Place {
+            adapter: adapter_for(&profile).unwrap(),
+            id: "laptop".into(),
+            name: "laptop".into(),
+            repo: tmp.join("repo"),
+            wt_dir: tmp.join("wt"),
+            profile,
+        };
+        let task = |kind: &str, branch: Option<&str>| TaskRec {
+            id: "t_1".into(),
+            name: "x".into(),
+            old_names: vec![],
+            project: "p".into(),
+            kind: kind.into(),
+            branch: branch.map(String::from),
+            base: Some("main".into()),
+            title: None,
+            prompt: Some("p".into()),
+            context: None,
+            preset: None,
+            machine: "laptop".into(),
+            review_source: None,
+            review_id: None,
+            head_sha: None,
+            created_at: Utc::now(),
+            closed_at: None,
+        };
+        let repo = tmp.join("repo");
+        let has = |b: &str| sh(&repo, "git branch --list").contains(b);
+        let log = crate::cmd::quiet();
+        let run = |t: TaskRec, ws: WorkspaceRec, c: Checkout, fresh: bool| {
+            let place = &place;
+            let log = &log;
+            async move {
+                let mut made = Made::default();
+                checkout_workspace(place, &t, &ws, &c, fresh, &mut made, log)
+                    .await
+                    .unwrap();
+                let undone = undo_launch(place, &made, log).await;
+                assert!(undone.iter().all(|c| c.result.is_ok()), "{undone:?}");
+                assert!(!ws.path.exists());
+                made
+            }
+        };
+
+        // A new task: its branch goes.
+        let m = run(
+            task("start", Some("feat/new")),
+            ws_at(tmp.join("wt/a"), Some("feat/new")),
+            Checkout::Fresh {
+                base: "main".into(),
+            },
+            false,
+        )
+        .await;
+        assert_eq!(m.branch.as_deref(), Some("feat/new"));
+        assert!(!has("feat/new"));
+
+        // A review: detached, no branch to delete.
+        let m = run(
+            task("review", None),
+            ws_at(tmp.join("wt/b"), None),
+            Checkout::Detached {
+                refspec: "main".into(),
+            },
+            false,
+        )
+        .await;
+        assert_eq!(m.branch, None);
+
+        // An existing task branch (here and on the forge): kept.
+        sh(&repo, "git branch feat/keep");
+        let m = run(
+            task("start", Some("feat/keep")),
+            ws_at(tmp.join("wt/c"), Some("feat/keep")),
+            Checkout::Branch,
+            true,
+        )
+        .await;
+        assert_eq!(m.branch, None);
+        assert!(has("feat/keep"));
+
+        // On the forge only: checked out again, the local copy is not deleted.
+        let m = run(
+            task("start", Some("feat/old")),
+            ws_at(tmp.join("wt/d"), Some("feat/old")),
+            Checkout::Branch,
+            true,
+        )
+        .await;
+        assert_eq!(m.branch, None);
+        assert!(has("feat/old"));
+
+        // Nowhere (a first launch that was undone): started again from the base, and that
+        // branch is this launch's to delete.
+        let m = run(
+            task("start", Some("feat/gone")),
+            ws_at(tmp.join("wt/e"), Some("feat/gone")),
+            Checkout::Branch,
+            true,
+        )
+        .await;
+        assert_eq!(m.branch.as_deref(), Some("feat/gone"));
+        assert!(
+            m.notes[0].contains("starting it from origin/main"),
+            "{:?}",
+            m.notes
+        );
+        assert!(!has("feat/gone"));
+
+        // …but not while another workspace of the task may hold it.
+        let mut made = Made::default();
+        let t = task("start", Some("feat/gone"));
+        let ws = ws_at(tmp.join("wt/f"), Some("feat/gone"));
+        let e = checkout_workspace(&place, &t, &ws, &Checkout::Branch, false, &mut made, &log)
+            .await
+            .unwrap_err();
+        assert!(format!("{e:#}").contains("is not on the forge yet"));
+
+        // A forge that does not answer is an error, not a missing branch to start again.
+        sh(&repo, "git remote set-url origin ../nowhere.git");
+        let mut made = Made::default();
+        let ws = ws_at(tmp.join("wt/g"), Some("feat/gone"));
+        let e = checkout_workspace(&place, &t, &ws, &Checkout::Branch, true, &mut made, &log)
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{e:#}").contains("could not ask the forge"),
+            "{e:#}"
+        );
+        assert!(made.notes.is_empty() && made.branch.is_none());
+        std::fs::remove_dir_all(&tmp).ok();
     }
 
     #[test]

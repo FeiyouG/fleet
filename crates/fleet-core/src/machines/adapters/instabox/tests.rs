@@ -332,6 +332,174 @@ async fn settings_leases_metadata_and_ports() {
     std::fs::remove_dir_all(dir).ok();
 }
 
+/// A full box: the first publish answers `first` (the live 429 by default), the port list
+/// answers `list`, and each DELETE answers what `delete` says for its port. 43000 listens.
+async fn full_box(
+    first: (u16, Value),
+    list: (u16, Value),
+    delete: fn(&str) -> u16,
+) -> (Mock, Arc<AtomicUsize>) {
+    let posts = Arc::new(AtomicUsize::new(0));
+    let p2 = posts.clone();
+    let m = serve(move |r| match (r.method.as_str(), r.path.as_str()) {
+        ("GET", "/v1/machines/box_1") => (200, machine("box_1", "a", "running")),
+        ("POST", "/v1/machines/box_1/ports") => {
+            if p2.fetch_add(1, Ordering::SeqCst) == 0 {
+                first.clone()
+            } else {
+                (200, json!({"url": "https://4000-a.instabox.app", "tokenUrl": "https://4000-a.instabox.app/?_token=ibp_x"}))
+            }
+        }
+        ("GET", "/v1/machines/box_1/ports") => list.clone(),
+        ("POST", "/v1/machines/box_1/exec") => (
+            200,
+            json!({"exitCode": 0, "stdout": "LISTEN 0 511 127.0.0.1:43000 0.0.0.0:*\nLISTEN 0 128 [::]:22 [::]:*\n", "stderr": ""}),
+        ),
+        ("DELETE", p) => match delete(p) {
+            204 => (204, Value::Null),
+            s => (s, json!({"error": {"code": "not_found", "message": "no such port"}})),
+        },
+        _ => (404, json!({})),
+    })
+    .await;
+    (m, posts)
+}
+
+/// The 429 the live API answers when a box holds 16 published ports.
+fn port_limit() -> (u16, Value) {
+    (
+        429,
+        json!({"error": {"code": "quota_exceeded", "message": "The sandbox already has 16 published ports.", "retryable": false}}),
+    )
+}
+
+/// A port list in the live shape (`GET /v1/machines/{id}/ports`, checked Dec 29 2026).
+fn port_list(ports: &[u16]) -> (u16, Value) {
+    let ports: Vec<Value> = ports
+        .iter()
+        .map(|p| json!({"id": format!("pp_{p}"), "machineId": "box_1", "port": p, "name": format!("Port {p}"), "protocol": "http", "url": format!("https://{p}-a.instabox.app"), "access": "private", "createdAt": "2026-12-15T00:00:00Z", "expiresAt": null}))
+        .collect();
+    (200, json!({"enabled": true, "ports": ports}))
+}
+
+fn deletes(m: &Mock) -> Vec<String> {
+    m.requests()
+        .into_iter()
+        .filter(|r| r.method == "DELETE")
+        .map(|r| r.path)
+        .collect()
+}
+
+#[tokio::test]
+async fn a_full_box_frees_the_ports_nothing_listens_on() {
+    // 41000 and 42000 belong to agents that are gone, 43000 still listens, 4000 is the one
+    // being opened, and 45000 is the machine's app (its links are not fleet's).
+    let mut list = port_list(&[41000, 42000, 43000, 4000]);
+    list.1["ports"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"port": 45000, "appTitle": "Web", "access": "private"}));
+    let (m, posts) = full_box(port_limit(), list, |_| 204).await;
+    let dir = tmp("ports");
+    let url = adapter(&m, &dir).port_url("box_1", 4000).await.unwrap();
+    assert_eq!(url, "https://4000-a.instabox.app/?_token=ibp_x");
+    assert_eq!(
+        deletes(&m),
+        vec![
+            "/v1/machines/box_1/ports/41000",
+            "/v1/machines/box_1/ports/42000"
+        ],
+        "only the stale ports go; the listening, requested and app ones stay"
+    );
+    assert_eq!(
+        posts.load(Ordering::SeqCst),
+        2,
+        "published again after freeing"
+    );
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[tokio::test]
+async fn a_failed_unpublish_does_not_stop_the_others() {
+    // 41000 is already gone (another client freed it: 404), 42000 fails (500), 44000 goes.
+    let (m, posts) = full_box(
+        port_limit(),
+        port_list(&[41000, 42000, 43000, 44000]),
+        |p| match p.rsplit('/').next() {
+            Some("41000") => 404,
+            Some("42000") => 500,
+            _ => 204,
+        },
+    )
+    .await;
+    let dir = tmp("ports-fail");
+    let url = adapter(&m, &dir).port_url("box_1", 4000).await.unwrap();
+    assert_eq!(url, "https://4000-a.instabox.app/?_token=ibp_x");
+    let d = deletes(&m);
+    assert!(d.contains(&"/v1/machines/box_1/ports/44000".to_string()));
+    assert_eq!(posts.load(Ordering::SeqCst), 2);
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[tokio::test]
+async fn other_429s_do_not_unpublish_anything() {
+    let rate = (
+        429,
+        json!({"error": {"code": "rate_limited", "message": "Too many machine starts.", "retryable": false}}),
+    );
+    let (m, _) = full_box(rate, port_list(&[41000]), |_| 204).await;
+    let dir = tmp("ports-rate");
+    let e = adapter(&m, &dir).port_url("box_1", 4000).await.unwrap_err();
+    assert!(format!("{e:#}").contains("rate_limited"), "{e:#}");
+    assert!(
+        !m.requests()
+            .iter()
+            .any(|r| r.path == "/v1/machines/box_1/ports" && r.method == "GET"),
+        "no cleanup on a rate limit"
+    );
+    assert!(deletes(&m).is_empty());
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[tokio::test]
+async fn a_failed_port_list_keeps_the_429() {
+    let (m, _) = full_box(
+        port_limit(),
+        (200, json!({"items": [{"port": 41000}]})),
+        |_| 204,
+    )
+    .await;
+    let dir = tmp("ports-list");
+    let e = adapter(&m, &dir).port_url("box_1", 4000).await.unwrap_err();
+    let msg = format!("{e:#}");
+    assert!(msg.contains("16 published ports"), "{msg}");
+    assert!(msg.contains("unexpected answer to the port list"), "{msg}");
+    assert!(deletes(&m).is_empty());
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[tokio::test]
+async fn a_box_full_of_listening_ports_says_so() {
+    let (m, posts) = full_box(port_limit(), port_list(&[43000, 4000]), |_| 204).await;
+    let dir = tmp("ports-busy");
+    let e = adapter(&m, &dir).port_url("box_1", 4000).await.unwrap_err();
+    let msg = format!("{e:#}");
+    assert!(msg.contains("still in use"), "{msg}");
+    assert!(msg.contains("16 published ports"), "{msg}");
+    assert!(deletes(&m).is_empty());
+    assert_eq!(posts.load(Ordering::SeqCst), 1);
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn reads_listening_ports() {
+    let ss = "LISTEN 0 4096 127.0.0.1:4000 0.0.0.0:*\nLISTEN 0 128 [::]:22 [::]:*\nLISTEN 0 5 *:5901 *:*\n";
+    assert_eq!(
+        listening_ports(ss).into_iter().collect::<Vec<_>>(),
+        vec![22, 4000, 5901]
+    );
+}
+
 #[tokio::test]
 async fn tty_wakes_an_idle_machine_then_uses_a_pinned_certificate() {
     let woke = Arc::new(AtomicUsize::new(0));

@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # End-to-end check of `fleet close` / `fleet worktree close` (and gc on the same engine), and of
-# tasks with several workspaces (push/pull guard rails, stop, park, reopen), against a scratch repo.
+# tasks with several workspaces (push/pull guard rails, stop, park, reopen), and review start on
+# a parked review task, against a scratch repo.
 #
 # Isolated from your setup: its own repo + bare origin under /tmp, its own fleet config and
 # registry (FLEET_CONFIG_DIR / FLEET_DATA_DIR), an empty agent data dir (XDG_DATA_HOME), a stub
 # `opencode` (sleeps; no model is called; when "armed" for its folder it runs one command the
 # way an agent's bash tool does) and a stub `gh` (answers "which PR of this branch was merged"
-# from files the script writes, and logs every call).
+# and "PR N" from files the script writes, and logs every call).
 #
 # tmux SAFETY: this script is usually run from inside your own tmux, where $TMUX points at
 # your server and tmux ignores TMUX_TMPDIR. So the script never calls bare `tmux`: every call
@@ -32,7 +33,7 @@ case "$SOCK" in "$T"/*) ;; *) echo "refusing: socket $SOCK is outside $T"; exit 
 export FLEET_CONFIG_DIR=$T/config FLEET_DATA_DIR=$T/data XDG_DATA_HOME=$T/xdg
 # This script tests the in-process path; no fleet server is started or read.
 export FLEET_NO_SERVER=1
-mkdir -p "$TMUX_TMPDIR" "$FLEET_CONFIG_DIR" "$FLEET_DATA_DIR" "$XDG_DATA_HOME" "$T/bin" "$T/merged"
+mkdir -p "$TMUX_TMPDIR" "$FLEET_CONFIG_DIR" "$FLEET_DATA_DIR" "$XDG_DATA_HOME" "$T/bin" "$T/merged" "$T/prs"
 mkdir -p "$(dirname "$SOCK")"
 chmod 700 "$TMUX_TMPDIR" "$(dirname "$SOCK")"
 cleanup() {
@@ -52,12 +53,35 @@ nocheck() { local what=$1; shift; if "$@"; then die "$what"; else ok "$what"; fi
 cat >"$T/stub.rs" <<'RS'
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
-// Sleeps forever. When $E2E_ARM/arm-<cwd folder name> exists it first runs $E2E_CMD like an
-// agent's bash tool: own process group, output piped back to the agent.
+// `opencode models` / `agent list`: one model (e2e/ok; it hangs while $E2E_ARM/slow-models
+// exists) and the two modes; `debug …` fails (fleet falls back). Otherwise an agent: saves its `--prompt` to $E2E_ARM/prompt-<cwd folder
+// name>, then sleeps forever. When $E2E_ARM/arm-<folder> exists it first runs $E2E_CMD like
+// an agent's bash tool: own process group, output piped back to the agent.
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("models") if std::path::Path::new(&format!(
+            "{}/slow-models",
+            std::env::var("E2E_ARM").unwrap_or_default()
+        ))
+        .exists() =>
+        {
+            std::thread::sleep(std::time::Duration::from_secs(15));
+            return;
+        }
+        Some("models") => return println!("e2e/ok"),
+        Some("agent") => return println!("build (primary)\nplan (primary)"),
+        Some("debug") => std::process::exit(1),
+        _ => {}
+    }
     let cwd = std::env::current_dir().unwrap();
     let leaf = cwd.file_name().unwrap().to_string_lossy().to_string();
     let arm = std::env::var("E2E_ARM").unwrap_or_default();
+    if let Some(i) = args.iter().position(|a| a == "--prompt") {
+        if !arm.is_empty() {
+            let _ = std::fs::write(format!("{arm}/prompt-{leaf}"), &args[i + 1]);
+        }
+    }
     let mut _child = None;
     if !arm.is_empty() && std::path::Path::new(&format!("{arm}/arm-{leaf}")).exists() {
         std::thread::sleep(std::time::Duration::from_secs(5));
@@ -81,15 +105,24 @@ cat >"$T/bin/gh" <<EOF
 # Stub gh: answers fleet's \`gh api graphql\` queries (open PRs: none; merged PRs of a branch).
 # A merged PR of branch B exists when $T/merged/<B with / as %> holds "<number> <head sha>".
 echo "\$*" >>"$T/gh.log"
-branch=""; query=""
+branch=""; query=""; id=""
 while [ \$# -gt 0 ]; do
   case "\$1" in
-    -F) case "\$2" in branch=*) branch=\${2#branch=} ;; esac; shift ;;
+    -F) case "\$2" in branch=*) branch=\${2#branch=} ;; id=*) id=\${2#id=} ;; esac; shift ;;
     -f) case "\$2" in query=*) query=\${2#query=} ;; esac; shift ;;
   esac; shift
 done
 empty='{"data":{"repository":{"pullRequests":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}'
 case "\$query" in
+  *"pullRequest(number"*)
+    # An open PR N exists when $T/prs/N holds its head sha.
+    f="$T/prs/\$id"
+    if [ -f "\$f" ]; then
+      read -r sha <"\$f"
+      printf '{"data":{"repository":{"pullRequest":{"number":%s,"title":"pr %s","url":"u","updatedAt":"2026-11-01T00:00:00Z","state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","headRefName":"feat/pr%s","baseRefName":"main","headRefOid":"%s","author":{"login":"me"}}}}}\n' "\$id" "\$id" "\$id" "\$sha"
+    else
+      echo '{"data":{"repository":{"pullRequest":null}}}'
+    fi ;;
   *states:MERGED*)
     f="$T/merged/\$(printf %s "\$branch" | tr / %)"
     if [ -f "\$f" ]; then
@@ -538,6 +571,16 @@ check "  and the wait is cleared" bash -c "[ -z \"\$(sqlite3 '$FLEET_DATA_DIR/fl
 f stop m1/tester || die "stop m1/tester again"
 f ls || die "ls"
 check "fleet ls lists both workspaces" bash -c "grep -q 'm1/opencode' '$T/out' && grep -q 'm1/tester' '$T/out'"
+check "attach to a stopped agent whose session is there" f attach m1/tester --print
+check "  views its agent window" out_has "m1+tester:=agent"
+t kill-session -t "=m1+tester"
+nocheck "attach to a gone session is refused" f attach m1/tester --print
+check "  naming the restart" out_has 'tmux session m1+tester is gone; restart it with `fleet restart m1/tester`'
+f restart m1/tester || die "restart m1/tester"
+check "  restart brings the session back" has_session "m1+tester"
+stub_in "m1+tester"
+check "  and attach works again" f attach m1/tester --print
+f stop m1/tester || die "stop m1/tester after restart"
 
 echo "13. close a workspace, park the task, reopen it, close it"
 check "close m1/tester (its work is on the forge)" f close m1/tester --yes
@@ -585,6 +628,136 @@ check "  nothing removed" bash -c "test -d '$WT/m2' && test -d '$WT/m2+second'"
 check "close --force" f close m2 --force --yes
 nocheck "  task closed" task_open m2
 check "  both folders gone" bash -c "! test -d '$WT/m2' && ! test -d '$WT/m2+second'"
+
+echo "15. a 20 KB prompt reaches the agent whole, through its saved launch line"
+# tmux refuses one command over about 16 KB: the launch line is saved to a file and run.
+{ head -c 10000 /dev/zero | tr '\0' a; printf '\nline two '; head -c 10000 /dev/zero | tr '\0' b; } >"$T/big.txt"
+f new --name big --project demo -f "$T/big.txt" --no-attach || die "new with a 20 KB prompt"
+stub_in "big+opencode"
+# The prompt the agent got ends with the whole 20 KB (the brief comes first).
+whole() { tail -c "$(wc -c <"$T/big.txt" | tr -d ' ')" "$T/prompt-big" | cmp -s - "$T/big.txt"; }
+check "  the agent got every byte, the newline too" whole
+LAUNCH=$FLEET_DATA_DIR/launch/big+opencode.sh
+check "  its launch line is kept in a file" test -s "$LAUNCH"
+mode() { stat -f %Lp "$1" 2>/dev/null || stat -c %a "$1"; }
+check "  readable by you only (it holds the prompt)" test "$(mode "$LAUNCH")" = 600
+check "  in a folder only you can open" test "$(mode "$(dirname "$LAUNCH")")" = 700
+# A restart that hears the whole brief again (it changed, e.g. after a rename) carries the
+# 20 KB prompt too: it must also go through the file.
+sqlite3 "$FLEET_DATA_DIR/fleet.db" "update agents set conversation_id = 'ses_big', brief_sha = 'old' where workspace_id = (select id from workspaces where host = 'big+opencode' and closed_at is null)"
+rm -f "$T/prompt-big"
+check "restart with a line over 16 KB" f restart big --yes
+stub_in "big+opencode"
+long_resume() { [ "$(wc -c <"$T/prompt-big" | tr -d ' ')" -gt 20000 ] && grep -q "line two" "$T/prompt-big"; }
+check "  the agent got the whole brief again" long_resume
+check "close big" f close big --force --yes
+nocheck "  and its launch file is gone" test -e "$LAUNCH"
+
+echo "16. a failed start undoes itself, says why, and its retry command works"
+LOG=$FLEET_DATA_DIR/launch-errors.log
+nocheck "a start with a model opencode lacks fails" f new "e2e lf" --name lf --project demo --model e2e/missing --no-attach
+check "  names the step" out_has "failed at:  checking mode/model with opencode"
+check "  and the cause" out_has "unknown model \`e2e/missing\`"
+check "  cleaned up the session" out_has "tmux session lf+opencode ✓"
+check "  the worktree" out_has "worktree .*/lf ✓"
+LFB=$(sqlite3 "$FLEET_DATA_DIR/fleet.db" "select branch from tasks where name='lf'")
+check "  and the branch" out_has "branch $LFB ✓"
+check "  gives the retry" out_has "your prompt is kept. Retry: fleet task reopen lf"
+check "  and where details are" out_has "details: "
+check "nothing is left behind" gone_all lf "$LFB"
+check "a log entry with the steps" grep -q "could not start lf (demo)" "$LOG"
+check "  and their timings" grep -q "checking mode/model with opencode (" "$LOG"
+nocheck "a reopen that fails (no such agent)" f task reopen lf --agent nosuch
+nocheck "  closes the task again" task_open lf
+check "the retry command from the message works" f task reopen lf
+check "  starting it from the base (its branch was never pushed)" out_has "starting it from origin/main"
+check "  lf/opencode runs" has_session "lf+opencode"
+stub_in "lf+opencode"
+check "  on its branch" has_branch "$LFB"
+check "  with the saved prompt" grep -q "e2e lf" "$T/prompt-lf"
+check "close lf" f close lf --force --yes
+
+echo "16b. a host session another task uses is never taken; a leftover one is replaced"
+f new "e2e v12" --name v1.2 --project demo --no-attach || die "new v1.2"
+stub_in "v1_2+opencode"
+v12_pid=$(ws_agent "v1_2+opencode")
+nocheck "v1_2 (same session name as v1.2) is refused" f new "e2e v12b" --name v1_2 --project demo --no-attach
+check "  naming who uses it" out_has "tmux session v1_2+opencode is already used by v1.2/opencode"
+check "  v1.2's agent still runs" kill -0 "$v12_pid"
+check "  v1_2 left nothing" bash -c "! test -d '$WT/v1_2'"
+check "close v1.2" f close v1.2 --force --yes
+t new-session -d -s "lo+opencode" -c "$T"
+check "a start whose session is left over (nobody owns it)" f new "e2e lo" --name lo --project demo --no-attach
+check "  replaces it, and says so" out_has "tmux session lo+opencode was left over"
+stub_in "lo+opencode"
+check "close lo" f close lo --force --yes
+
+echo "16c. a forge that does not answer is an error, never a missing branch"
+git -C "$REPO" remote set-url origin "$T/nowhere.git"
+nocheck "reopen of a task whose forge is unreachable fails" f task reopen lf
+check "  saying so" out_has "could not ask the forge whether"
+nocheck "  and does not start the branch again" out_has "starting it from origin/main"
+git -C "$REPO" remote set-url origin "$ORIGIN"
+
+echo "17. a model listing that timed out is in the failure (the launch line can't be saved here)"
+rm -f "$FLEET_DATA_DIR/cache/opencode-choices.json"
+touch "$T/slow-models"
+# A plain file where the launch folder goes: fleet can't save there (a read-only folder it
+# would make private again with chmod 700, so that is no failure).
+mv "$FLEET_DATA_DIR/launch" "$T/launch.keep" 2>/dev/null; : >"$FLEET_DATA_DIR/launch"
+nocheck "a start whose launch line can't be saved fails" f new "e2e sl" --name sl --project demo --no-attach
+rm -f "$FLEET_DATA_DIR/launch"; mv "$T/launch.keep" "$FLEET_DATA_DIR/launch" 2>/dev/null; rm -f "$T/slow-models"
+check "  names the step" out_has "failed at:  starting the agent in tmux session sl+opencode"
+check "  shows the timed-out model listing" out_has "warning:    could not list opencode modes/models (.*timed out"
+check "  and logs it" grep -q "warning:    could not list opencode modes/models (.*timed out" "$LOG"
+check "  nothing is left behind" gone_all sl "$(sqlite3 "$FLEET_DATA_DIR/fleet.db" "select branch from tasks where name='sl'")"
+
+echo "18. review start: a parked review task gets a new review workspace; a failed attach keeps the task"
+# PR $1 moves to a new commit on refs/pull/$1/head of the forge, which the stub gh reports.
+pr_push() {
+  local parent sha
+  parent=$(git -C "$ORIGIN" rev-parse -q --verify "refs/pull/$1/head" || git -C "$ORIGIN" rev-parse main)
+  sha=$(git -C "$ORIGIN" commit-tree -p "$parent" -m "$2" "main^{tree}")
+  git -C "$ORIGIN" update-ref "refs/pull/$1/head" "$sha"
+  echo "$sha" >"$T/prs/$1"
+}
+head_of() { q "select head_sha from tasks where name='$1' and closed_at is null"; }
+open_ws() { q "select count(*) from workspaces w join tasks t on t.id=w.task_id where t.name='$1' and t.closed_at is null and w.closed_at is null"; }
+ws_path() { q "select w.path from workspaces w join tasks t on t.id=w.task_id where t.name='$1' and t.closed_at is null and w.closed_at is null"; }
+pr_push 77 pr77-c1
+c1=$(cat "$T/prs/77")
+f review start 77 --repo demo --no-attach || die "review start 77"
+stub_in "review-77+opencode"
+check "  the task records the head" test "$(head_of review-77)" = "$c1"
+f stop review-77 || die "stop review-77"
+# The PR head is only on refs/pull (not a branch): --force, as for any review checkout.
+check "close its only workspace" f close review-77/opencode --force --yes
+check "  the task is parked" out_has "parked"
+check "  and stays open" task_open review-77
+pr_push 77 pr77-c2
+c2=$(cat "$T/prs/77")
+git -C "$ORIGIN" update-ref -d refs/pull/77/head     # the fetch of the new head fails
+nocheck "review start on the parked task fails to fetch" f review start 77 --repo demo --no-attach
+check "  the task stays open" task_open review-77
+check "  without a workspace" test "$(open_ws review-77)" = 0
+check "  and keeps the head it last reviewed" test "$(head_of review-77)" = "$c1"
+git -C "$ORIGIN" update-ref refs/pull/77/head "$c2"
+check "review start on the parked task" f review start 77 --repo demo --no-attach
+check "  says it gives it a new review workspace" out_has "review-77 is parked: a new review workspace"
+stub_in "review-77+opencode"
+check "  one open workspace" test "$(open_ws review-77)" = 1
+check "  detached at the new head" test "$(git -C "$(ws_path review-77)" rev-parse HEAD)" = "$c2"
+check "  the task records the new head" test "$(head_of review-77)" = "$c2"
+check "  no second task" test "$(q "select count(*) from tasks where name='review-77'")" = 1
+# Attaching needs a terminal: with stdin not one, tmux attach fails after the review started.
+pr_push 78 pr78-c1
+"$FLEET" review start 78 --repo demo </dev/null >"$T/out" 2>&1 && die "attach without a terminal succeeded"
+check "a failed attach is reported" out_has "review-78/opencode started, but attaching to it failed"
+check "  the task stays open" task_open review-78
+check "  with its workspace" test "$(open_ws review-78)" = 1
+stub_in "review-78+opencode"
+f close review-77 --force --yes || die "close review-77"
+f close review-78 --force --yes || die "close review-78"
 
 check "the scratch tmux server is the only one touched (keep session alive)" has_session keep
 echo "all $PASS checks passed"
