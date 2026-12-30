@@ -670,8 +670,9 @@ function AgentsTab({ task, ix, lists, wss }: { task: TaskItem; ix: Index; lists:
   const harnessOpen = !hasChat || app.focus.harness === true;
   const { chat, error } = useChat(hasChat && !harnessOpen ? cur.address : null);
   const openHarness = () => {
-    // Prompts held for the chat go to the harness's own dialog before it shows.
-    void chatActions.release(cur.address).catch(() => {});
+    // Prompts held for the chat go to the harness's own dialog before it shows. A sandbox
+    // holds none: asking would wake it and open its link for nothing.
+    if (!cur.remote) void chatActions.release(cur.address).catch(() => {});
     setFocus({ harness: true });
   };
   return (

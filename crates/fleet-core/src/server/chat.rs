@@ -106,11 +106,56 @@ fn proxy_key(run: &AgentRow) -> Option<(String, u16)> {
     Some((run.machine.clone()?, run.port?))
 }
 
-/// Drop the link a failed request used: the next attempt makes a new one.
+/// One lock per (machine, port), held while its link is made: requests opening the chat at
+/// once wait for the one making it and reuse its link instead of each rotating the token.
+fn making(key: &(String, u16)) -> Arc<tokio::sync::Mutex<()>> {
+    static M: OnceLock<Mutex<HashMap<(String, u16), Arc<tokio::sync::Mutex<()>>>>> =
+        OnceLock::new();
+    M.get_or_init(Default::default)
+        .lock()
+        .expect("making")
+        .entry(key.clone())
+        .or_default()
+        .clone()
+}
+
+/// Drop the link a failed request used: the next attempt makes a new one. Only that link:
+/// a newer one another request already made stays.
 fn forget(run: &AgentRow) {
-    if let Some(k) = proxy_key(run) {
-        proxies().lock().expect("proxies").remove(&k);
+    let (Some(k), Some(used)) = (proxy_key(run), &run.api) else {
+        return;
+    };
+    let mut p = proxies().lock().expect("proxies");
+    if p.get(&k) == Some(used) {
+        p.remove(&k);
     }
+}
+
+/// The kept link to `key`, or a new one made (and kept) while no other request makes it.
+async fn link(cfg: Option<&Config>, address: &str, key: &(String, u16)) -> Result<ApiProxy> {
+    let cached = || proxies().lock().expect("proxies").get(key).cloned();
+    if let Some(p) = cached() {
+        return Ok(p);
+    }
+    let lock = making(key);
+    let _making = lock.lock().await;
+    // Made by the request this one waited for.
+    if let Some(p) = cached() {
+        return Ok(p);
+    }
+    let cfg = cfg.context("no config to reach cloud machines with")?;
+    let task = remote_task::find(address)?
+        .with_context(|| format!("{address} is not an open workspace on a cloud machine"))?;
+    let r = remote_task::reach(cfg, task)?;
+    r.adapter.resume(&r.task.machine_id).await.ok();
+    let link = r.adapter.port_url(&r.task.machine_id, key.1).await?;
+    let p = ApiProxy::from_link(&link)
+        .with_context(|| format!("{}: the link to port {} has no token", key.0, key.1))?;
+    proxies()
+        .lock()
+        .expect("proxies")
+        .insert(key.clone(), p.clone());
+    Ok(p)
 }
 
 /// The run made reachable for the chat. An agent here is used as it is. An opencode on a
@@ -127,27 +172,7 @@ pub async fn reach(cfg: Option<&Config>, address: &str, mut run: AgentRow) -> Re
             run.adapter
         );
     }
-    let cached = proxies().lock().expect("proxies").get(&key).cloned();
-    let proxy = match cached {
-        Some(p) => p,
-        None => {
-            let cfg = cfg.context("no config to reach cloud machines with")?;
-            let task = remote_task::find(address)?.with_context(|| {
-                format!("{address} is not an open workspace on a cloud machine")
-            })?;
-            let r = remote_task::reach(cfg, task)?;
-            r.adapter.resume(&r.task.machine_id).await.ok();
-            let link = r.adapter.port_url(&r.task.machine_id, key.1).await?;
-            let p = ApiProxy::from_link(&link)
-                .with_context(|| format!("{}: the link to port {} has no token", key.0, key.1))?;
-            proxies()
-                .lock()
-                .expect("proxies")
-                .insert(key.clone(), p.clone());
-            p
-        }
-    };
-    run.api = Some(proxy);
+    run.api = Some(link(cfg, address, &key).await?);
     if run.session_id.is_none() {
         match crate::agents::opencode::chat::current_session(&run).await {
             Ok(s) => run.session_id = s,
@@ -266,6 +291,15 @@ pub async fn answer_question(
 }
 
 pub async fn release(cfg: Option<&Config>, f: &Fleet, address: &str) -> Result<(), Problem> {
+    // Opening the harness releases held prompts. Nothing is held on a cloud machine (only
+    // opencode's chat is served there, and it holds none): don't wake the machine or make
+    // its link for nothing.
+    if target(f, address)
+        .and_then(|t| t.run)
+        .is_some_and(|r| r.machine.is_some())
+    {
+        return Ok(());
+    }
     let (run, a) = act(cfg, f, address).await?;
     a.release(&run).await.map_err(failed(&run))
 }
@@ -676,6 +710,54 @@ mod tests {
             panic!("the watch ended: {:?}", w.await);
         }
         w.abort();
+    }
+
+    #[tokio::test]
+    async fn requests_at_once_share_one_new_link() {
+        let key = ("ibx-once".to_string(), 4096);
+        let p = ApiProxy {
+            base: "https://4096-once.instabox.tech".into(),
+            token: "ibp_once".into(),
+        };
+        // One request is making the link...
+        let lock = making(&key);
+        let held = lock.lock().await;
+        let k = key.clone();
+        let waiting = tokio::spawn(async move { link(None, "a/b", &k).await });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!waiting.is_finished(), "a second request waits for it");
+        proxies().lock().unwrap().insert(key.clone(), p.clone());
+        drop(held);
+        // ...and the waiting one uses it instead of making (rotating) another: with no
+        // config here, making one would fail.
+        assert_eq!(waiting.await.unwrap().unwrap(), p);
+        // A failure through an older link keeps the newer one.
+        let mut old = cloud_run("opencode");
+        old.machine = Some(key.0.clone());
+        old.api = Some(ApiProxy {
+            base: p.base.clone(),
+            token: "ibp_rotated_away".into(),
+        });
+        forget(&old);
+        assert_eq!(proxies().lock().unwrap().get(&key), Some(&p));
+        old.api = Some(p);
+        forget(&old);
+        assert_eq!(proxies().lock().unwrap().get(&key), None);
+    }
+
+    #[tokio::test]
+    async fn opening_the_harness_leaves_a_cloud_machine_alone() {
+        let mut f = fleet();
+        let mut run = cloud_run("opencode");
+        run.machine = Some("ibx-harness".into());
+        f.task_views[0].workspaces[0].agent.as_mut().unwrap().run = Some(run);
+        // No config and no link: reaching the machine would fail, so this did not.
+        release(None, &f, "fix-a").await.unwrap();
+        assert!(proxies()
+            .lock()
+            .unwrap()
+            .keys()
+            .all(|(m, _)| m != "ibx-harness"));
     }
 
     #[tokio::test]
