@@ -266,7 +266,11 @@ An MR or PR SHALL have at most one open review task. Starting a review of an MR 
 has one SHALL re-review instead: each workspace SHALL move to the MR's new head and its agent
 SHALL be told what changed since the commit that workspace last reviewed; a workspace with
 uncommitted files SHALL be skipped and reported, never reset; a stopped agent SHALL get the
-message when it is restarted. Another reviewer SHALL be added with `fleet agent add`.
+message when it is restarted. Another reviewer SHALL be added with `fleet agent add`. When the
+open review task is parked (no open workspace), starting the review SHALL give it a new review
+workspace detached at the MR's head, as a new review would, and keep the task; the task's
+reviewed head SHALL change only once that workspace has started. A failed attach after the
+review started SHALL be reported and SHALL NOT close the task.
 
 #### Scenario: Re-review with two agents
 - **WHEN** `review-512` has agents on the laptop and on `instabox-review-512`, new commits land on `!512`, and the user runs `fleet new review 512`
@@ -275,6 +279,14 @@ message when it is restarted. Another reviewer SHALL be added with `fleet agent 
 #### Scenario: A reviewer added later
 - **WHEN** `review-512/opencode` last reviewed `a1` (it was skipped at `b2` for local edits), `review-512/claude` joined at `b2`, and the MR moves to `c3`
 - **THEN** opencode is told what changed from `a1` to `c3` and claude what changed from `b2` to `c3`
+
+#### Scenario: Review start on a parked review task
+- **WHEN** every workspace of `review-1152` was closed (it is parked) and the user runs `fleet review start 1152`
+- **THEN** `review-1152` gets one new workspace detached at the MR's current head with the review agent, no second task is created, and the task records the new head
+
+#### Scenario: Attach fails after the review started
+- **WHEN** `fleet review start 1152` starts the review agent and attaching to it fails (an ssh drop)
+- **THEN** fleet reports the failed attach and `review-1152` stays open with its running workspace
 
 ### Requirement: Cloud sandboxes per task
 A machine profile with one machine per task SHALL give each task one sandbox, made with its

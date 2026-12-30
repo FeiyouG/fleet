@@ -538,7 +538,7 @@ stream `…/chat/events`, `POST …/interrupt`, `…/permissions/{id}`, `…/que
 ```
 fleet [--project NAME] [--server URL]  the TUI (default scope: the project containing the cwd, else all); `fleet attach` / `fleet a` = the same
 fleet new [PRESET] [PROMPT…] [-p PRESET] [-m TEXT|-f FILE] [--name N] [--context TEXT] [--agent A] [--model M] [--mode M] [--machine P] [--base B] [--skill PATH…|--no-skills] [--no-attach]
-fleet new review ID|URL                 a review task on that MR/PR (re-review when it exists)
+fleet new review ID|URL                 a review task on that MR/PR (re-review when it exists; a parked one gets a new review workspace)
 fleet ls [TASK] [--agents|--workspaces|--host] [-j] · fleet show ADDRESS
 fleet attach ADDRESS [--print]          view an agent or a terminal
 fleet send ADDRESS TEXT [--mode M] [--model M]           (for that message only)
