@@ -1,6 +1,7 @@
 //! `fleet new review ID|URL` (and `fleet review start`): a review task, one workspace
 //! detached at the review head, the review agent. An MR has at most one open review task:
-//! starting it again re-reviews every workspace (spec: tasks, "Review tasks").
+//! starting it again re-reviews every workspace, or gives a parked one a new review workspace
+//! (spec: tasks, "Review tasks").
 
 use super::task::{self, AgentPlan, Checkout, Created};
 use super::Progress;
@@ -135,18 +136,19 @@ pub async fn start_review(
         // Parked (every workspace closed): review it again from scratch in a new workspace,
         // as a new review would, keeping the task.
         log(&format!("{} is parked: a new review workspace", t.name));
-        reg.set_head(&t.id, &review.head_sha)?;
-        return spawn_review(
+        let c = spawn_review(
             engine,
             project,
             &t,
             preset,
             &review,
             forge.fetch_refspec(id),
-            attach,
             log,
         )
-        .await;
+        .await?;
+        // Only once the workspace exists: a failed start leaves the head it last reviewed.
+        reg.set_head(&t.id, &review.head_sha)?;
+        return attach_to(engine, c, attach).await;
     }
     let name = format!("review-{id}");
     task::check_unique(&reg, &name)?;
@@ -178,18 +180,31 @@ pub async fn start_review(
         preset,
         &review,
         forge.fetch_refspec(id),
-        attach,
         log,
     )
     .await;
-    if r.is_err() {
-        Registry::open()?.close_task(&rec.id).ok();
+    let c = match r {
+        Ok(c) => c,
+        Err(e) => {
+            Registry::open()?.close_task(&rec.id).ok();
+            return Err(e);
+        }
+    };
+    attach_to(engine, c, attach).await
+}
+
+/// Attach to a started review when asked. Called after the start's own error handling: the
+/// review runs by now, so a failed attach (an ssh drop) must not close its task.
+async fn attach_to(engine: &Engine, c: Created, attach: bool) -> Result<Created> {
+    if attach {
+        task::attach(engine, &crate::address::Address::parse(&c.address)?, None)
+            .await
+            .with_context(|| format!("{} started, but attaching to it failed", c.address))?;
     }
-    r
+    Ok(c)
 }
 
 /// A review workspace with its agent in `rec`, checked out detached at `refspec`.
-#[allow(clippy::too_many_arguments)]
 async fn spawn_review(
     engine: &Engine,
     project: &Project,
@@ -197,7 +212,6 @@ async fn spawn_review(
     preset: ResolvedTask,
     review: &ReviewRow,
     refspec: String,
-    attach: bool,
     log: &Progress,
 ) -> Result<Created> {
     let facts = super::prompt::Facts {
@@ -247,9 +261,6 @@ async fn spawn_review(
         agent: s.agent.as_ref().map(|a| a.profile.clone()),
         rereviewed: None,
     };
-    if attach {
-        task::attach(engine, &crate::address::Address::parse(&out.address)?, None).await?;
-    }
     Ok(out)
 }
 
