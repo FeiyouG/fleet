@@ -112,7 +112,7 @@ async fn discover(bin: &str, cwd: &Path) -> Result<Choices> {
     if models.is_empty() {
         bail!("`opencode models` listed no models (no provider credentials?)");
     }
-    let names = parse_agent_list(&agents.context("opencode agent list")?);
+    let names = parse_agent_list(&agents.context("opencode agent list")?)?;
     let details = futures::future::join_all(
         names
             .iter()
@@ -132,26 +132,45 @@ async fn discover(bin: &str, cwd: &Path) -> Result<Choices> {
     })
 }
 
+/// Runs `bin args` in `cwd` and returns its stdout. Stdout goes to a temporary file, not a
+/// pipe: opencode 1.18 exits before it has written all of a long output into a pipe
+/// (`opencode agent list` prints about 160 KB and was cut at 64 KiB multiples, dropping
+/// `plan`), while a file always gets all of it.
 async fn run(bin: &str, cwd: &Path, args: &[&str]) -> Result<String> {
-    let fut = Command::new(bin)
+    let label = || format!("`{bin} {}`", args.join(" "));
+    let mut file = tempfile::tempfile().context("a temporary file for opencode's output")?;
+    let stdout = file
+        .try_clone()
+        .context("a temporary file for opencode's output")?;
+    // `spawn` + `wait_with_output`, not `output()`: tokio's `output()` replaces stdout with
+    // a pipe.
+    let child = Command::new(bin)
         .args(args)
         .current_dir(cwd)
         .stdin(std::process::Stdio::null())
+        .stdout(stdout)
+        .stderr(std::process::Stdio::piped())
         .kill_on_drop(true)
-        .output();
-    let out = tokio::time::timeout(TIMEOUT, fut)
+        .spawn()
+        .with_context(|| format!("running {}", label()))?;
+    let out = tokio::time::timeout(TIMEOUT, child.wait_with_output())
         .await
-        .with_context(|| format!("`{bin} {}` timed out", args.join(" ")))?
-        .with_context(|| format!("running `{bin} {}`", args.join(" ")))?;
+        .with_context(|| format!("{} timed out", label()))?
+        .with_context(|| format!("running {}", label()))?;
     if !out.status.success() {
         bail!(
-            "`{bin} {}` exited with {}: {}",
-            args.join(" "),
+            "{} exited with {}: {}",
+            label(),
             out.status,
             String::from_utf8_lossy(&out.stderr).trim()
         );
     }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    use std::io::{Read, Seek};
+    let mut bytes = Vec::new();
+    file.rewind()
+        .and_then(|_| file.read_to_end(&mut bytes))
+        .with_context(|| format!("reading the output of {}", label()))?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// Lines shaped `provider/model` (anything else, e.g. a stray log line, is skipped).
@@ -170,14 +189,30 @@ pub fn parse_models(out: &str) -> Vec<String> {
 
 /// Names of agents usable as the main agent: header lines `name (primary)` or `name (all)`.
 /// The permission JSON printed under each header is ignored.
-pub fn parse_agent_list(out: &str) -> Vec<String> {
-    out.lines()
+///
+/// opencode 1.18 prints each agent's permission list under its header, ending with `]`, so
+/// output with those lists that does not end with `]` is cut off, and the agents after the
+/// cut are missing. That is an error, not a shorter list: a failed discovery is not cached
+/// and lets a start go ahead unchecked, while a short list would refuse the missing modes
+/// (`unknown mode plan (available: build)`). Output of headers only is taken as it is.
+pub fn parse_agent_list(out: &str) -> Result<Vec<String>> {
+    let lines = || out.lines().filter(|l| !l.trim().is_empty());
+    let has_lists = lines().any(|l| l.starts_with(char::is_whitespace) || l.starts_with(']'));
+    let last = lines().last().map(str::trim);
+    if (has_lists || last.is_none()) && !last.is_some_and(|l| l.ends_with(']')) {
+        bail!(
+            "`opencode agent list` output is cut off ({} bytes, no closing `]`)",
+            out.len()
+        );
+    }
+    Ok(out
+        .lines()
         .filter(|l| !l.starts_with(char::is_whitespace))
         .filter_map(|l| {
             let (name, kind) = l.trim_end().split_once(' ')?;
             matches!(kind, "(primary)" | "(all)").then(|| name.to_string())
         })
-        .collect()
+        .collect())
 }
 
 /// Combine an agent name with its `debug agent` JSON. `None` = hidden (internal) agent.
@@ -242,9 +277,46 @@ mod tests {
     fn agent_list() {
         let out = "build (primary)\n  [\n  {\n    \"permission\": \"*\",\n    \"action\": \"allow\"\n  }\n]\ncompaction (primary)\n  []\nexplore (subagent)\n  []\nreviewer (all)\n  []\nplan (primary)\n  []\n";
         assert_eq!(
-            parse_agent_list(out),
+            parse_agent_list(out).unwrap(),
             vec!["build", "compaction", "reviewer", "plan"]
         );
+    }
+
+    #[test]
+    fn agent_list_cut_off_is_an_error() {
+        // What fleet read from a pipe: cut inside `explore`'s block, before `plan`.
+        let cut = "build (primary)\n  [\n  {\n    \"permission\": \"*\",\n    \"action\": \"allow\"\n  }\n]\nexplore (subagent)\n  [\n  {\n    \"permission\": \"re";
+        let e = parse_agent_list(cut).unwrap_err().to_string();
+        assert!(e.contains("cut off"), "{e}");
+        // cut right after a header line
+        assert!(parse_agent_list("build (primary)\n  []\nplan (primary)\n").is_err());
+        assert!(parse_agent_list("").is_err());
+        // headers only, no permission lists: nothing to be cut off
+        assert_eq!(
+            parse_agent_list("build (primary)\nplan (primary)\n").unwrap(),
+            vec!["build", "plan"]
+        );
+    }
+
+    /// A long output is read whole (opencode's was cut when read from a pipe).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_reads_long_output_whole() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("fake-opencode");
+        std::fs::write(
+            &bin,
+            "#!/bin/sh\ni=0\nwhile [ $i -lt 6000 ]; do echo \"  \\\"pattern\\\": \\\"line $i of the permission list\\\"\"; i=$((i+1)); done\necho ']'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let out = run(bin.to_str().unwrap(), dir.path(), &["agent", "list"])
+            .await
+            .unwrap();
+        assert!(out.len() > 256 * 1024, "{} bytes", out.len());
+        assert_eq!(out.lines().count(), 6001);
+        assert!(out.ends_with("]\n"));
     }
 
     #[test]

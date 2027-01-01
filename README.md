@@ -629,6 +629,16 @@ name another open task already uses (`v1.2` and `v1_2` both make `v1_2+opencode`
 before anything is touched; a session nobody owns is a leftover and is replaced. A failed review
 start suggests `fleet review start <id> --repo <project>`.
 
+Before an opencode agent starts, its mode and model are checked against what `opencode agent
+list` and `opencode models` offer in the project. fleet reads their output from a file, since
+opencode can exit before writing all of a long output into a pipe; an agent list that is still
+cut off is not used (the start goes ahead with the `not checking` warning above), so a partial
+list never refuses a mode such as `plan`.
+
+A review task is named `review-<id>`. When another project's review already has that name, the
+new one is `review-<project>-<id>` (PR #349 of `monid` next to MR !349 of `monid-services`:
+`review-monid-349`).
+
 An opencode agent listens on a port of its own (`--port`). Before every start and restart
 fleet checks it: a leftover run of the same agent still holding it is stopped first, and a
 port taken by another program is swapped for a free one.
