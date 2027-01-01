@@ -153,7 +153,7 @@ pub async fn start_review(
         reg.set_head(&t.id, &review.head_sha)?;
         return attach_to(engine, c, attach).await;
     }
-    let name = format!("review-{id}");
+    let name = review_task_name(&reg, &project.name, id)?;
     task::check_unique(&reg, &name)?;
     let rec = TaskRec {
         id: new_id("t"),
@@ -198,6 +198,47 @@ pub async fn start_review(
         }
     };
     attach_to(engine, c, attach).await
+}
+
+/// A new review task's name: `review-<id>`, or `review-<project>-<id>` when an open task
+/// already has that name. The number alone is unique only within one project: MR !349 of
+/// one project and PR #349 of another are different reviews (spec: tasks, "Review tasks").
+fn review_task_name(reg: &Registry, project: &str, id: u64) -> Result<String> {
+    let mut err = None;
+    let name = pick_review_name(project, id, |n| match reg.task_by_name(n) {
+        Ok(t) => t.is_some(),
+        // stop at the first error; it is returned below
+        Err(e) => {
+            err.get_or_insert(e);
+            false
+        }
+    });
+    match err {
+        Some(e) => Err(e),
+        None => Ok(name),
+    }
+}
+
+/// The first name not `taken`: `review-<id>`, `review-<project>-<id>`, then
+/// `review-<project>-<id>-2`, `-3`, …
+fn pick_review_name(project: &str, id: u64, mut taken: impl FnMut(&str) -> bool) -> String {
+    let short = format!("review-{id}");
+    if !taken(&short) {
+        return short;
+    }
+    let project: String = project
+        .to_lowercase()
+        .chars()
+        .map(|c| match c {
+            'a'..='z' | '0'..='9' | '_' | '.' => c,
+            _ => '-',
+        })
+        .collect();
+    let long = format!("review-{}-{id}", project.trim_matches('-'));
+    std::iter::once(long.clone())
+        .chain((2..).map(|n| format!("{long}-{n}")))
+        .find(|c| !taken(c))
+        .unwrap()
 }
 
 /// Turns a failed review start into the one launch error every client shows. The retry is
@@ -414,4 +455,32 @@ async fn rereview(
         task::attach(engine, &crate::address::Address::parse(&out.address)?, None).await?;
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pick_review_name;
+
+    #[test]
+    fn review_names_are_unique_across_projects() {
+        let taken = |names: &'static [&'static str]| move |n: &str| names.contains(&n);
+        assert_eq!(pick_review_name("monid", 349, taken(&[])), "review-349");
+        // MR !349 of monid-services is parked as review-349: PR #349 of monid gets its own name
+        assert_eq!(
+            pick_review_name("monid", 349, taken(&["review-349"])),
+            "review-monid-349"
+        );
+        assert_eq!(
+            pick_review_name(
+                "monid",
+                349,
+                taken(&["review-349", "review-monid-349", "review-monid-349-2"])
+            ),
+            "review-monid-349-3"
+        );
+        // a project name that is not a valid task name
+        let name = pick_review_name("My Repo/API", 7, taken(&["review-7"]));
+        assert_eq!(name, "review-my-repo-api-7");
+        assert!(crate::slug::is_valid(&name));
+    }
 }
